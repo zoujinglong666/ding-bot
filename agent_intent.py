@@ -1,0 +1,784 @@
+import json
+import os
+import re
+
+from agent_core.rules import get as get_rule
+from dws_client import (
+    _strip_highlight,
+)
+
+
+# 机器人身份（webhook 发送，群里显示为该机器人）
+ROBOT_NAME = os.getenv("ROBOT_NAME", "智能小助手")
+
+
+# 触发词：群里消息包含它即视为提问
+MENTION = f"@{ROBOT_NAME}"
+
+
+MENTION_RE = re.compile(r"@" + re.escape(ROBOT_NAME))
+
+
+_SEARCH_STOPWORDS = {
+    "花名", "昵称", "名字", "叫什么", "什么", "查询", "查一下", "查下", "群消息",
+    "记录", "消息", "的", "了", "是", "谁", "最近", "近期", "近", "天", "一下",
+    "帮我", "请问", "有没有", "是否", "关于", "相关",
+    # 画像/总结类泛词：不能让它们把「最近消息全量」过滤成只含这些词的几条
+    "性格", "画像", "分析", "总结", "评价", "成员", "群友", "大家", "所有人",
+    "每个人", "群聊", "聊天", "聊天记录", "30天", "近30天", "最近30天",
+    "全部", "所有", "发言", "记录里",
+}
+
+
+def _search_tokens(kw: str) -> list[str]:
+    """把「张永帅 Wing 花名 昵称」拆成可匹配的词，去掉\"花名/昵称\"这类泛词"""
+    parts = re.split(r"[\s,，、/|;；]+", str(kw or ""))
+    tokens: list[str] = []
+    for p in parts:
+        p = p.strip().strip("'\"“”‘’")
+        if p and p not in _SEARCH_STOPWORDS and p not in tokens:
+            tokens.append(p)
+    return tokens
+
+
+def _query_candidates(text: str) -> list[str]:
+    """整串优先，再按实体词长度倒序；最多 3 个候选，供搜人/纪要/审批降级重试"""
+    raw = _name_query(str(text or "").strip())
+    if not raw:
+        return []
+    toks = [t for t in _search_tokens(raw) if t != raw]
+    toks.sort(key=len, reverse=True)
+    return list(dict.fromkeys([raw] + toks))[:3]
+
+
+_SELF_QUERY_RE = re.compile(
+    r"(?:你|小助手|机器人).{0,10}(?:说|讲|预测|回答|回复|提过|之前|上次|刚才|发过)|"
+    r"你预测|你说过|你之前|你上次|你的预测|你回答")
+
+_ACTIVITY_Q_RE = re.compile(
+    r"(在干嘛|在干什么|在忙什么|最近在做什么|最近动态|最近干嘛|忙啥|做什么呢)")
+_ACTIVITY_NOISE_RE = re.compile(
+    r"(根据聊天记录|聊天记录|帮我|查一下|查查|看看|请问|看一下|最近|呢|吗|？|\?)")
+
+
+def _activity_subject(question: str) -> str:
+    """「谁在干嘛/最近动态」的主体；不是这类问题返回空串"""
+    ask = _ask_text(question)
+    if not _ACTIVITY_Q_RE.search(ask):
+        return ""
+    subject = _ACTIVITY_Q_RE.sub("", ask)
+    subject = _ACTIVITY_NOISE_RE.sub("", subject).strip()
+    return subject or ask[:40]
+
+
+def _asks_about_self(q: str) -> bool:
+    """用户是否在问「你之前说过/你预测过」——需要把小助手自己的消息也召回"""
+    return bool(_SELF_QUERY_RE.search(q or ""))
+
+
+def _name_variants(raw: str) -> set[str]:
+    """昵称的本人姓名候选：全名、括号内姓名、括号前花名（兼容 Felix（赖福彬））"""
+    raw = str(raw or "").strip()
+    variants = {raw} if raw else set()
+    m = re.search(r"[（(]([^（）()]+)[）)]", raw)
+    if m:
+        variants.add(m.group(1).strip())
+    base = re.split(r"[（(]", raw)[0].strip()
+    if base:
+        variants.add(base)
+    return {v for v in variants if v}
+
+
+def _ngrams(text: str) -> set[str]:
+    grams: set[str] = set()
+    for token in re.findall(r"[\u4e00-\u9fa5A-Za-z0-9]+", (text or "").lower()):
+        if len(token) <= 2:
+            grams.add(token)
+        else:
+            grams.update(token[i:i + 2] for i in range(len(token) - 1))
+    return grams
+
+
+def _parse_json_obj(text: str) -> dict | None:
+    if not text:
+        return None
+    t = text.strip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
+        t = re.sub(r"\s*```$", "", t)
+    s, e = t.find("{"), t.rfind("}")
+    if s < 0 or e <= s:
+        return None
+    try:
+        obj = json.loads(t[s:e + 1])
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+# 显式联网诉求：出现这些词时强制走 search_web，不能被内部档案/文档 handler 吞掉
+WEB_CUE_RE = re.compile(
+    r"(网上|联网|上网|网络上|网络搜索|百度|谷歌|google|bing|必应|浏览器)", re.I)
+
+
+def _looks_like_web_search(question: str) -> bool:
+    q = (question or "").strip()
+    if q.startswith("[引用"):
+        q = _ask_text(q)
+    if re.search(r"(?:不要|不用|无需|别|禁止)\s*(?:再|去|在)?\s*(?:联网|上网|网上|百度|谷歌|网络搜索)", q):
+        return False
+    return bool(WEB_CUE_RE.search(q))
+
+
+def _web_query(question: str) -> str:
+    """把「去网上查一下窦凯的资料」清洗成检索词「窦凯」"""
+    t = (question or "").strip()
+    t = re.sub(
+        r"(?:请|帮我|帮忙|麻烦|你)?(?:去|在)?"
+        r"(?:网上|联网|上网|网络上|网络|百度|谷歌|google|bing|必应|浏览器)"
+        r"(?:上|搜|搜索|搜一搜|查|查询|找|看|一下|一查|一搜)*",
+        " ", t, flags=re.I)
+    t = re.sub(r"(?:去|帮我看看|看看|查一下|查查|搜一下|搜搜|找一下|找找|查|搜|找)", " ", t)
+    t = re.sub(r"(的资料|的信息|的情况|的简介|简介|介绍|是谁|是什么|怎么样|如何)$", " ", t)
+    t = re.sub(r"\s+", " ", t).strip(" 的，。？！?!,.;、")
+    return (t or (question or "").strip())[:60]
+
+
+# 语义识别统一交给 classify_intent_llm；规则层只保留安全/权限/执行约束，不再猜语义。
+
+
+# 人员/汇报线意图（走确定性通讯录查询，禁止 LLM 直接编造人名）
+SELF_LEADER_RE = re.compile(r"我(?:的)?(?:直属)?(?:主管|上级|领导|老板|上司|部门负责人|汇报线)")
+OTHER_LEADER_RE = re.compile(
+    r"(?:查一下|查查|请问|帮我查)?\s*([\u4e00-\u9fa5A-Za-z·（）()]{2,10})\s*的\s*"
+    r"(?:直属)?(?:主管|上级|领导|老板|上司|部门负责人|汇报线)")
+PROFILE_RE = re.compile(
+    r"(?:查一下|查查|请问|帮我查|帮我看看)?\s*([\u4e00-\u9fa5A-Za-z·（）()]{2,10})\s*"
+    r"(?:是谁|是什么人|是干什么的|什么职位|哪个部门|什么部门|"
+    r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
+    r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗)")
+LEADER_BLOCK_WORDS = ("文档", "表格", "日程", "会议", "提醒", "视频", "图片", "群消息", "纪要")
+GENERIC_PERSON_WORDS = ("部门", "公司", "团队", "我们", "大家", "谁", "哪", "这个", "那个",
+                        "主管", "老板", "领导", "上级", "负责人", "同事",
+                        "高管", "高层", "管理层", "领导班子")
+_BAD_NAME_CHARS = set("是不的了吗呢吧啊谁哪什怎为这那我你他她它咱")
+
+
+def _plausible_person_name(name: str) -> bool:
+    """姓名/花名合法性校验，防止把「是不是」这类词当成人名去查档案"""
+    name = (name or "").strip()
+    if not name or len(name) > 20:
+        return False
+    if any(ch in _BAD_NAME_CHARS for ch in name):
+        return False
+    if name in GENERIC_PERSON_WORDS or name in ("我", "你", "他", "她", "TA", "ta", "谁"):
+        return False
+    if name.startswith(("部门", "公司", "团队", "这个", "那个", "老板", "领导", "主管", "上级")):
+        return False
+    return bool(re.fullmatch(r"[\u4e00-\u9fa5A-Za-z·（）()]{2,20}", name))
+CHITCHAT_RE = re.compile(
+    r"^(你好|您好|hi|hello|在吗|在不在|谢谢|感谢|多谢|早上好|中午好|下午好|晚上好|晚安|再见|拜拜|"
+    r"哈+|嗯+|哦+|ok|好的|收到)[!！。,.，~～\s]*$", re.I)
+CREATIVE_RE = re.compile(r"(画|绘制|生成|做).{0,8}(图|图片|海报|插画|视频|表情包)")
+
+
+def _planner_needed(question: str) -> bool:
+    """闲聊/画图/视频不需要规划，省掉一次 LLM 往返"""
+    q = (question or "").strip()
+    if not q:
+        return False
+    if CHITCHAT_RE.match(q):
+        return False
+    if CREATIVE_RE.search(q):
+        return False
+    return True
+
+
+# 职位查询：「行政主管是谁 / 谁是HRBP / 有哪些前端工程师」是查岗位，不是查人名
+_ROLE_TOKEN = (r"(?:HRBP|HR|CEO|CTO|CFO|COO|CPO|董事长|总裁|副总裁|总经理|副总经理|"
+               r"总监|经理|主管|负责人|组长|队长|工程师|专员|助理|顾问|设计师|会计|出纳|法务)")
+_ROLE_PHRASE = r"(?:高级|资深|首席|执行|副)?[\u4e00-\u9fa5A-Za-z/·]{0,12}?" + _ROLE_TOKEN
+_ROLE_Q_WHO = re.compile(
+    r"(?:谁是|哪位是|哪几位是|哪些人是|有哪些人?(?:是)?|有谁(?:是)?)\s*("
+    + _ROLE_PHRASE + r")")
+_ROLE_Q_IS = re.compile(
+    r"(?:^|[，。；\s]|帮我查一下|查一下|请问|公司|我们|咱们|集团)\s*("
+    + _ROLE_PHRASE + r")\s*(?:是谁|是哪位|是哪几位|有谁|有哪些人?|都是谁|分别是谁)")
+_ROLE_PREFIX_STRIP = re.compile(
+    r"^(?:公司|我们|咱们|集团|现任|目前|现在|请问|帮我查一下|查一下|谁知道|谁清楚|知道|这个|那个|这位|那位|的)+")
+
+
+def _extract_role_query(question: str) -> str:
+    """识别职位查询，返回岗位关键词；主管/汇报线问题由 leader 路由优先处理"""
+    q = (question or "").strip()
+    if not q or len(q) > 60:
+        return ""
+    if SELF_LEADER_RE.search(q) or OTHER_LEADER_RE.search(q):
+        return ""
+    m = _ROLE_Q_WHO.search(q) or _ROLE_Q_IS.search(q)
+    if not m:
+        return ""
+    role = _ROLE_PREFIX_STRIP.sub("", m.group(1).strip()).strip("的 ")
+    return role[:20]
+
+
+# 高管/管理层是「职位类别」，不是某个具体岗位名；必须按职位口径筛选，不能把助理算进去
+TITLE_CLASS_RE = re.compile(r"(高管|高层|管理层|领导班子|公司领导|决策层)")
+EXEC_TITLE_INCLUDE = ("董事长", "副董事长", "总裁", "副总裁", "总经理", "副总经理",
+                      "首席执行官", "首席技术官", "首席财务官", "首席运营官",
+                      "CEO", "CTO", "CFO", "COO", "总监", "创始人", "合伙人")
+EXEC_TITLE_EXCLUDE = ("助理", "秘书", "专员", "主管", "组长", "队长", "实习生",
+                      "文员", "前台", "司机", "保安")
+EXEC_SEARCH_TITLES = ("董事长", "总裁", "副总裁", "总经理", "副总经理", "总监",
+                      "CEO", "CTO", "CFO", "COO", "创始人", "合伙人")
+_TITLE_RANK = (("董事长", 0), ("副董事长", 1), ("总裁", 2), ("副总裁", 3),
+               ("总经理", 4), ("副总经理", 5), ("CEO", 6), ("CTO", 7),
+               ("CFO", 8), ("COO", 9), ("总监", 10))
+
+
+def _title_is_top(title: str) -> bool:
+    """董事长/总裁/总经理级：老板口径；助理、秘书一律不算"""
+    t = _strip_highlight(title)
+    if not t or any(x in t for x in ("助理", "秘书")):
+        return False
+    return any(k in t for k in ("董事长", "总裁", "总经理", "CEO", "创始人", "副总裁"))
+
+
+def _title_is_executive(title: str) -> bool:
+    """高管口径：先排除助理/秘书/专员/主管，再匹配董事长/总经理/总监等"""
+    t = _strip_highlight(title)
+    if not t or any(x in t for x in EXEC_TITLE_EXCLUDE):
+        return False
+    tl = t.lower()
+    return any(k.lower() in tl for k in EXEC_TITLE_INCLUDE)
+
+
+def _title_rank(title: str) -> int:
+    for k, rank in _TITLE_RANK:
+        if k in (title or ""):
+            return rank
+    return 99
+
+
+_DOC_QUERY_RE = re.compile(
+    r"(?:把|帮我|请|麻烦)?\s*(?:找一下|找找|找|查一下|查查|搜一下|搜索|要)?\s*"
+    r"([\u4e00-\u9fa5A-Za-z0-9·（）()\-_]{2,30}?)\s*(?:的)?\s*(?:文档|文件|资料)")
+_DOC_QUERY_RE2 = re.compile(
+    r"(?:把|帮我|请|麻烦)?\s*([\u4e00-\u9fa5A-Za-z0-9·（）()\-_]{2,30}?)\s*"
+    r"(?:找到|找一下|搜一下|发群里|发我|给我|在哪)")
+_DOC_NOUN_RE = re.compile(
+    r"(文档|文件|资料|手册|表格|附件|链接|钉盘|云文档|知识库|wiki|ppt|excel|word|pdf)", re.I)
+_DOC_ACTION_RE = re.compile(
+    r"(链接|发群里|发到群里|发群|发我|发给我|给我|找到|找一下|找找|搜一下|搜索|在哪)", re.I)
+_DOC_LINK_HINT = _DOC_ACTION_RE  # 兼容旧引用
+
+
+def _is_doc_link_request(q: str) -> bool:
+    """是否「找文档/发文档链接」诉求：需文档类名词 + 链接/发送动作；
+    「中国脐橙之乡在哪里」「XX文档的验收标准是什么」这类不算文档诉求。"""
+    q = q or ""
+    if re.search(r"(发群里|发到群里|发群)", q):
+        return True
+    return bool(_DOC_NOUN_RE.search(q) and _DOC_ACTION_RE.search(q))
+
+
+def _extract_doc_query(question: str) -> str:
+    """从「把11月绩效文档链接发群里」「把员工手册找到发群里」里提取文档关键词"""
+    q = (question or "").strip()
+    if not q:
+        return ""
+    # 复合指令：只在第一个动作里找文档名，切掉「完成之后/然后再/接着…」等后续动作
+    q = re.split(r"完成之后|完成后|然后再|然后|接着|之后再|顺便|同时|并且", q)[0]
+    m = _DOC_QUERY_RE.search(q) or _DOC_QUERY_RE2.search(q)
+    if not m:
+        return ""
+    raw = m.group(1).strip()
+    # 去掉指令性前后缀，避免「找到员工手册链接私聊发」这类整段被当成文档名
+    raw = re.sub(r"^(?:帮我把|把|帮我|请|麻烦|找到|找一下|找找|找|查一下|查查|搜一下|搜索|要|一下|到)+",
+                 "", raw)
+    raw = re.split(r"(链接|私聊|私信|发给我|发给|发我|发到群里|发群里|发这个群|发到|给我|地址"
+                   r"|文档|文件|资料|附件)", raw)[0].strip("的 ")
+    raw = re.sub(r"(文档|文件|资料|链接|地址)$", "", raw).strip()
+    if raw in ("", "文档", "文件", "资料"):
+        return ""
+    return raw[:30]
+
+
+# ---------- 复合指令：多动作拆解 + 逐条执行 ----------
+# 一条消息里同时包含「找文档/私聊」和「生成图片」等多个动作时，逐个动作执行，
+# 不能只识别成第一个动作（否则第二诉求被静默丢弃）。
+_SEQ_SPLIT_RE = re.compile(
+    r"(?:完成之后|完成后|然后再|然后|接着|之后再|之后|顺便|同时|并且|再|；|;|，|,)")
+_IMAGE_ACTION_RE = re.compile(
+    r"(生成|绘制|画|来一张|弄一张|做一张|出一张|整一张|设计一张|来幅|画一幅)")
+_IMAGE_HINT_RE = re.compile(
+    r"(图片|照片|画像|头像|插画|海报|美女图|美图|风景图|卡通图)")
+_IMG_TRIM_TAIL = re.compile(r"(?:发到(?:这个)?群里?|发群|发给群里?|发给我|发到这)")
+
+
+def _split_action_clauses(q: str) -> list[str]:
+    return [p.strip() for p in _SEQ_SPLIT_RE.split(q or "") if p.strip()]
+
+
+def _clause_is_image(clause: str) -> bool:
+    return bool(_IMAGE_HINT_RE.search(clause)) and bool(_IMAGE_ACTION_RE.search(clause))
+
+
+def _clause_is_doc(clause: str) -> bool:
+    return bool(_extract_doc_query(clause)) and _is_doc_link_request(clause)
+
+
+def _detect_compound_actions(q: str) -> tuple[bool, bool, list[str]]:
+    """返回 (是否有画图动作, 是否有文档动作, 拆解后的动作子句)"""
+    clauses = _split_action_clauses(q)
+    has_image = any(_clause_is_image(c) for c in clauses)
+    has_doc = any(_clause_is_doc(c) for c in clauses)
+    return has_image, has_doc, clauses
+
+
+def _extract_image_prompt(clause: str) -> str:
+    """从「生成一张美女图发到这个群里」提取画图提示词「美女」"""
+    t = _IMAGE_ACTION_RE.sub("", clause or "", count=1)
+    t = re.sub(r"^(?:一张|一幅|一个|张|幅|个)\s*", "", t)
+    t = _IMG_TRIM_TAIL.sub("", t)
+    t = re.sub(r"(?:图片|照片|画像|头像|插画|海报|图)$", "", t)
+    t = t.strip("，。 的")
+    return t or "一张好看的插画"
+
+
+# 部门成员查询：「行政部有哪些人 / 前端组的成员」
+_DEPT_MEMBERS_RE = re.compile(
+    r"(?:查一下|查查|请问|帮我查|帮我看看)?\s*"
+    r"([\u4e00-\u9fa5A-Za-z0-9·（）()\-_/]{2,60}?(?:部|部门|中心|组|科|室))\s*"
+    r"(?:有(?:哪些|谁|多少(?:个)?人|几(?:个)?人)|的?成员|的人|人员|都有谁|都有哪些人)")
+# 提问者自身属性：「我的部门是什么 / 我在哪个部门 / 我的工号」
+SELF_ATTR_RE = re.compile(
+    r"(?:我|本人)\s*(?:的|是|在)?\s*(?:什么|哪个|哪一个)?\s*"
+    r"(部门|职位|岗位|工号|角色|身份|直属主管|主管|上级|领导|汇报线|联系方式|邮箱|电话)")
+# 汇报关系判断：「窦凯是不是我的上级 / 我是不是窦凯的上级」
+_RELATION_RE = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是|算不算)\s*"
+    r"(?:我|你|他|她)(?:的)?\s*(?:直属)?(?:上级|主管|领导|下属|老板)")
+_RELATION_RE2 = re.compile(
+    r"(?:我|你|他|她)\s*(?:是不是|是|算不算)\s*"
+    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:的)?\s*(?:直属)?(?:上级|主管|领导|下属|老板)")
+
+
+def _extract_dept_query(question: str) -> str:
+    """识别部门成员查询，返回部门名；不是部门查询返回空串"""
+    m = _DEPT_MEMBERS_RE.search((question or "").strip())
+    if not m:
+        return ""
+    dept = m.group(1).strip()
+    # 「数据信息中心部门」这种口语，去掉多余的“部门”，保留真实层级名
+    dept = re.sub(r"(部|中心|组|科|室)部门$", r"\1", dept)
+    if dept in ("部门", "中心", "组", "科", "室"):
+        return ""
+    return dept[:60]
+
+
+def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dict:
+    """统一意图层：先定意图和槽位，再交给对应处理器。
+
+    返回 {intent, slots, confidence, source}。规则只做高置信快路径，
+    无法归类时返回 general，由规划器/工具链兜底，避免继续堆零散正则。
+    """
+    q = (question or "").strip()
+    if not q:
+        return {"intent": "general", "slots": {}, "confidence": 0.0, "source": "empty"}
+    if q.startswith("[引用"):
+        q = _ask_text(q)
+    if _looks_like_web_search(q):
+        return {"intent": "web_search", "slots": {}, "confidence": 0.95, "source": "rule"}
+    m = _RELATION_RE.search(q)
+    if m and _plausible_person_name(m.group(1).strip()):
+        return {"intent": "relationship",
+                "slots": {"person": m.group(1).strip(), "direction": "target_is_asker_leader"},
+                "confidence": 0.95, "source": "rule"}
+    m = _RELATION_RE2.search(q)
+    if m and _plausible_person_name(m.group(1).strip()):
+        return {"intent": "relationship",
+                "slots": {"person": m.group(1).strip(), "direction": "asker_is_target_leader"},
+                "confidence": 0.95, "source": "rule"}
+    m = TITLE_CLASS_RE.search(q)
+    if m:
+        return {"intent": "executives", "slots": {"category": m.group(1)},
+                "confidence": 0.93, "source": "rule"}
+    if SELF_LEADER_RE.search(q):
+        return {"intent": "leader", "slots": {"target": "本人"},
+                "confidence": 0.98, "source": "rule"}
+    m = OTHER_LEADER_RE.search(q)
+    if m and _plausible_person_name(m.group(1).strip()):
+        return {"intent": "leader", "slots": {"target": m.group(1).strip()},
+                "confidence": 0.96, "source": "rule"}
+    role = _extract_role_query(q)
+    if role:
+        return {"intent": "role_members", "slots": {"role": role},
+                "confidence": 0.95, "source": "rule"}
+    dept = _extract_dept_query(q)
+    if dept:
+        return {"intent": "dept_members", "slots": {"dept": dept},
+                "confidence": 0.95, "source": "rule"}
+    attr = SELF_ATTR_RE.search(q)
+    if attr:
+        return {"intent": "self_attribute", "slots": {"attribute": attr.group(1)},
+                "confidence": 0.94, "source": "rule"}
+    if re.search(r"(联系方式|联系电话|手机号|手机|电话|邮箱)", q) and re.search(
+            r"(他|她|他们|她们|同事|高管|名单|上面|刚才|的)", q):
+        return {"intent": "contact_info", "slots": {}, "confidence": 0.88, "source": "rule"}
+    doc_query = _extract_doc_query(q)
+    if doc_query and _is_doc_link_request(q):
+        return {"intent": "document_qa", "slots": {"doc": doc_query},
+                "confidence": 0.9, "source": "rule"}
+    m = PROFILE_RE.search(q)
+    if m and _plausible_person_name(m.group(1).strip()):
+        return {"intent": "person_profile", "slots": {"target": m.group(1).strip()},
+                "confidence": 0.92, "source": "rule"}
+    return {"intent": "general", "slots": {}, "confidence": 0.5, "source": "fallback"}
+
+
+INTENT_SYSTEM_PROMPT = """你是企业助手的意图解析器。你的任务不是回答问题，而是准确理解用户想要什么，并输出严格 JSON。
+可选 intent：
+- person_profile：查某个人的档案/职位/部门/是否老板/是否高管
+- role_members：查某个具体岗位的人（行政主管、HRBP、前端工程师、总监）
+- dept_members：查某个部门有哪些人
+- executives：查“高管/高层/管理层/领导班子/决策层”这类职位集合
+- leader：查本人或某人的主管/上级/汇报线
+- relationship：判断两个人是否上下级
+- self_attribute：查提问者自己的部门/职位/工号/主管
+- document_qa：总结/查找文档内容
+- code_qa：询问前端仓库 ctmy_erp_vue 的公共组件/指令/hook 用法、props、参数、示例（问题含 PlusTable、DataSelect、v-hasPermi、公共组件 等）
+- image_gen：生成图片/头像/壁纸/插画，尤其指定张数、主体、风格。slots 必须给 count 和 prompts（长度=count 的英文提示词数组；每张主体一致但光线/角度/构图不同；人物须衣着得体、非暴露）
+- image_batch：按群成员/画像批量生成头像。slots 必须给 prompts（每位成员一条英文提示词，数组顺序即成员顺序）
+- build：触发/查询 Jenkins 构建。slots 给 action（trigger/status/log）、branch（test/dev）、source、target（分支合并时用）；不要靠正则猜分支
+- multi_task：一条消息包含多个独立问题/任务并要求一并回答。slots 必须给 subtasks（按原文顺序排列的子问题数组，不改写、不合并）
+- calendar：查日程/会议
+- minutes：查会议纪要
+- knowledge：制度/流程/政策/建议类问答
+- contact_info：查某人的联系方式（手机/邮箱/钉钉号/工号），尤其是“他们的联系方式/把电话发我”
+- action：要求执行操作（创建、发送、删除、预约等）
+- web_search：要求联网/网上/百度/谷歌搜索实时或外部信息（新闻、天气、股价、最新动态、人物公开资料）
+- chitchat：寒暄
+- general：其他
+判断要点：
+0. 用户明确说“网上/联网/百度/谷歌/搜一下网上”时一定是 web_search，即使问的是某个人，也不要当成内部档案 person_profile。
+0-1. 问 ctmy_erp_vue 项目里的 PlusTable/PlusPage/DataSelect/公共组件/v-hasPermi 等组件的用法、props、参数、示例时一定是 code_qa，不要用 search_web 或凭记忆回答；这类问题必须读 GitLab test 分支源码取证。
+0-2. 用户要画/生成/发图片（含指定张数）时一定是 image_gen，不要判成 web_search；prompts 必须由你按主体写出可直接给图片模型的多条提示词，不要写「根据上文」这类指代。
+0-3. 一条消息里列出多个编号问题并要求「请回答以上问题/都回答一下」时一定是 multi_task；subtasks 必须逐条保留原文，不要只挑其中一题，也不要合并成一个笼统目标。
+1. “行政主管是谁”是 role_members，不是 person_profile；“高管有哪些”是 executives，不是 role_members。
+2. 高管/管理层要给出 criteria.include 和 criteria.exclude：包含董事长、总裁、总经理、副总经理、CEO/CTO/CFO/COO、总监等；排除助理、秘书、专员、主管、组长、实习生。
+3. answer_shape 表示用户想要的输出：list 列表、count 数量、yes_no 是否、profile 档案、relationship 关系、advice 建议、text 普通文本、action 执行。
+4. 用户问“有多少/几位”时 answer_shape=count；问“列出来/都有谁”时 list。
+5. slots 只能填问题里真实出现的实体，不要编造人名、部门、岗位。
+6. “他们/她们/这些/上面/刚才”必须结合最近对话解析：如果上一轮是人员名单，用户说“我要他们的联系方式”就是 contact_info，target 填“他们”。
+7. 如果问题有歧义且无法确定，need_clarify=true，并给一个只问一个点的 clarify_question；否则 false。
+   但「群主/我/他/管理员」这类角色称呼是有效实体，不要因为不知道具体姓名就澄清（need_clarify=false），交给下游工具解析。
+8. sub_questions：把用户问题拆成必须回答的子问题，每项 {"text":"...","answer_type":"count|list|link|boolean|text"}。
+   - “数据信息中心部门有几个人，以及分别是谁” -> [{"text":"有多少人","answer_type":"count"},{"text":"分别是谁","answer_type":"list"}]
+   - “把员工手册找到发群里” -> [{"text":"找到员工手册","answer_type":"link"}]
+   - “窦凯是不是我的上级” -> [{"text":"窦凯是不是我的上级","answer_type":"boolean"}]
+   - 子问题必须覆盖用户的每一个诉求，不能只留一个。
+9. 只输出 JSON，不要解释。
+输出格式：
+{"intent":"...","goal":"一句话说明用户想要什么","sub_questions":[{"text":"...","answer_type":"count|list|link|boolean|text"}],"slots":{"target":"","role":"","dept":"","category":"","attribute":"","person":"","direction":"","time":"","doc":""},"criteria":{"include":[],"exclude":[]},"answer_shape":"list|count|yes_no|profile|relationship|advice|text|action","scope":"","confidence":0.0,"need_clarify":false,"clarify_question":""}
+示例：
+问：你把创通的高管全部列出来
+答：{"intent":"executives","goal":"列出创通公司的高管名单","slots":{"category":"高管"},"criteria":{"include":["董事长","总裁","总经理","副总经理","总监","CEO","CTO","CFO","COO"],"exclude":["助理","秘书","专员","主管","组长","实习生"]},"answer_shape":"list","scope":"创通","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：行政主管是谁
+答：{"intent":"role_members","goal":"查职位为行政主管的人","slots":{"role":"行政主管"},"criteria":{"include":[],"exclude":[]},"answer_shape":"list","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：我的部门是什么
+答：{"intent":"self_attribute","goal":"查提问者自己的部门","slots":{"attribute":"部门"},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.96,"need_clarify":false,"clarify_question":""}
+问：1. 解释量子计算原理 2. 预测科技趋势 3. 画一幅未来城市 请回答以上问题
+答：{"intent":"multi_task","goal":"按原文顺序逐个回答3个子问题","slots":{"subtasks":["解释量子计算原理","预测科技趋势","画一幅未来城市"]},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：构建 dev
+答：{"intent":"build","goal":"触发 dev 分支 Jenkins 构建","slots":{"action":"trigger","branch":"dev"},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：feat-a>dev 构建
+答：{"intent":"build","goal":"把 feat-a 合到 dev 后构建","slots":{"action":"trigger","source":"feat-a","target":"dev"},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：根据刚刚提供的性格画像 给每个人绘一张动漫照
+答：{"intent":"image_batch","goal":"按群成员性格画像批量生成动漫头像","slots":{"prompts":["Anime avatar for member one, decision-maker, bright minimal style, no text","Anime avatar for member two, careful planner, bright minimal style, no text"]},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：发2张美女养眼的图片
+答：{"intent":"image_gen","goal":"生成2张主体一致但构图不同的清新人像图片","slots":{"count":"2","prompts":["Elegant young woman in casual daylight outfit, soft morning light, shallow depth of field, natural portrait photography, respectful, no text","Elegant young woman in casual daylight outfit, warm backlight, different angle, natural portrait photography, respectful, no text"]},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：PlusTable 组件怎么配置分页参数
+答：{"intent":"code_qa","goal":"从 ctmy_erp_vue test 分支源码确认 PlusTable 分页参数与用法","slots":{"component":"PlusTable"},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"ctmy_erp_vue/test","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：绩效问题应该问哪个HR
+答：{"intent":"knowledge","goal":"询问绩效问题应该找哪位HR/HRBP","slots":{},"criteria":{"include":[],"exclude":[]},"answer_shape":"advice","scope":"","confidence":0.8,"need_clarify":false,"clarify_question":""}
+问：我要他们的联系方式（上一轮列出了高管名单）
+答：{"intent":"contact_info","goal":"查上一轮列出的高管的联系方式","slots":{"target":"他们"},"criteria":{"include":[],"exclude":[]},"answer_shape":"list","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+"""
+
+ALLOWED_INTENTS = {
+    "person_profile", "role_members", "dept_members", "executives", "leader",
+    "relationship", "self_attribute", "document_qa", "calendar", "minutes",
+    "knowledge", "contact_info", "action", "chitchat", "general", "web_search", "code_qa",
+    "image_gen", "image_batch", "build", "multi_task",
+}
+# 意图 → 规划器可见工具：每轮只暴露该领域的 2~6 个工具，避免 26 个工具互相干扰。
+# 未列出的意图 / 低置信 / 需澄清 / 复合问题一律 fail-open 回全量。
+INTENT_TOOLS: dict[str, set[str]] = {
+    "action": {"send_dm", "send_group_message", "create_calendar_event", "create_todo",
+               "handle_approval", "submit_leave", "trigger_build", "set_reminder",
+               "memory_save", "jenkins_log", "list_approvals",
+               "approval_detail"},
+    "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
+    "contact_info": {"search_contact", "user_detail", "list_group_members"},
+    "person_profile": {"search_contact", "user_detail", "list_group_members", "memory_search"},
+    "role_members": {"search_contact", "list_group_members"},
+    "dept_members": {"search_contact", "list_group_members"},
+    "executives": {"search_contact", "user_detail", "list_group_members"},
+    "leader": {"user_detail", "search_contact", "list_group_members"},
+    "self_attribute": {"user_detail", "search_contact"},
+    "relationship": {"user_detail", "search_contact", "list_group_members"},
+    "document_qa": {"search_drive", "read_doc", "read_sheet", "search_web", "memory_search"},
+    "code_qa": {"gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
+    "knowledge": {"memory_search", "search_drive", "read_doc", "search_web",
+                  "search_chat", "read_message_thread", "search_minutes",
+                  "gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
+    "minutes": {"search_minutes", "read_minutes"},
+    "web_search": {"search_web"},
+    "chitchat": {"memory_search", "search_chat", "search_web"},
+    "general": {"memory_search", "search_web", "search_chat", "read_message_thread",
+                "search_drive", "search_contact"},
+}
+INTENT_TOOL_MIN_CONF = float(os.getenv("INTENT_TOOL_MIN_CONF", "0.6"))
+# action 是最大的桶（私聊/构建/日程/待办/审批…），按问题里的动作词再收一层
+_ACTION_TOOL_HINTS = (
+    (r"(构建|build|jenkins|流水线|发布|部署|合并)", {"trigger_build", "jenkins_log"}),
+    (r"(私聊|私信|发消息|发送|通知|发给|告诉)", {"send_dm", "send_group_message"}),
+    (r"(日程|会议|约个|约会|日历)", {"search_calendar", "create_calendar_event"}),
+    (r"(待办|todo|任务)", {"create_todo"}),
+    (r"(审批|请假|报销|同意|拒绝)", {"list_approvals", "approval_detail",
+                                    "handle_approval", "submit_leave"}),
+    (r"(提醒|叫我|定时)", {"set_reminder"}),
+    (r"(记住|记一下|记下来|保存记忆)", {"memory_save"}),
+)
+
+
+_SLOT_KEYS = ("target", "role", "dept", "category", "attribute", "person",
+              "direction", "time", "doc", "component", "count", "action", "branch", "source")
+
+
+# ---------- TaskSpec 子问题：拆解 → 校验 → 补答 ----------
+# 子午句切分：把「有几个人，以及分别是谁」拆成两个必须回答的子问题
+_SUB_SPLIT_RE = re.compile(r"(?:以及|并且|还有|另外|同时|顺便|；|;)")
+
+
+def _infer_answer_type(text: str) -> str:
+    """按措辞推断子问题期望的回答形态（兜底用，优先信大模型）"""
+    t = text or ""
+    if re.search(r"(链接|文档|手册|文件|表格|附件|下载|url|在哪)", t, re.I):
+        return "link"
+    if re.search(r"(是不是|是否|属不属于|算不算|算不算|有没有)", t):
+        return "boolean"
+    if re.search(r"(几个|几位|多少|几人|人数|数量)", t):
+        return "count"
+    if re.search(r"(分别是谁|是谁|哪些人|名单|都有谁|都有哪些|列出来|列出|列一下|哪些)", t):
+        return "list"
+    return "text"
+
+
+def _fallback_sub_questions(question: str) -> list[dict]:
+    """大模型没给子问题时，按并列连词拆成最小子问题集合"""
+    q = (question or "").strip()
+    if not q:
+        return []
+    parts = [p.strip(" ，,、。；;！!？?") for p in _SUB_SPLIT_RE.split(q)]
+    parts = [p for p in parts if p]
+    if not parts:
+        parts = [q]
+    return [{"text": p[:120], "answer_type": _infer_answer_type(p)} for p in parts]
+
+
+_ALLOWED_ANSWER_TYPES = {"count", "list", "link", "boolean", "text"}
+
+
+def _clauses_after(question: str, matched_re: re.Pattern) -> str:
+    """去掉确定性快路径已经答掉的子句，返回同一条消息里剩余的诉求；没有剩余返回空串。
+
+    用于「谁没说话，另外把绩效文档找出来」这类多诉求消息：快路径只该答自己那一条，
+    其余诉求必须交回管线，不能被一次 return 吞掉。
+    """
+    clauses = [p.strip(" ，,。；;！!？?") for p in _SUB_SPLIT_RE.split(question or "")]
+    clauses = [p for p in clauses if p]
+    if not any(matched_re.search(p) for p in clauses):
+        return ""
+    return "，".join(p for p in clauses if not matched_re.search(p))
+
+
+def _normalize_sub_questions(raw, question: str) -> list[dict]:
+    """归一化大模型返回的子问题；缺失/非法时用规则拆解兜底"""
+    subs = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                text = str(item.get("text") or "").strip()
+                at = str(item.get("answer_type") or "").strip()
+            elif isinstance(item, str):
+                text = item.strip()
+                at = ""
+            else:
+                continue
+            if not text:
+                continue
+            if at not in _ALLOWED_ANSWER_TYPES:
+                at = _infer_answer_type(text)
+            subs.append({"text": text[:120], "answer_type": at})
+    if not subs:
+        subs = _fallback_sub_questions(question)
+    return subs
+
+
+def _answer_covers_subquestion(answer: str, sq: dict) -> bool:
+    """判断回答是否覆盖了某个子问题（宁松勿严，避免误判漏答）"""
+    ans = (answer or "").strip()
+    if not ans:
+        return False
+    at = (sq or {}).get("answer_type", "text")
+    if at == "count":
+        return bool(re.search(r"\d+\s*(?:位|人|名|个)|共\s*\d+|一共\s*\d+|计\s*\d+", ans)
+                    or re.search(r"[一二三四五六七八九十]+\s*(?:位|人|名)", ans))
+    if at == "boolean":
+        return bool(re.search(r"(是|不是|属于|不属于|算|不算|没有|有|否)", ans))
+    if at == "link":
+        return bool(re.search(r"https?://|alidocs|dingtalk\.com|链接", ans)) and not re.search(
+            r"(没找到|未找到|没有找到|搜不到|无法获取)", ans)
+    if at == "list":
+        # 名单：至少两条列表项，或出现顿号分隔的多人
+        bullets = re.findall(r"(?:^|\n)\s*(?:[-•·*]|\d+[.、)])\s*\S", ans)
+        if len(bullets) >= 2:
+            return True
+        tail = ans.split("：", 1)[-1]
+        if tail.count("、") >= 2 and re.search(r"[\u4e00-\u9fa5]{2,}", tail):
+            return True
+        return False
+    return True  # text 类型不强制校验
+
+
+def verify_task_completion(answer: str, sub_questions: list[dict] | None) -> list[dict]:
+    """返回尚未被回答的子问题列表；空列表表示全部覆盖"""
+    missing = []
+    for sq in (sub_questions or []):
+        if not _answer_covers_subquestion(answer, sq):
+            missing.append(sq)
+    return missing
+
+
+def _normalize_intent_result(obj: dict, fallback: dict, question: str = "") -> dict:
+    """校验/归一化大模型返回的意图 JSON；字段缺失时用规则初判补齐"""
+    if not isinstance(obj, dict):
+        return {**fallback, "source": "rule-fallback"}
+    intent = str(obj.get("intent") or "").strip()
+    if intent not in ALLOWED_INTENTS:
+        intent = fallback["intent"]
+    raw_slots = obj.get("slots") if isinstance(obj.get("slots"), dict) else {}
+    slots = {}
+    for k in _SLOT_KEYS:
+        v = raw_slots.get(k)
+        if isinstance(v, (str, int, float)) and str(v).strip():
+            slots[k] = str(v).strip()[:40]
+    # 数组槽位：模型直接给提示词/子任务，代码只执行，不靠模板“猜”语义
+    for key, limit in (("prompts", 4), ("subtasks", 6)):
+        values = raw_slots.get(key)
+        if not isinstance(values, list):
+            continue
+        clean = [str(v).strip()[:240] for v in values if isinstance(v, str) and v.strip()]
+        if clean:
+            slots[key] = clean[:limit]
+            if key == "prompts":
+                slots.setdefault("count", str(len(clean[:limit])))
+    # 同一意图下，模型没填的槽位用规则初判补齐
+    if intent == fallback["intent"]:
+        for k, v in fallback.get("slots", {}).items():
+            slots.setdefault(k, v)
+    criteria = obj.get("criteria") if isinstance(obj.get("criteria"), dict) else {}
+    def terms(key):
+        values = criteria.get(key, [])
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list):
+            return []
+        return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+    inc, exc = terms("include"), terms("exclude")
+    if intent == "executives":
+        inc = list(dict.fromkeys(inc + list(EXEC_TITLE_INCLUDE)))
+        exc = list(dict.fromkeys(exc + list(EXEC_TITLE_EXCLUDE)))
+    slots["criteria_include"] = inc[:16]
+    slots["criteria_exclude"] = exc[:20]
+    try:
+        confidence = float(obj.get("confidence", 0.7))
+    except (TypeError, ValueError):
+        confidence = 0.7
+    confidence = max(0.0, min(1.0, confidence))
+    shape = str(obj.get("answer_shape") or "").strip()
+    if shape not in ("list", "count", "yes_no", "profile", "relationship",
+                     "advice", "action", "text"):
+        shape = {"role_members": "list", "dept_members": "list", "executives": "list",
+                 "person_profile": "profile", "relationship": "relationship"}.get(intent, "text")
+    return {
+        "intent": intent,
+        "goal": str(obj.get("goal") or "").strip()[:120],
+        "sub_questions": _normalize_sub_questions(obj.get("sub_questions"), question),
+        "slots": slots,
+        "answer_shape": shape,
+        "scope": str(obj.get("scope") or "").strip()[:40],
+        "confidence": confidence,
+        "need_clarify": str(obj.get("need_clarify", "")).strip().lower() in {"true", "1"},
+        "clarify_question": str(obj.get("clarify_question") or "").strip()[:120],
+        "source": "llm",
+    }
+
+
+_NORM_PUNCT_RE = re.compile(
+    r"[\s，。；、,.;:：!！?？\"“”'‘’（）()\[\]【】<>《》/\\|·\-—_]+")
+
+
+_ROLEPLAY_FACT_EXEMPT_RE = get_rule("fact_gate_exempt")
+_MODEL_PERSON_INTENTS = {
+    "person_profile", "role_members", "dept_members", "executives",
+    "leader", "relationship", "self_attribute", "contact_info",
+}
+
+
+def _is_person_fact_question(question: str, decision: dict | None = None) -> bool:
+    """是否是人员事实问题。模型决策优先，正则只作为先验/兜底。"""
+    q = (question or "").strip()
+    if not q or len(q) > 80:
+        return False
+    if decision and str(decision.get("source") or "").startswith("llm"):
+        return str(decision.get("intent") or "") in _MODEL_PERSON_INTENTS
+    if _ROLEPLAY_FACT_EXEMPT_RE.search(q):
+        return False
+    if PROFILE_RE.search(q) or SELF_LEADER_RE.search(q) or OTHER_LEADER_RE.search(q):
+        return True
+    if _extract_role_query(q):
+        return True
+    if re.search(r"(?:我|本人)(?:的)?(?:部门|职位|工号|角色|直属主管|主管|上级|领导)", q):
+        return True
+    # 只是提到「通讯录/档案」不算查人，必须同时有明确询问词；
+    # 否则「组织通讯录仅管理员可查」这类陈述会被事实门禁误拦成无证据回答
+    if (re.search(r"(是谁|是什么|多少|哪个|哪些|哪几位|谁|是否|有没有|查一下|查查|帮我查|找一下)", q)
+            and re.search(r"(工号|职位|直属主管|汇报线|档案|通讯录)", q)):
+        return True
+    if re.search(r"(工号|职位|直属主管|汇报线|档案)\s*(?:是|为|多少)", q):
+        return True
+    if re.search(r"[\u4e00-\u9fa5A-Za-z·]{2,10}\s*的\s*(?:部门|职位|主管|上级|领导|角色|工号|联系方式)", q):
+        return True
+    return False
+
+
+def _norm_text(s: str) -> str:
+    """证据比对用的归一化：去空白/标点，保留括号内姓名，统一小写"""
+    return _NORM_PUNCT_RE.sub("", str(s or "")).lower()
+
+
+def _name_query(name: str) -> str:
+    base = re.split(r"[（(]", str(name or ""))[0].strip()
+    return base or str(name or "").strip()
+
+
+def _ask_text(q: str) -> str:
+    """取消息最后一行作为真实提问（引用的上下文会被前置成多行）"""
+    lines = [x.strip() for x in (q or "").splitlines() if x.strip()]
+    return lines[-1] if lines else (q or "").strip()
+# 职级从高到低；钉钉职位字段里没有 CEO，用中文职务兜底
+_TOP_LEADER_ROLES = ["董事长", "总裁", "首席执行官", "总经理", "创始人"]

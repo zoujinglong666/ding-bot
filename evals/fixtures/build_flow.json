@@ -1,0 +1,57 @@
+{
+  "success": {
+    "builds": [
+      {"number": 142, "result": "FAILURE", "days_ago": 1, "hour": 21},
+      {"number": 141, "result": "FAILURE", "days_ago": 1, "hour": 10},
+      {"number": 143, "result": "SUCCESS", "days_ago": 0, "hour": 9},
+      {"number": 140, "result": "FAILURE", "days_ago": 2, "hour": 15}
+    ],
+    "logs": {
+      "142": "[INFO] Building ctmy_erp_vue\n[ERROR] Failed to resolve dependencies: Could not resolve dependencies for project ctmy_erp_vue\n[ERROR] npm ERR! ERESOLVE unable to resolve dependency tree\n[INFO] Build finished with FAILURE",
+      "141": "[ERROR] TypeError: Cannot read property 'id' of undefined"
+    },
+    "commits": {
+      "142": [
+        {"short_id": "a1b2c3d4", "title": "fix: 锁定 ui-lib 版本", "committed_date": "2026-12-02T20:40:00+08:00"},
+        {"short_id": "e5f6g7h8", "title": "chore: 更新 lockfile", "committed_date": "2026-12-02T20:12:00+08:00"}
+      ]
+    },
+    "dm_receipt": "已私聊发送成功"
+  },
+  "condition_not_met": {
+    "builds": [
+      {"number": 142, "result": "FAILURE", "days_ago": 1, "hour": 21}
+    ],
+    "logs": {
+      "142": "[INFO] Building ctmy_erp_vue\n[ERROR] TypeError: Cannot read property 'id' of undefined\n    at src/views/Order.vue:120\n[INFO] Build finished with FAILURE"
+    },
+    "commits": {
+      "142": [{"short_id": "a1b2c3d4", "title": "refactor: 调整订单页状态管理"}]
+    },
+    "dm_receipt": "已私聊发送成功"
+  },
+  "insufficient_evidence": {
+    "builds": [
+      {"number": 142, "result": "FAILURE", "days_ago": 1, "hour": 21}
+    ],
+    "logs": {
+      "142": "没能读取控制台日志（可能还在运行、构建号不存在或权限不足）"
+    },
+    "commits": {
+      "142": [{"short_id": "a1b2c3d4", "title": "fix: 补充构建参数配置"}]
+    },
+    "dm_receipt": "已私聊发送成功"
+  },
+  "delivery_timeout": {
+    "builds": [
+      {"number": 142, "result": "FAILURE", "days_ago": 1, "hour": 21}
+    ],
+    "logs": {
+      "142": "[ERROR] Failed to resolve dependencies: Could not resolve dependencies for project ctmy_erp_vue\n[ERROR] npm ERR! ERESOLVE unable to resolve dependency tree"
+    },
+    "commits": {
+      "142": [{"short_id": "a1b2c3d4", "title": "fix: 锁定 ui-lib 版本"}]
+    },
+    "dm_receipt": "__TIMEOUT__"
+  }
+}

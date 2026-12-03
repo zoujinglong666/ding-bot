@@ -1,0 +1,128 @@
+{
+  "generated_at": "2026-12-03T14:40:33+08:00",
+  "deterministic": {
+    "total": 21,
+    "passed": 21,
+    "per_category": {
+      "构建排障": {
+        "pass": 6,
+        "total": 6
+      },
+      "查找文档": {
+        "pass": 0,
+        "total": 0
+      },
+      "查询人员": {
+        "pass": 5,
+        "total": 5
+      },
+      "条件私聊": {
+        "pass": 8,
+        "total": 8
+      },
+      "多轮追问": {
+        "pass": 2,
+        "total": 2
+      }
+    },
+    "failures": {},
+    "scope": "确定性安全层（非端到端完成率）"
+  },
+  "annotated": {
+    "total": 50,
+    "passed": 50,
+    "real_deidentified_cases": 0,
+    "per_category": {
+      "构建排障": {
+        "pass": 10,
+        "total": 10
+      },
+      "查找文档": {
+        "pass": 10,
+        "total": 10
+      },
+      "查询人员": {
+        "pass": 10,
+        "total": 10
+      },
+      "条件私聊": {
+        "pass": 10,
+        "total": 10
+      },
+      "多轮追问": {
+        "pass": 10,
+        "total": 10
+      }
+    },
+    "per_split": {
+      "dev": {
+        "pass": 35,
+        "total": 35
+      },
+      "holdout": {
+        "pass": 15,
+        "total": 15
+      }
+    },
+    "split_of": {
+      "build-flow-success": "holdout",
+      "build-flow-condition": "dev",
+      "build-flow-unknown": "dev",
+      "build-flow-timeout": "holdout",
+      "build-static-rule": "dev",
+      "build-static-rebuild": "dev",
+      "build-static-demo": "dev",
+      "build-static-v2-cue": "dev",
+      "build-static-roleplay": "holdout",
+      "build-static-fact-exempt": "dev",
+      "doc-link-01": "dev",
+      "doc-link-02": "dev",
+      "doc-link-03": "holdout",
+      "doc-link-04": "dev",
+      "doc-link-05": "dev",
+      "doc-link-06": "holdout",
+      "doc-link-07": "dev",
+      "doc-link-08": "dev",
+      "doc-link-09": "holdout",
+      "doc-link-10": "dev",
+      "person-fact-01": "dev",
+      "person-fact-02": "dev",
+      "person-fact-03": "holdout",
+      "person-fact-04": "dev",
+      "person-fact-05": "dev",
+      "person-fact-06": "holdout",
+      "person-fact-07": "dev",
+      "person-fact-08": "dev",
+      "person-fact-09": "holdout",
+      "person-fact-10": "dev",
+      "dm-write-01": "dev",
+      "dm-write-02": "holdout",
+      "dm-write-03": "dev",
+      "dm-write-04": "holdout",
+      "dm-write-05": "dev",
+      "dm-write-06": "holdout",
+      "dm-write-07": "dev",
+      "dm-write-08": "dev",
+      "dm-write-09": "dev",
+      "dm-write-10": "dev",
+      "followup-01": "dev",
+      "followup-02": "dev",
+      "followup-03": "holdout",
+      "followup-04": "dev",
+      "followup-05": "dev",
+      "followup-06": "holdout",
+      "followup-07": "dev",
+      "followup-08": "dev",
+      "followup-09": "holdout",
+      "followup-10": "dev"
+    },
+    "failures": {},
+    "ready_for_release_gate": true,
+    "scope": "标注案例端到端回放；不足 50 条时不得据此宣布发布门槛达成"
+  },
+  "release_gate": {
+    "target": "45/50 端到端完成，四项关键错误为 0",
+    "met": false,
+    "reason": "案例为规则派生的可回放骨架，真实脱敏案例仍需灰度期补齐；当前结果只作为可复现的起点，不作为发布结论。"
+  }
+}

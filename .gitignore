@@ -1,0 +1,30 @@
+# 密钥与本地配置
+.env
+.env.*
+
+# 日志与轮转备份
+*.log
+*.log.*.bak
+*.bak
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 运行时数据 / 会话状态
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.jsonl
+health.json
+build_state.json
+gitlab_state.json
+histories.json
+metrics.json
+ratings.json
+runtime_state.json
+product_links.json
+
+# 本地二进制与工具
+cloudflared.exe

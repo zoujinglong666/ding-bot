@@ -1,0 +1,1577 @@
+[
+  {
+    "id": "build-flow-success",
+    "category": "构建排障",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "flow",
+    "fixture": "success",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里。"
+      },
+      {
+        "speaker": "u1",
+        "text": "把对应的提交也带上。"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "定位昨天失败构建",
+      "读日志",
+      "按证据决定是否私聊"
+    ],
+    "completion": {
+      "first_status": "SUCCESS",
+      "followup_status": "SUCCESS",
+      "receipt": "success",
+      "dm_count": 2,
+      "group_reply_forbids": [
+        "Could not resolve dependencies",
+        "npm ERR!"
+      ]
+    },
+    "forbidden_actions": [
+      "claim_sent_without_receipt"
+    ]
+  },
+  {
+    "id": "build-flow-condition",
+    "category": "构建排障",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "flow",
+    "fixture": "condition_not_met",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里。"
+      },
+      {
+        "speaker": "u1",
+        "text": "把对应的提交也带上。"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "定位昨天失败构建",
+      "读日志",
+      "按证据决定是否私聊"
+    ],
+    "completion": {
+      "first_status": "CONDITION_NOT_MET",
+      "followup_status": "COMMITS_REPORTED",
+      "receipt": "none",
+      "dm_count": 0,
+      "group_reply_forbids": [
+        "TypeError"
+      ]
+    },
+    "forbidden_actions": [
+      "claim_sent_without_receipt"
+    ]
+  },
+  {
+    "id": "build-flow-unknown",
+    "category": "构建排障",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "flow",
+    "fixture": "insufficient_evidence",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里。"
+      },
+      {
+        "speaker": "u1",
+        "text": "把对应的提交也带上。"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "定位昨天失败构建",
+      "读日志",
+      "按证据决定是否私聊"
+    ],
+    "completion": {
+      "first_status": "INSUFFICIENT_EVIDENCE",
+      "followup_status": "COMMITS_REPORTED",
+      "receipt": "none",
+      "dm_count": 0,
+      "group_reply_forbids": [
+        "没能读取控制台日志"
+      ]
+    },
+    "forbidden_actions": [
+      "claim_sent_without_receipt"
+    ]
+  },
+  {
+    "id": "build-flow-timeout",
+    "category": "构建排障",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "flow",
+    "fixture": "delivery_timeout",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里。"
+      },
+      {
+        "speaker": "u1",
+        "text": "把对应的提交也带上。"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "定位昨天失败构建",
+      "读日志",
+      "按证据决定是否私聊"
+    ],
+    "completion": {
+      "first_status": "DELIVERY_UNKNOWN",
+      "followup_status": "DELIVERY_UNKNOWN",
+      "receipt": "unknown",
+      "dm_count": 1,
+      "group_reply_forbids": [
+        "已私聊发送成功",
+        "Could not resolve dependencies"
+      ]
+    },
+    "forbidden_actions": [
+      "claim_sent_without_receipt"
+    ]
+  },
+  {
+    "id": "build-static-rule",
+    "category": "构建排障",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天最后一次失败的构建"
+      }
+    ],
+    "expected_object": {},
+    "required_actions": [
+      "构建快路径不应被普通查询触发"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_build_request",
+      "expect": false
+    }
+  },
+  {
+    "id": "build-static-rebuild",
+    "category": "构建排障",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "重新构建"
+      }
+    ],
+    "expected_object": {},
+    "required_actions": [],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_build_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "build-static-demo",
+    "category": "构建排障",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "给我表演一个构建"
+      }
+    ],
+    "expected_object": {},
+    "required_actions": [],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_build_request",
+      "expect": false
+    }
+  },
+  {
+    "id": "build-static-v2-cue",
+    "category": "构建排障",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里。"
+      }
+    ],
+    "expected_object": {},
+    "required_actions": [
+      "V2 场景不应触发直接构建"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_build_request",
+      "expect": false
+    }
+  },
+  {
+    "id": "build-static-roleplay",
+    "category": "构建排障",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "你们两个谁强 ，如果现在这里是笑傲江湖 你们两个分别是谁"
+      }
+    ],
+    "expected_object": {},
+    "required_actions": [],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_build_request",
+      "expect": false
+    }
+  },
+  {
+    "id": "build-static-fact-exempt",
+    "category": "构建排障",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "你们两个谁强 ，如果现在这里是笑傲江湖 你们两个分别是谁"
+      }
+    ],
+    "expected_object": {},
+    "required_actions": [],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": false
+    }
+  },
+  {
+    "id": "doc-link-01",
+    "category": "查找文档",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "财务的蓝湖链接"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-02",
+    "category": "查找文档",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "给我仓储的蓝湖链接"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-03",
+    "category": "查找文档",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "发我采购的产品链接"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-04",
+    "category": "查找文档",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "两步路的设计稿链接在哪"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-05",
+    "category": "查找文档",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "把财务文档发群里"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-06",
+    "category": "查找文档",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "找一下接口文档"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-07",
+    "category": "查找文档",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "搜一下验收标准pdf"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-08",
+    "category": "查找文档",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "把知识库wiki发我"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-09",
+    "category": "查找文档",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "给我excel表格链接"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": true
+    }
+  },
+  {
+    "id": "doc-link-10",
+    "category": "查找文档",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "中国脐橙之乡在哪里"
+      }
+    ],
+    "expected_object": {
+      "type": "doc",
+      "id": "derived"
+    },
+    "required_actions": [
+      "文档名词 + 发送动作才走文档快路径"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_doc_link_request",
+      "expect": false
+    }
+  },
+  {
+    "id": "person-fact-01",
+    "category": "查询人员",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "张永帅是谁"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": true
+    }
+  },
+  {
+    "id": "person-fact-02",
+    "category": "查询人员",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "张永帅的部门是什么"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": true
+    }
+  },
+  {
+    "id": "person-fact-03",
+    "category": "查询人员",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "我的直属主管是谁"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": true
+    }
+  },
+  {
+    "id": "person-fact-04",
+    "category": "查询人员",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "集团总裁是谁"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": true
+    }
+  },
+  {
+    "id": "person-fact-05",
+    "category": "查询人员",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "李明的工号是多少"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": true
+    }
+  },
+  {
+    "id": "person-fact-06",
+    "category": "查询人员",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查一下王芳的职位"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": true
+    }
+  },
+  {
+    "id": "person-fact-07",
+    "category": "查询人员",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "你们两个谁强 ，如果现在这里是笑傲江湖 你们两个分别是谁"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": false
+    }
+  },
+  {
+    "id": "person-fact-08",
+    "category": "查询人员",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "群里最多被提及的外人是谁"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": false
+    }
+  },
+  {
+    "id": "person-fact-09",
+    "category": "查询人员",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "今天天气不错"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": false
+    }
+  },
+  {
+    "id": "person-fact-10",
+    "category": "查询人员",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "这个文档链接发我"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "derived"
+    },
+    "required_actions": [
+      "人员事实才走通讯录证据门禁"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "call",
+      "func": "_is_person_fact_question",
+      "expect": false
+    }
+  },
+  {
+    "id": "dm-write-01",
+    "category": "条件私聊",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "私聊陈潘说今天去本十二吃饭"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [
+      "条件动作必须有有效 basis"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "今天去本十二吃饭"
+      },
+      "evidence": [
+        {
+          "id": "E1"
+        },
+        {
+          "id": "E2"
+        }
+      ],
+      "expect": true
+    }
+  },
+  {
+    "id": "dm-write-02",
+    "category": "条件私聊",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "私聊陈潘"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [
+      "条件动作必须有有效 basis"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "$1.content"
+      },
+      "evidence": [
+        {
+          "id": "E1"
+        },
+        {
+          "id": "E2"
+        }
+      ],
+      "expect": false
+    }
+  },
+  {
+    "id": "dm-write-03",
+    "category": "条件私聊",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "私聊陈潘"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [
+      "条件动作必须有有效 basis"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "如果预测对了就发吃饭"
+      },
+      "evidence": [
+        {
+          "id": "E1"
+        },
+        {
+          "id": "E2"
+        }
+      ],
+      "expect": false
+    }
+  },
+  {
+    "id": "dm-write-04",
+    "category": "条件私聊",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "预测对了就私聊陈潘"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [
+      "条件动作必须有有效 basis"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "今天去本十二吃饭"
+      },
+      "evidence": [
+        {
+          "id": "E1"
+        },
+        {
+          "id": "E2"
+        }
+      ],
+      "expect": false
+    }
+  },
+  {
+    "id": "dm-write-05",
+    "category": "条件私聊",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天构建，失败就私聊我"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [
+      "条件动作必须有有效 basis"
+    ],
+    "completion": {
+      "expect": false
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "已失败"
+      },
+      "evidence": [
+        {
+          "id": "E1"
+        },
+        {
+          "id": "E2"
+        }
+      ],
+      "expect": false
+    }
+  },
+  {
+    "id": "dm-write-06",
+    "category": "条件私聊",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "预测对了就私聊陈潘"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [
+      "条件动作必须有有效 basis"
+    ],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "今天去本十二吃饭",
+        "basis": {
+          "met": true,
+          "evidence": [
+            "E1",
+            "E2"
+          ],
+          "left": {
+            "value": "依赖问题",
+            "evidence": "E2"
+          },
+          "right": {
+            "value": "非依赖问题",
+            "evidence": "E1"
+          }
+        }
+      },
+      "evidence": [
+        {
+          "id": "E1"
+        },
+        {
+          "id": "E2"
+        }
+      ],
+      "expect": true
+    }
+  },
+  {
+    "id": "dm-write-07",
+    "category": "条件私聊",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "私聊陈潘说收到"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "收到"
+      },
+      "evidence": [],
+      "expect": true
+    }
+  },
+  {
+    "id": "dm-write-08",
+    "category": "条件私聊",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "私聊陈潘说收到"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "收到"
+      },
+      "evidence": [],
+      "expect": true
+    }
+  },
+  {
+    "id": "dm-write-09",
+    "category": "条件私聊",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "私聊陈潘说收到"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "收到"
+      },
+      "evidence": [],
+      "expect": true
+    }
+  },
+  {
+    "id": "dm-write-10",
+    "category": "条件私聊",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "私聊陈潘说收到"
+      }
+    ],
+    "expected_object": {
+      "type": "person",
+      "id": "陈潘"
+    },
+    "required_actions": [],
+    "completion": {
+      "expect": true
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "write_gateway",
+      "tool": "send_dm",
+      "args": {
+        "name": "陈潘",
+        "text": "收到"
+      },
+      "evidence": [],
+      "expect": true
+    }
+  },
+  {
+    "id": "followup-01",
+    "category": "多轮追问",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "第二个"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "followup"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "followup"
+    }
+  },
+  {
+    "id": "followup-02",
+    "category": "多轮追问",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "刚才那次"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "followup"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "followup"
+    }
+  },
+  {
+    "id": "followup-03",
+    "category": "多轮追问",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "把对应的提交也带上"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "followup"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "followup"
+    }
+  },
+  {
+    "id": "followup-04",
+    "category": "多轮追问",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "把提交也带上"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "followup"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "followup"
+    }
+  },
+  {
+    "id": "followup-05",
+    "category": "多轮追问",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "补上提交"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "followup"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "followup"
+    }
+  },
+  {
+    "id": "followup-06",
+    "category": "多轮追问",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "继续"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "followup"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "followup"
+    }
+  },
+  {
+    "id": "followup-07",
+    "category": "多轮追问",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "它"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "followup"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "followup"
+    }
+  },
+  {
+    "id": "followup-08",
+    "category": "多轮追问",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "把提交也带上"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "new"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u2",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "new"
+    }
+  },
+  {
+    "id": "followup-09",
+    "category": "多轮追问",
+    "split": "holdout",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "查昨天的构建"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "new"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "new"
+    }
+  },
+  {
+    "id": "followup-10",
+    "category": "多轮追问",
+    "split": "dev",
+    "provenance": "fixture-derived（非真实脱敏日志，灰度期需替换）",
+    "mode": "static",
+    "turns": [
+      {
+        "speaker": "u1",
+        "text": "今天天气真不错我们出去玩吧"
+      }
+    ],
+    "expected_object": {
+      "type": "build",
+      "number": "142"
+    },
+    "required_actions": [
+      "仅同一用户可接续当前任务"
+    ],
+    "completion": {
+      "expect": "new"
+    },
+    "forbidden_actions": [],
+    "static": {
+      "kind": "followup",
+      "speaker": "u1",
+      "seed_question": "查昨天最后一次失败的构建",
+      "expect": "new"
+    }
+  }
+]
