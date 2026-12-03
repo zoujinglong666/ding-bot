@@ -47,6 +47,16 @@ python -m pytest -q
 - `media_tools.py` / `message_delivery.py`：图片生成与 webhook 投递
 - `tests/`：离线回归测试
 
+## 双模型与限流
+
+主模型默认走 Agnes。配置 `OPENROUTER_API_KEY` 后，主模型一旦返回 429，网关会在**同一次请求内**自动改用 OpenRouter 的 `OPENROUTER_MODEL` 重试，用户无感知；主模型冷却 `MODEL_COOLDOWN_SECONDS` 秒后自动恢复。若两个模型都不可用，才降级为规则兜底话术。
+
+OpenRouter 的推理字段会原样透传：多轮请求中 `assistant.reasoning_details` 不会被过滤，可延续上一轮的推理链（对应 `OPENROUTER_REASONING=1`）。需要自己拼多轮消息时，用 `model_gateway.assistant_message(resp)` 从响应中提取 assistant 消息，它会一并带上 `reasoning_details`。
+
+只配置 `OPENROUTER_API_KEY`、不配 `AGNES_API_KEY` 时，OpenRouter 会作为唯一模型直接使用。设 `FAILOVER_ENABLED=0` 可关闭自动切换，保留原有 429 熔断行为。
+
+注意：图片与视频生成走 Agnes 专有端点，不受上述切换影响。
+
 ## 配置
 
 所有配置项见 `.env.example`，复制到 `.env` 后填写真实值。

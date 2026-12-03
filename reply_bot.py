@@ -24,7 +24,6 @@ from datetime import datetime
 
 import aiohttp
 from dotenv import load_dotenv
-from openai import AsyncOpenAI
 
 from memory_store import KINDS as MEMORY_KINDS
 from memory_store import MemoryStore
@@ -105,7 +104,7 @@ from dws_client import (
     run_dws_json, same_group,
 )
 from media_tools import (
-    AGNES_BASE_URL, AGNES_ROOT, IMAGE_MODEL, IMAGE_SIZE, IMAGE_TAG, MAX_INBOUND_IMAGE,
+    AGNES_ROOT, IMAGE_MODEL, IMAGE_SIZE, IMAGE_TAG, MAX_INBOUND_IMAGE,
     VIDEO_MODEL, VIDEO_TAG, _agnes_headers, _create_video_task, _video_queue_full,
     generate_image, rehost_bytes, send_video_file,
 )
@@ -113,6 +112,7 @@ from message_delivery import (
     PERMANENT_ERRCODES, REPLY_KEYWORD, ROBOT_SECRET, ROBOT_WEBHOOK, _signed_webhook,
     bind_send_scope, reset_send_scope, send_action_card, send_reply,
 )
+from model_gateway import DualModelClient, primary_model
 from office_tools import (
     APPROVAL_SCOPES, APPROVAL_STATUS_CN, _approval_items, _dws_error_text, _fmt_ms,
     _iso_cst, _leave_check_time, _leave_time, _plus_hours, _tool_approval_detail,
@@ -163,7 +163,7 @@ from v2_build_flow import (
 )
 from v2_task_state import TaskStore
 
-AGNES_MODEL = "agnes-3.0-flash"
+AGNES_MODEL = primary_model()  # 可被 AGNES_MODEL 环境变量覆盖
 
 # 过滤自己的 openDingTalkId（防止自己 @ 自己造成的循环）
 OWN_OPEN_ID = os.getenv("OWN_OPEN_ID", "")
@@ -175,10 +175,8 @@ _bound_group: str | None = BOT_GROUP_ID or None
 _skip_logged: set[str] = set()
 
 MAX_ROUNDS = 10  # 每个群保留的对话轮数
-ai_client = AsyncOpenAI(
-    api_key=os.getenv("AGNES_API_KEY"), base_url=AGNES_BASE_URL,
-    timeout=60.0, max_retries=1,  # LLM 调用必须有界，防止挂死导致「处理中」卡住
-)
+# 主模型 429 时网关在同一次请求内自动切到备用模型；调用方接口与 AsyncOpenAI 一致。
+ai_client = DualModelClient()
 
 # 单条提问处理的整体预算（秒）：超时强制释放同群锁并给兜底回复
 HANDLE_TIMEOUT = int(os.getenv("HANDLE_TIMEOUT", "240"))
