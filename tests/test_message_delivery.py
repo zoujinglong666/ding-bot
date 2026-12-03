@@ -81,3 +81,15 @@ def test_same_text_not_sent_twice_in_short_window(monkeypatch):
     assert run(md.send_reply("", "same-text")) is True
     assert run(md.send_reply("", "same-text")) is True
     assert len(calls) == 1
+
+
+def test_same_text_in_different_requests_is_delivered(monkeypatch):
+    """不同人先后问出相同问题、得到相同答案时，后一条不能被去重吞掉。"""
+    calls = _patch_session(monkeypatch, [{"errcode": 0}])
+    token = md.bind_send_scope("request-1")
+    assert run(md.send_reply("g1", "same-text")) is True
+    md.reset_send_scope(token)
+    token = md.bind_send_scope("request-2")
+    assert run(md.send_reply("g1", "same-text")) is True
+    md.reset_send_scope(token)
+    assert len(calls) == 2

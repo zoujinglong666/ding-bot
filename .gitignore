@@ -1,6 +1,7 @@
 # 密钥与本地配置
 .env
 .env.*
+!.env.example
 
 # 日志与轮转备份
 *.log

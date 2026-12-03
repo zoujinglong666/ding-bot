@@ -1,8 +1,10 @@
 import aiohttp
 import asyncio
 import base64 as b64lib
+import hashlib
 import json
 import os
+import time
 from chat_tools import (
     resolve_full_cid,
 )
@@ -18,6 +20,8 @@ AGNES_ROOT = AGNES_BASE_URL.rsplit("/v1", 1)[0]
 # 图片模型（文生图）
 IMAGE_MODEL = "agnes-image-2.1-flash"
 IMAGE_SIZE = "1024x1024"
+IMAGE_CACHE_TTL = int(os.getenv("IMAGE_CACHE_TTL", "3600") or 3600)
+_IMAGE_CACHE: dict[str, tuple[float, str]] = {}
 # AI 判定要画图时输出的路由前缀
 IMAGE_TAG = "[IMAGE]"
 VIDEO_TAG = "[VIDEO]"  # 视频生成路由标记（agnes-video-2.5-flash）
@@ -56,10 +60,36 @@ async def rehost_bytes(session: aiohttp.ClientSession, data: bytes) -> str | Non
     return None
 
 
+def _image_cache_key(prompt: str) -> str:
+    """缓存键包含模型与尺寸，参数变更时不会读到旧图。"""
+    raw = f"{IMAGE_MODEL}|{IMAGE_SIZE}|{prompt}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _remember_image(cache_key: str, url: str) -> None:
+    """缓存生成结果，并限制条目数上限，避免长跑进程无限增长。"""
+    _IMAGE_CACHE[cache_key] = (time.time(), url)
+    if len(_IMAGE_CACHE) > 200:
+        now = time.time()
+        for key, (ts, _) in list(_IMAGE_CACHE.items()):
+            if now - ts >= IMAGE_CACHE_TTL:
+                _IMAGE_CACHE.pop(key, None)
+        while len(_IMAGE_CACHE) > 200:
+            _IMAGE_CACHE.pop(next(iter(_IMAGE_CACHE)))
+
+
 async def generate_image(prompt: str, timeout: float = 150) -> str | None:
-    """调 Agnes 图片模型生成图片，返回钉钉可加载的 URL"""
-    if not (prompt or "").strip():
+    """调 Agnes 图片模型生成图片，返回钉钉可加载的 URL；相同提示词命中内存缓存。"""
+    prompt = (prompt or "").strip()
+    if not prompt:
         return None
+    cache_key = _image_cache_key(prompt)
+    cached = _IMAGE_CACHE.get(cache_key)
+    if cached and time.time() - cached[0] < IMAGE_CACHE_TTL:
+        print(f"[IMG] 命中缓存: {cached[1][:80]}")
+        return cached[1]
+    if cached:
+        _IMAGE_CACHE.pop(cache_key, None)
     body = {
         "model": IMAGE_MODEL,
         "prompt": prompt,
@@ -84,6 +114,7 @@ async def generate_image(prompt: str, timeout: float = 150) -> str | None:
                 print(f"[ERROR] 图片生成失败: {str(result)[:300]}")
                 return None
             print(f"[IMG] 生成成功: {url[:80]}")
+            final_url = url
             # Agnes 图床在 storage.googleapis.com，钉钉大概率加载不出，下载后中转
             try:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
@@ -91,11 +122,13 @@ async def generate_image(prompt: str, timeout: float = 150) -> str | None:
                         hosted = await rehost_bytes(session, await resp.read())
                         if hosted:
                             print(f"[IMG] 中转成功: {hosted[:80]}")
-                            return hosted
-                        print("[WARN] 中转失败，使用原始 URL")
+                            final_url = hosted
+                        else:
+                            print("[WARN] 中转失败，使用原始 URL")
             except Exception as e:
                 print(f"[WARN] 图片下载失败，使用原始 URL: {e}")
-            return url
+            _remember_image(cache_key, final_url)
+            return final_url
     except asyncio.TimeoutError:
         print("[ERROR] 图片模型调用超时")
         return None

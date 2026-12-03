@@ -82,7 +82,7 @@ def test_non_admin_commit_still_asks_for_build(monkeypatch):
     async def no_report(state):
         return None
 
-    async def fake_save(state):
+    def fake_save(state):
         return None
 
     monkeypatch.setattr(ps, "GITLAB_WATCH_BRANCHES", ["dev"])

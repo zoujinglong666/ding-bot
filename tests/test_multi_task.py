@@ -50,10 +50,12 @@ def test_multi_task_handler_solves_in_order(monkeypatch):
         "g1", "邹京龙", "u1", "请回答以上问题", intent, time.monotonic() + 200, True))
     assert handled is True
     assert seen == ["问题一：股市", "问题二：量子计算", "问题三：科技趋势"]
-    assert len(sent) == 2  # 确认 + 汇总
+    assert len(sent) == 5  # 确认 + 3 条逐题答案 + 完成确认
     assert sent[0].startswith("收到")
-    assert sent[1].index("问题一") < sent[1].index("问题二") < sent[1].index("问题三")
-    assert "答案：问题二：量子计算" in sent[1]
+    assert "答案：问题一：股市" in sent[1]
+    assert "答案：问题二：量子计算" in sent[2]
+    assert "答案：问题三：科技趋势" in sent[3]
+    assert "已按原顺序回答完" in sent[4]
 
 
 def test_multi_task_handler_keeps_image_subtask(monkeypatch):
@@ -82,6 +84,6 @@ def test_multi_task_handler_keeps_image_subtask(monkeypatch):
     handled = run(rb.maybe_answer_multi_task(
         "g1", "邹京龙", "u1", "请回答以上问题", intent, time.monotonic() + 200, True))
     assert handled is True
-    assert "这是说明。" in sent[1]
-    assert "![图片](https://img.example/city.png)" in sent[1]
-    assert "补充文字。" in sent[1]
+    assert "这是说明。" in sent[2]
+    assert "![图片](https://img.example/city.png)" in sent[2]
+    assert "补充文字。" in sent[2]

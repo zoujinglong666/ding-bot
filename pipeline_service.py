@@ -77,13 +77,17 @@ def _load_gitlab_state() -> dict:
     try:
         with open(GITLAB_STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        data.setdefault("__version__", 1)
+        return data
     except (OSError, ValueError):
         return {}
 
 
 def _save_gitlab_state(state: dict) -> None:
     try:
+        state.setdefault("__version__", 1)
         tmp = GITLAB_STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
@@ -222,7 +226,10 @@ def _load_build_state() -> dict:
     try:
         with open(BUILD_STATE_FILE, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        data.setdefault("__version__", 1)
+        return data
     except (OSError, ValueError):
         return {}
 
@@ -230,6 +237,7 @@ def _load_build_state() -> dict:
 def _save_build_state(**updates) -> None:
     data = _load_build_state()
     data.update(updates)
+    data.setdefault("__version__", 1)
     try:
         tmp = BUILD_STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
