@@ -135,13 +135,23 @@ async def run_dws_json(args: list[str], timeout: int = 60) -> dict | None:
 PHONE_RE = re.compile(r"(?<![A-Za-z0-9_/])(1[3-9]\d{9})(?![A-Za-z0-9_/])")
 EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-]{1,4})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 IDCARD_RE = re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)")
+# 回复里若复述了历史消息中的 @机器人别名，钉钉事件流会当成新一轮 @ 再次触发机器人，
+# 形成自触发循环。出站统一去掉 @ 符号（保留名字，语义不变）。
+try:
+    from group_config import ROBOT_NAMES as _ROBOT_NAMES
+except Exception:
+    _ROBOT_NAMES = ["智能小助手"]
+ROBOT_MENTION_RE = re.compile(
+    r"@(?:" + "|".join(re.escape(n) for n in sorted(_ROBOT_NAMES, key=len, reverse=True) if n)
+    + r")", re.I)
 
 
 def mask_sensitive(text: str) -> str:
-    """回复出口统一扫描：手机号/邮箱/身份证中间位打码"""
+    """回复出口统一扫描：手机号/邮箱/身份证中间位打码 + 去机器人类 mention 防自触发"""
     text = PHONE_RE.sub(lambda m: m.group(1)[:3] + "****" + m.group(1)[7:], text)
     text = EMAIL_RE.sub(lambda m: m.group(1)[:2] + "****@" + m.group(2), text)
     text = IDCARD_RE.sub(lambda m: m.group(1) + "********" + m.group(2), text)
+    text = ROBOT_MENTION_RE.sub(lambda m: m.group(0)[1:], text)
     return text
 
 

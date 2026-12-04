@@ -90,7 +90,7 @@ def _tool_failed(obs: str) -> bool:
         "审批查询失败", "审批详情读取失败", "审批处理失败", "请假发起失败",
         "发起请假还差", "请提供审批",
         "未执行", "触发失败", "触发 Jenkins 异常", "还没有配置 Jenkins",
-        "记忆写入失败", "长期记忆检索失败",
+        "记忆写入失败", "长期记忆检索失败", "计算失败",
     ))
 
 
@@ -110,6 +110,7 @@ TOOL_SOURCES = {
     "list_group_members": "本群成员",
     "list_approvals": "钉钉审批", "approval_detail": "钉钉审批",
     "handle_approval": "钉钉审批", "submit_leave": "钉钉审批",
+    "run_calculation": "本地代码计算",
 }
 _PERSON_TOOLS = {"user_detail", "search_contact"}
 _KV_LINE_RE = re.compile(
@@ -385,14 +386,53 @@ def _needs_chat_evidence(question: str) -> bool:
 
 
 def _chat_query_keyword(question: str) -> str:
-    """从口语问题里抽检索词，供 429 降级时直接查原文"""
+    """从口语问题里抽真实检索词；没有实体词时返回空，让调用方浏览最近消息。"""
     t = MENTION_RE.sub(" ", question or "")
     t = re.sub(
         r"(请问|帮我|帮忙|麻烦|查一下|查下|找一下|找找|看看|看一下|搜索|检索|"
-        r"有没有人|有人|谁|说过|提过|提到过|发过|聊过|上次|之前|最近|"
+        r"有没有人|有人|谁|你|我|他|她|它|我们|你们|他们|自己|小助手|"
+        r"说过|说的|说|讲过|讲的|讲|提过|提到过|发过|聊过|回答过|回复过|"
+        r"上次|之前|刚才|昨天|今天|前天|最近|"
+        r"对了吗|准了吗|对吗|准吗|对不对|准不准|是什么|什么|哪些|哪|是否|是不是|"
         r"聊天记录|群消息|消息记录|记录|原话|消息|内容|吗|呢|呀|吧|的|了|"
         r"[？?！!，,。.：:；;、])", " ", t)
     return re.sub(r"\s+", " ", t).strip()[:20]
+
+
+# 工具回喂的群消息原文行（search_chat / read_message_thread 的输出格式）。
+# 模型常把整段工具结果复读进答案，导致 messageId/时间/发言人泄漏到群里——
+# 用户没明确索要原文时必须机制级剥离，不依赖模型自觉。
+# 匹配 `- 时间：...｜发言人：...｜原文：...｜messageId：...` 整段；
+# 用 lookahead 停在下一个证据条/小节/结尾，且不强求行首（模型常把原文粘在结论后面）。
+_LEAKED_CHAT_RECORD_RE = re.compile(
+    r"\s*[-*•]?\s*时间[:：][^\n]*?发言人[:：][^\n]*?原文[:：][^\n]*?"
+    r"(?:messageId|消息ID|消息\s*ID)[:：][^\s｜\n]*"
+    r"(?:｜链接[:：][^\s\n]*)?", re.I)
+_MSGID_LINE_RE = re.compile(r"^\s*[-*•]?\s*(?:messageId|消息ID|消息\s*ID)[:：]", re.I)
+
+
+def strip_leaked_chat_evidence(answer: str) -> str:
+    """剥离模型擅自复读的群消息原文（带 messageId 的逐条证据行 / 【消息原文】块）。
+
+    仅用于「用户没明确要原文」的场景；命中行本身是纯工具回显，不含用户可读结论。
+    """
+    text = str(answer or "")
+    if not text:
+        return text
+    # 去掉「【消息原文】/【原始消息】」整段（从标题到下一个小节或结尾）
+    text = re.sub(
+        r"\n?【(?:消息原文|原始消息|聊天记录原文)】[^\n]*\n?"
+        r"(?:(?!\n【)[^\n]*\n?)*",
+        "\n", text)
+    # 逐条证据记录：可能粘在结论文字后面，用模式匹配整段删除
+    text = _LEAKED_CHAT_RECORD_RE.sub("", text)
+    # 孤立的 messageId 行
+    kept: list[str] = []
+    for line in text.splitlines():
+        if _MSGID_LINE_RE.match(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def _enforce_chat_evidence(answer: str, observations: list[dict],
@@ -405,7 +445,8 @@ def _enforce_chat_evidence(answer: str, observations: list[dict],
     ask = re.sub(r"^\[引用[^\]]*\]", "", str(question or "")).strip()
     explicit = re.search(r"(原文|原话|哪条|哪句|哪段|逐条|把.*发出来|贴出来)", ask)
     if not explicit:
-        return answer
+        # 用户没要原文：先剥离模型擅自复读的工具原文，避免 messageId 泄漏到群里
+        return strip_leaked_chat_evidence(answer)
     # 模型已给出逐条时间/发言人/messageId 证据，不再重复贴原文。
     if re.search(r"messageId|消息ID|消息 ID|\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}", answer or ""):
         return answer

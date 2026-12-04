@@ -112,12 +112,18 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
         intent = await rb.classify_intent_llm(
             question, sender, sender_id,
             context=rb._recent_context(chat_id, sender))
+        decision = rb.resolve_intent_decision(question, intent, {"chat_id": chat_id})
+        if decision.intent != decision.raw_intent or decision.conflicts:
+            print(f"[DM][INTENT-LAYER] {decision.as_log_dict()}")
+        if decision.intent != decision.raw_intent or decision.route == "legacy":
+            intent = decision.apply_to(intent)
         print(f"[DM][INTENT] source={intent.get('source')} intent={intent['intent']} "
               f"conf={intent['confidence']} goal={intent.get('goal', '')} "
               f"shape={intent.get('answer_shape')} slots={intent['slots']}")
-        if (intent.get("need_clarify") and intent.get("clarify_question")
-                and intent["confidence"] < 0.85):
-            return intent["clarify_question"]
+        if decision.need_clarify:
+            clarify = decision.clarify_question or str(intent.get("clarify_question") or "")
+            if clarify:
+                return clarify
         _, answer = await rb.dispatch_intent(intent, chat_id, sender, question, sender_id)
         if answer:
             answer = await rb.ensure_answer_complete(

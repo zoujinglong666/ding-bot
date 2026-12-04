@@ -1,0 +1,20 @@
+{
+  "groups": [
+    {
+      "name": "默认群",
+      "chat_id": "cidxxxxxxxxxxxxxxxxxxxx==",
+      "access_token": "第一群机器人 access_token，或填完整 webhook",
+      "keyword": "@智能小助手",
+      "secret": "",
+      "robot_name": "智能小助手"
+    },
+    {
+      "name": "AI 应用开发交流",
+      "chat_id": "cidyyyyyyyyyyyyyyyyyyyy==",
+      "access_token": "第二群机器人 access_token，或填完整 webhook",
+      "keyword": "智能小助手2",
+      "secret": "SEC 开头的加签密钥，未开启加签则留空",
+      "robot_name": "智能小助手2"
+    }
+  ]
+}

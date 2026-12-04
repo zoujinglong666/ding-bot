@@ -7,6 +7,9 @@ from agent_intent import (
     MENTION, MENTION_RE, ROBOT_NAME, _asks_about_self, _name_query, _parse_json_obj,
     _search_tokens,
 )
+from agent_core.rag_lite import (
+    LLM_TOP_N, RankedMessage, llm_rerank, score_messages,
+)
 from dws_client import (
     CACHE, _pick, run_dws, run_dws_json, same_group,
 )
@@ -48,34 +51,43 @@ async def _fetch_chat_msgs(full_cid: str, kw: str, days: int,
     return msgs, failed == len(results)
 
 
-async def _tool_search_chat(args: dict, ctx: dict) -> str:
-    """F8 群聊检索（隐私口径 §6：只检索当前群、当次内存使用、不写记忆不落盘）"""
-    cid = str(ctx.get("chat_id") or "")
+def _rag_llm_fn():
+    """延迟构造重排用的 LLM 函数：chat_tools 被 reply_bot 导入，不能顶层引用 ai_client。"""
+    async def _llm(system: str, user: str) -> str:
+        import reply_bot as rb
+        resp = await rb.ai_client.chat.completions.create(
+            model=rb.AGNES_MODEL,
+            messages=[{"role": "system", "content": system},
+                      {"role": "user", "content": user}],
+            max_tokens=400, temperature=0)
+        return str(resp.choices[0].message.content or "")
+    return _llm
+
+
+async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
+                            limit: int = 30, keyword: str = "",
+                            want_self: bool = False) -> tuple[list[RankedMessage], bool]:
+    """群消息 RAG-lite 检索：dws 实时拉取 → 关键词/2-gram 融合 → LLM 重排。
+
+    只检索当前群、只在内存排序、不写任何存储（F8 / §19 隐私口径）。
+    返回 (排序后的消息列表, 是否全部拉取失败)。
+    """
+    cid = str(chat_id or "")
     if not cid:
-        return "无法获取当前群 ID，群消息检索暂不可用"
-    days = max(1, min(int(args.get("days") or 7), 30))
-    kw = (args.get("keyword") or "").strip()
-    tokens = _search_tokens(kw)
-    if kw and not tokens:
-        # 关键词全是「性格/画像/分析/聊天记录」这类泛词：改为浏览最近消息，
-        # 否则服务端只返回含这些词的几条，会把「谁没发言」判断错
-        kw = ""
+        return [], True
+    q = str(query or "").strip()
+    tokens = _search_tokens(keyword or q)
     query_kw = max(tokens, key=len) if tokens else ""
-    # 事件流的 conversation_id 是截断尾部，群消息接口必须用完整 openConversationId
     full_cid = await resolve_full_cid(cid)
-    question = str(ctx.get("question") or "")
-    want_self = _asks_about_self(question)
     msgs, all_failed = await _fetch_chat_msgs(
-        full_cid, query_kw, days, sender=ROBOT_NAME if want_self else "")
+        full_cid, query_kw, max(1, min(int(days or 7), 30)),
+        sender=ROBOT_NAME if want_self else "")
     if all_failed:
-        return "群消息检索失败（接口异常或权限不足），请稍后再试"
-    label = f"关键词「{kw}」近{days}天" if kw else "最近消息"
-    if want_self:
-        label += "（含小助手自己发过的消息）"
-        print("[CHAT] 自召回：已纳入小助手自己的历史消息")
-    rows, seen_ids = [], set()
+        return [], True
+    rows: list[tuple[str, str, str, str, str]] = []
+    seen_ids: set[str] = set()
     for m in msgs:
-        mid = _pick(m, "messageId", "message_id", "id")
+        mid = str(_pick(m, "messageId", "message_id", "id") or "")
         if mid:
             if mid in seen_ids:  # QC-去重
                 continue
@@ -83,45 +95,79 @@ async def _tool_search_chat(args: dict, ctx: dict) -> str:
         text = _pick(m, "text", "content", "contentText", "body")
         if not text:
             continue
-        sender = _pick(m, "senderName", "senderNick", "sender", "senderId") or "未知"
-        # 关键词二次过滤：任一实体词命中发送者或正文即可，避免整串匹配漏结果
+        sender = str(_pick(m, "senderName", "senderNick", "sender", "senderId") or "未知")
         haystack = f"{sender} {text}".lower()
-        is_self = ROBOT_NAME in str(sender)
-        if (tokens and not any(t.lower() in haystack for t in tokens)
-                and not (want_self and is_self)):
+        is_self = ROBOT_NAME in sender
+        if tokens and not any(t.lower() in haystack for t in tokens) and not (want_self and is_self):
             continue
-        ts = str(_pick(m, "createdAt", "createTime", "sendTime", "time"))[:19]
-        rows.append({"ts": ts or "未知", "sender": str(sender),
-                     "text": clean_text(str(text))[:200],
-                     "mid": str(mid or ""), "link": _msg_link(m)})
+        ts = str(_pick(m, "createdAt", "createTime", "sendTime", "time") or "")[:19]
+        # 历史消息里的 @机器人 若被模型复述进回答，钉钉事件流会当成新一轮 @ 触发机器人，
+        # 形成自触发循环；检索结果源头就去掉 @（只留别名文字），不影响原文语义。
+        cited = MENTION_RE.sub(lambda mm: mm.group(0)[1:], clean_text(str(text))[:200])
+        rows.append((mid, ts or "未知", sender, cited, _msg_link(m)))
     if not rows:
+        return [], False
+    rows.sort(key=lambda x: x[1])
+    scored = score_messages(q or keyword, tokens, rows)
+    head = scored[:LLM_TOP_N]
+    tail = scored[LLM_TOP_N:]
+    try:
+        ranked = await llm_rerank(q or keyword, head, _rag_llm_fn())
+    except Exception as e:
+        print(f"[RAG-LITE] 重排降级为字面排序: {e}")
+        ranked = head
+    # LLM 未覆盖的候选（第 21 条起）按字面分接在后面，不丢失召回
+    return (ranked + tail)[:max(1, min(int(limit or 30), 60))], False
+
+
+async def _tool_search_chat(args: dict, ctx: dict) -> str:
+    """F8 群聊检索（RAG-lite：实时拉取 + 关键词/2-gram + LLM 重排，当次内存使用、不落盘）"""
+    cid = str(ctx.get("chat_id") or "")
+    if not cid:
+        return "无法获取当前群 ID，群消息检索暂不可用"
+    days = max(1, min(int(args.get("days") or 7), 30))
+    kw = (args.get("keyword") or "").strip()
+    tokens = _search_tokens(kw)
+    if kw and not tokens:
+        # 关键词全是泛词：交给 RAG-lite 用问题原文做 2-gram 与重排，避免把「谁没发言」判错
+        kw = ""
+    question = str(ctx.get("question") or "")
+    want_self = _asks_about_self(question)
+    ranked, all_failed = await rag_lite_retrieve(
+        query=kw or question, chat_id=cid, days=days, limit=40,
+        keyword=kw, want_self=want_self)
+    if all_failed:
+        return "群消息检索失败（接口异常或权限不足），请稍后再试"
+    label = f"关键词「{kw}」近{days}天" if kw else "最近消息"
+    if want_self:
+        label += "（含小助手自己发过的消息）"
+        print("[CHAT] 自召回：已纳入小助手自己的历史消息")
+    if not ranked:
         return f"{label}没有查到相关消息（如实告诉用户：没有记录，不要编造）"
-    rows.sort(key=lambda x: x["ts"])
     counts: dict[str, int] = {}
-    for r in rows:
-        counts[r["sender"]] = counts.get(r["sender"], 0) + 1
+    for r in ranked:
+        counts[r.sender] = counts.get(r.sender, 0) + 1
     dist = "、".join(f"{k} {v} 条"
                      for k, v in sorted(counts.items(), key=lambda kv: -kv[1])[:12])
-    # 只给最早 30 条会漏掉最近发言的人；改为最近 30 条，并给未被覆盖的发言人补一条代表消息
-    recent = rows[-30:]
-    covered = {r["sender"] for r in recent}
+    # 相关性优先的前 30 条，再给未被覆盖的发言人补一条代表消息
+    top = ranked[:30]
+    covered = {r.sender for r in top}
     extra = []
-    head = rows[:-30] if len(rows) > 30 else []
-    for r in reversed(head):
-        if r["sender"] not in covered:
+    for r in ranked:
+        if r.sender not in covered:
             extra.append(r)
-            covered.add(r["sender"])
+            covered.add(r.sender)
         if len(extra) >= 10:
             break
-    shown = recent + extra
+    shown = top + extra
     out = [
-        f"- 时间：{r['ts']}｜发言人：{r['sender']}｜原文：{r['text']}"
-        f"｜messageId：{r['mid'] or '无'}" + (f"｜链接：{r['link']}" if r["link"] else "")
+        f"- 时间：{r.ts}｜发言人：{r.sender}｜原文：{r.text}"
+        f"｜messageId：{r.mid or '无'}" + (f"｜链接：{r.link}" if r.link else "")
         for r in shown
     ]
-    return (f"{label}共 {len(rows)} 条（发言人分布：{dist}）。"
-            f"以下是最近 {len(recent)} 条 + 其他发言人代表消息，共 {len(shown)} 条；"
-            f"回答时必须逐条引用，不得改写或概括；"
+    return (f"{label}共 {len(ranked)} 条（发言人分布：{dist}）。"
+            f"以下按相关性排序，含前 {len(top)} 条 + 其他发言人代表消息，共 {len(shown)} 条；"
+            f"默认只给简洁结论，不要复述消息原文；用户明确要原文/原话/逐条时才逐条引用；"
             f"画像/总结类问题必须覆盖分布里出现的发言人，不能因为列表里没展示就说对方没发言：\n"
             + "\n".join(out))
 
@@ -158,14 +204,12 @@ async def _resolve_dm_name(name: str, ctx: dict) -> str:
     return n
 
 
-_GROUP_OWNER_Q_RE = re.compile(
-    r"群主(?:到底|究竟|本人)?(?:是谁|叫什么|叫啥|是哪位|是哪一位)"
-    r"|群主(?:的)?名字(?:是)?(?:什么|谁)")
-
-
-async def maybe_answer_group_owner(chat_id: str, question: str) -> str | None:
-    """「群主是谁/叫什么」直接用群信息回答，避免意图层当成歧义反复澄清"""
-    if not _GROUP_OWNER_Q_RE.search(question or ""):
+async def maybe_answer_group_owner(chat_id: str, question: str,
+                                   slots: dict | None = None) -> str | None:
+    """「群主是谁/叫什么」直接用群信息回答，避免意图层当成歧义反复澄清。
+    命中由 LLM 意图决定：person_profile + target=群主 才执行，不再用正则猜。"""
+    slots = slots or {}
+    if str(slots.get("target") or slots.get("target_ref") or "").strip() != "群主":
         return None
     owner = await _group_owner_name(str(chat_id or ""))
     if not owner:
@@ -205,6 +249,9 @@ async def _tool_send_group_message(args: dict, ctx: dict) -> str:
     path = str(args.get("file") or "").strip()
     if not (text or md or path):
         return "请提供要发送的内容（text / markdown / file 至少一个）"
+    # 去掉消息里的 @机器人 mention，避免发出的内容被事件流再次识别为 @ 触发机器人
+    text = MENTION_RE.sub(lambda m: m.group(0)[1:], text)
+    md = MENTION_RE.sub(lambda m: m.group(0)[1:], md)
     full = await resolve_full_cid(cid)
     cmd = ["chat", "+messages-send", "--as", "user", "--group", full]
     if path:

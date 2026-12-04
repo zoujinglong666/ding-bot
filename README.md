@@ -2,6 +2,14 @@
 
 钉钉群 AI 助手。支持群聊问答、文档/群消息检索、GitLab 代码问答、提交审查与自动构建、图片/多图生成、多任务 Plan-and-Solve 等能力。
 
+## 设计文档
+
+统一设计与开发文档见 `AGENT_DESIGN.md`，原 `V2_DESIGN.md` 与 `LANGCHAIN_MIGRATION.md` 已并入，不再单独维护。
+
+智能意图层专项设计见 `INTENT_LAYER_DESIGN.md`：说明如何从「意图即路由」升级为「意图决策」，解决范围错判导致的答非所问。
+
+Agent 平台架构调研与 P0 优先级见 `AGENT_ARCHITECTURE_RESEARCH.md`：汇总 GitHub 主流方案的借鉴点，并映射到本项目模块与实施顺序。
+
 ## 环境要求
 
 - Python 3.11+
@@ -15,20 +23,22 @@ cp .env.example .env   # 填写真实配置
 python -X utf8 -u reply_bot.py
 ```
 
-运行后可通过 `health.json` 查看心跳，日志写入 `reply_bot.out.log` / `reply_bot.err.log`。
+运行后可通过 `health.json` 查看心跳；日志统一写入 SQLite 数据库 `agent_logs.sqlite`，不再生成文本文件日志。
 
-## 测试
+## 日志查询
 
-```bash
-python -m pytest -q
-```
+```sql
+-- 事件轨迹
+SELECT ts, event, trace_id, payload FROM journal_events ORDER BY id DESC LIMIT 100;
 
-真实钉钉环境集成测试默认跳过，需要设置：
+-- 请求 trace
+SELECT ts, intent, latency_ms, tools, error FROM request_traces ORDER BY id DESC LIMIT 100;
 
-```bash
-# PowerShell
-$env:RUN_REAL_ORG="1"
-python -m pytest -q
+-- 控制台输出
+SELECT ts, line FROM console_logs ORDER BY id DESC LIMIT 100;
+
+-- 写操作审计
+SELECT ts, tool, ok, reason FROM write_audits ORDER BY id DESC LIMIT 100;
 ```
 
 ## 安全说明
@@ -45,7 +55,6 @@ python -m pytest -q
 - `pipeline_service.py`：GitLab 提交轮询、提交播报、Jenkins 构建
 - `gitlab_tools.py` / `commit_review.py`：代码检索与提交审查
 - `media_tools.py` / `message_delivery.py`：图片生成与 webhook 投递
-- `tests/`：离线回归测试
 
 ## 双模型与限流
 
@@ -60,3 +69,26 @@ OpenRouter 的推理字段会原样透传：多轮请求中 `assistant.reasoning
 ## 配置
 
 所有配置项见 `.env.example`，复制到 `.env` 后填写真实值。
+
+### 多群接入（推荐配置形式）
+
+复制 `groups.example.json` 为 `groups.json`，在 `groups` 数组中逐项维护群配置：
+
+```json
+{
+  "groups": [
+    {
+      "name": "默认群",
+      "chat_id": "cid...==",
+      "access_token": "机器人 access_token，也可填完整 webhook",
+      "keyword": "@智能小助手",
+      "secret": "",
+      "robot_name": "智能小助手"
+    }
+  ]
+}
+```
+
+字段说明：`chat_id` 是 `openConversationId`；`access_token` / `webhook` 二选一；`keyword` 与 `secret` 必须与钉钉机器人后台的安全设置一致；`robot_name` 决定群里 `@` 触发词。新增群只需往数组里追加一项，无需改代码或增加 `.env` 后缀变量。
+
+`groups.json` 含密钥，已被 `.gitignore` 排除；可用 `DINGTALK_GROUPS_FILE` 指定其他路径。文件不存在时会自动回退到 `.env` 中的旧变量（`BOT_GROUP_ID` / `ROBOT_ACCESS_TOKEN` / `REPLY_KEYWORD` / `ROBOT_SECRET` 及 `_2` … `_8` 后缀）以保持兼容。改完配置需重启机器人；启动日志会打印 `[BOOT] 群配置来源`。群与 webhook 数量不一致时启动直接报错，避免回复串群。

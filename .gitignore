@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+groups.json
 
 # 日志与轮转备份
 *.log

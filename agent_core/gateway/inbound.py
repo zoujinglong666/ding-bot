@@ -1,0 +1,75 @@
+# -*- coding: utf-8 -*-
+"""接入网关层：群白名单、事件快筛、触发词与入队前清洗。"""
+from __future__ import annotations
+
+import re
+from typing import Callable
+
+
+class InboundGateway:
+    def __init__(
+        self,
+        group_ids: list[str],
+        robot_name: str,
+        same_group: Callable[[str, str], bool],
+        mark_seen: Callable[[str], bool],
+        quoted_context: Callable[[dict], str],
+        extract_question: Callable[[str], str | None],
+        clean_text: Callable[[str], str],
+        is_redpacket_msg: Callable[[dict], bool],
+        skip_senders: list[str] | None = None,
+        proxy_chat: bool = False,
+        bound_group: str | None = None,
+    ):
+        self.group_ids = group_ids or []
+        self.robot_name = robot_name
+        self.same_group = same_group
+        self.mark_seen = mark_seen
+        self.quoted_context = quoted_context
+        self.extract_question = extract_question
+        self.clean_text = clean_text
+        self.is_redpacket_msg = is_redpacket_msg
+        self.skip_senders = skip_senders or []
+        self.proxy_chat = proxy_chat
+        self.bound_group = bound_group
+
+    def is_group_allowed(self, cid: str) -> bool:
+        if self.bound_group is None:
+            return True
+        if self.group_ids:
+            return any(self.same_group(cid, gid) for gid in self.group_ids)
+        return self.same_group(cid, self.bound_group)
+
+    def bind_group(self, cid: str) -> str | None:
+        if len(self.group_ids) <= 1 and self.bound_group is None and cid:
+            self.bound_group = cid
+        return self.bound_group
+
+    def fast_path_ok(self, evt: dict) -> tuple[bool, str | None]:
+        if not self.mark_seen(evt.get("event_id", "")):
+            return False, None
+        sender = str(evt.get("sender") or "")
+        if self.robot_name in sender or any(s in sender for s in self.skip_senders):
+            return False, None
+        content = str(evt.get("content") or "")
+        qctx = self.quoted_context(evt)
+        # 关键：是否触发只看「当前消息正文」。引用/回复的原消息里即使含 @机器人，
+        # 也不能把本条消息当成新一轮 @ 触发，否则回复任何含 @ 的历史消息都会自触发。
+        question = self.extract_question(content)
+        if question is None:
+            if not (self.proxy_chat and (self.group_ids or self.bound_group)):
+                return False, None
+            cleaned = self.clean_text(content)
+            if not cleaned.replace("[媒体]", "").strip():
+                return False, None
+            if any(f"@{s}" in content for s in self.skip_senders):
+                return False, None
+            if not re.search(r"[\u4e00-\u9fa5A-Za-z0-9]", cleaned):
+                return False, None
+            if self.is_redpacket_msg(evt):
+                return False, None
+            return True, self.clean_text(f"{qctx}\n{content}" if qctx else content)
+        # 正文确实 @ 了机器人：把引用上下文拼到问题前，供理解「上面那条/这些」
+        if qctx:
+            question = f"{qctx}\n{question}"
+        return True, question

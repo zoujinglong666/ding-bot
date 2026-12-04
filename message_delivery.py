@@ -4,27 +4,67 @@ import base64 as b64lib
 import contextvars
 import hashlib
 import hmac
-import os
+import re
 import time
 import urllib.parse
-from agent_intent import (
-    ROBOT_NAME,
-)
+from dataclasses import dataclass
+
 from dws_client import (
     mask_sensitive,
+    same_group,
 )
+from group_config import GROUP_CONFIGS, GroupConfig, _normalize_webhook
 
 
-ROBOT_WEBHOOK = os.getenv(
-    "ROBOT_WEBHOOK",
-    f"https://oapi.dingtalk.com/robot/send?access_token={os.getenv('ROBOT_ACCESS_TOKEN', '')}",
-).strip()
-# 机器人安全关键词（钉钉校验消息标题包含即可，正文保持干净）
-REPLY_KEYWORD = os.getenv("REPLY_KEYWORD", f"@{ROBOT_NAME}").strip()
+@dataclass(frozen=True)
+class GroupDelivery:
+    """单个群的 webhook 投递参数。"""
+    webhook: str
+    keyword: str
+    secret: str
 
 
-# webhook 加签（机器人安全设置选「加签」时必填，SEC 开头）
-ROBOT_SECRET = os.getenv("ROBOT_SECRET", "").strip()
+_DEFAULT_CONFIG = GROUP_CONFIGS[0] if GROUP_CONFIGS else GroupConfig("", "", "", "", "", "")
+# 保留全局变量供旧调用/测试打桩：默认群来自 groups.json（或兼容 .env）
+ROBOT_WEBHOOK = _DEFAULT_CONFIG.webhook
+REPLY_KEYWORD = _DEFAULT_CONFIG.keyword
+ROBOT_SECRET = _DEFAULT_CONFIG.secret
+
+EXTRA_GROUP_DELIVERIES: dict[str, GroupDelivery] = {
+    cfg.chat_id: GroupDelivery(cfg.webhook, cfg.keyword, cfg.secret)
+    for cfg in GROUP_CONFIGS[1:] if cfg.chat_id and cfg.webhook
+}
+
+
+def _group_delivery(chat_id: str = "") -> GroupDelivery:
+    """按群选择 webhook；未匹配到扩展群时回退到默认（第一群）配置。"""
+    cid = (chat_id or "").strip()
+    if cid:
+        cfg = EXTRA_GROUP_DELIVERIES.get(cid)
+        if cfg:
+            return cfg
+        for group_id, cfg in EXTRA_GROUP_DELIVERIES.items():
+            if same_group(cid, group_id):
+                return cfg
+    # 默认配置动态读取全局变量，兼容运行时打桩/热更新
+    return GroupDelivery(ROBOT_WEBHOOK, REPLY_KEYWORD, ROBOT_SECRET)
+
+
+def _active_webhook(chat_id: str = "") -> str:
+    return _group_delivery(chat_id).webhook
+
+
+def _signed_webhook(chat_id: str = "") -> str:
+    """机器人开启「加签」时生成带 timestamp/sign 的 webhook 地址"""
+    cfg = _group_delivery(chat_id)
+    if not cfg.secret:
+        return cfg.webhook
+    ts = str(round(time.time() * 1000))
+    string_to_sign = f"{ts}\n{cfg.secret}"
+    digest = hmac.new(cfg.secret.encode("utf-8"), string_to_sign.encode("utf-8"),
+                      hashlib.sha256).digest()
+    sign = urllib.parse.quote_plus(b64lib.b64encode(digest))
+    return f"{cfg.webhook}&timestamp={ts}&sign={sign}"
 
 
 PERMANENT_ERRCODES = {310000, 400101, 400403, 400404}  # 关键词/权限/参数类错误，重试无意义
@@ -45,18 +85,6 @@ def bind_send_scope(scope: str) -> object:
 def reset_send_scope(token: object) -> None:
     """请求结束时复位作用域，避免污染同一 worker 的后续请求。"""
     _SEND_SCOPE.reset(token)
-
-
-def _signed_webhook() -> str:
-    """机器人开启「加签」时生成带 timestamp/sign 的 webhook 地址"""
-    if not ROBOT_SECRET:
-        return ROBOT_WEBHOOK
-    ts = str(round(time.time() * 1000))
-    string_to_sign = f"{ts}\n{ROBOT_SECRET}"
-    digest = hmac.new(ROBOT_SECRET.encode("utf-8"), string_to_sign.encode("utf-8"),
-                      hashlib.sha256).digest()
-    sign = urllib.parse.quote_plus(b64lib.b64encode(digest))
-    return f"{ROBOT_WEBHOOK}&timestamp={ts}&sign={sign}"
 
 
 MAX_CHUNK_CHARS = 6000  # 钉钉 markdown 单条别太长；按行切分，避免把表格行切断
@@ -81,7 +109,7 @@ def _split_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
     return chunks
 
 
-async def _post_chunk(text: str, dedupe_key: str) -> bool:
+async def _post_chunk(text: str, dedupe_key: str, chat_id: str = "") -> bool:
     now = time.time()
     if len(_recent_sends) > 200:
         for k, ts in list(_recent_sends.items()):
@@ -92,12 +120,12 @@ async def _post_chunk(text: str, dedupe_key: str) -> bool:
         return True
     body = {
         "msgtype": "markdown",
-        "markdown": {"title": f"{REPLY_KEYWORD} AI回复", "text": text},
+        "markdown": {"title": f"{_group_delivery(chat_id).keyword} AI回复", "text": text},
     }
     for attempt in range(3):
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                async with session.post(_signed_webhook(), json=body) as resp:
+                async with session.post(_signed_webhook(chat_id), json=body) as resp:
                     result = await resp.json(content_type=None)
                     if resp.status == 200 and result.get("errcode") == 0:
                         _recent_sends[dedupe_key] = time.time()
@@ -118,12 +146,21 @@ async def _post_chunk(text: str, dedupe_key: str) -> bool:
     return False
 
 
-async def send_reply(chat_id_unused: str, text: str) -> bool:
-    """通过机器人 webhook 发送回复；长内容按行分片发送，不再截断。"""
-    if not ROBOT_WEBHOOK or "access_token=" not in ROBOT_WEBHOOK:
-        print("[ERROR] 未配置机器人 webhook（ROBOT_ACCESS_TOKEN）")
+_EVIDENCE_MARK_RE = re.compile(r"\s*\[E\d+\]")
+
+
+def strip_evidence_marks(text: str) -> str:
+    """出站时去掉模型为证据校验而输出的 [E1]/[E2] 标记，用户可见回复不带编号。"""
+    return _EVIDENCE_MARK_RE.sub("", str(text or ""))
+
+
+async def send_reply(chat_id: str, text: str) -> bool:
+    """通过对应群的机器人 webhook 发送回复；长内容按行分片发送，不再截断。"""
+    webhook = _active_webhook(chat_id)
+    if not webhook or "access_token=" not in webhook:
+        print("[ERROR] 群未配置机器人 webhook（ROBOT_ACCESS_TOKEN）")
         return False
-    text = mask_sensitive(text or "")
+    text = strip_evidence_marks(mask_sensitive(text or ""))
     if not text.strip():
         text = "（空回复）"
     chunks = _split_text(text)
@@ -131,21 +168,24 @@ async def send_reply(chat_id_unused: str, text: str) -> bool:
     for idx, chunk in enumerate(chunks):
         if idx:
             chunk = f"（续）\n{chunk}"
-        key = f"{chat_id_unused}|{_SEND_SCOPE.get()}|{hashlib.sha256(chunk.encode('utf-8')).hexdigest()}"
-        results.append(await _post_chunk(chunk, key))
+        key = f"{chat_id}|{_SEND_SCOPE.get()}|{hashlib.sha256(chunk.encode('utf-8')).hexdigest()}"
+        results.append(await _post_chunk(chunk, key, chat_id))
     return all(results)
 
 
-async def send_action_card(title: str, markdown_text: str, btn_text: str = "知道了") -> bool:
+async def send_action_card(
+    title: str, markdown_text: str, btn_text: str = "知道了", chat_id: str = "",
+) -> bool:
     """webhook 原生卡片消息（actionCard）：比纯 markdown 美观，带一个按钮"""
-    if not ROBOT_WEBHOOK or "access_token=" not in ROBOT_WEBHOOK:
+    webhook = _active_webhook(chat_id)
+    if not webhook or "access_token=" not in webhook:
         return False
     body = {
         "msgtype": "actionCard",
         "actionCard": {
             # 机器人安全关键词校验要求消息里含关键词，否则 errcode 310000
-            "title": f"{REPLY_KEYWORD} {mask_sensitive(title)}",
-            "text": mask_sensitive(markdown_text),
+            "title": f"{_group_delivery(chat_id).keyword} {mask_sensitive(title)}",
+            "text": strip_evidence_marks(mask_sensitive(markdown_text)),
             "hideAvatar": "0",
             "btnOrientation": "0",
             "singleTitle": btn_text,
@@ -154,7 +194,7 @@ async def send_action_card(title: str, markdown_text: str, btn_text: str = "知�
     }
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-            async with session.post(_signed_webhook(), json=body) as resp:
+            async with session.post(_signed_webhook(chat_id), json=body) as resp:
                 result = await resp.json(content_type=None)
                 if resp.status == 200 and result.get("errcode") == 0:
                     return True

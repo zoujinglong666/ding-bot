@@ -1,0 +1,227 @@
+# -*- coding: utf-8 -*-
+"""智能意图层：在 LLM 分类后、快路径前做范围/冲突裁决。
+
+设计文档见 INTENT_LAYER_DESIGN.md。本模块只做确定性裁决，默认不额外调用模型；
+只有无法裁决时才把 need_clarify 交给上层处理。
+"""
+import os
+import re
+from dataclasses import dataclass
+
+SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
+
+_GROUP_CUES = re.compile(r"(本群|当前群|群里|群内|群成员|这个群|咱们群|本群成员)")
+_ORG_CUES = re.compile(r"(全集团|全公司|全员|整个集团|整个公司|集团全体)")
+_SELF_CUES = re.compile(r"(我的|本人|我自己|我)")
+_DEPT_CUES = re.compile(r"(部门|中心|事业部|研发|财务|人力资源|运营|供应链|采购|产品中心|数据信息)")
+_EXTERNAL_CUES = re.compile(r"(网上|联网|百度|谷歌|搜索|天气|股价|新闻)")
+
+_INTENT_SCOPE = {
+    "group_members": "group",
+    "whole_org": "org",
+    "dept_members": "dept",
+    "unspoken": "group",
+    "redpacket": "group",
+    "group_owner": "group",
+    "top_leader": "org",
+    "self_attribute": "self",
+    "web_search": "external",
+}
+
+_INTENT_TOOLS = {
+    "group_members": ("list_group_members",),
+    "whole_org": ("org_member_stats",),
+    "dept_members": ("search_contact", "list_group_members"),
+    "unspoken": ("search_chat", "list_group_members"),
+    "redpacket": ("search_chat",),
+    "group_owner": ("list_group_members",),
+    "top_leader": ("search_contact", "user_detail"),
+    "self_attribute": ("user_detail", "search_contact"),
+    "web_search": ("search_web",),
+}
+
+# unspoken 不在此列：它需要对真实消息解读（谁没发言/总结某人发言），
+# 用固定模板承接会掩盖 LLM 的意图误判；统一走 planner + 工具，由证据决定回答形态。
+_FAST_PATH_INTENTS = {
+    "group_members", "whole_org", "dept_members",
+    "redpacket", "group_owner", "top_leader", "self_attribute",
+}
+
+
+@dataclass(frozen=True)
+class IntentDecision:
+    """意图裁决结果：后续所有快路径/工具链统一消费这个对象。"""
+    intent: str
+    raw_intent: str
+    scope: str
+    target: str
+    answer_shape: str
+    preferred_tools: tuple[str, ...]
+    required_evidence: tuple[str, ...]
+    route: str
+    confidence: float
+    conflicts: tuple[str, ...]
+    rationale: str
+    need_clarify: bool
+    clarify_question: str
+
+    def apply_to(self, intent: dict) -> dict:
+        """把裁决结果写回旧 intent dict，保持下游函数签名不变。"""
+        updated = dict(intent or {})
+        updated["intent"] = self.intent
+        updated["scope"] = self.scope
+        if self.answer_shape:
+            updated["answer_shape"] = self.answer_shape
+        if self.conflicts:
+            updated["intent_layer_conflicts"] = list(self.conflicts)
+        return updated
+
+    def as_log_dict(self) -> dict:
+        return {
+            "raw_intent": self.raw_intent,
+            "intent": self.intent,
+            "scope": self.scope,
+            "route": self.route,
+            "tools": list(self.preferred_tools),
+            "conflicts": list(self.conflicts),
+            "confidence": round(self.confidence, 2),
+            "rationale": self.rationale,
+        }
+
+
+def intent_layer_enabled() -> bool:
+    return os.getenv("INTENT_LAYER_ENABLED", "1") != "0"
+
+
+def _goal_scope(goal: str) -> str:
+    if _GROUP_CUES.search(goal):
+        return "group"
+    if _ORG_CUES.search(goal):
+        return "org"
+    if _DEPT_CUES.search(goal):
+        return "dept"
+    if _SELF_CUES.search(goal):
+        return "self"
+    return ""
+
+
+def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) -> str:
+    """问题原文优先，goal 次之，模型 scope 兜底。"""
+    q = question or ""
+    if _GROUP_CUES.search(q):
+        return "group"
+    if _ORG_CUES.search(q):
+        return "org"
+    if _SELF_CUES.search(q):
+        return "self"
+    if _DEPT_CUES.search(q):
+        return "dept"
+    if _EXTERNAL_CUES.search(q):
+        return "external"
+    goal_scope = _goal_scope(goal)
+    if goal_scope:
+        return goal_scope
+    if model_scope in SCOPES and model_scope != "unknown":
+        return model_scope
+    return _INTENT_SCOPE.get(raw_intent, "unknown")
+
+
+def resolve_intent_decision(
+    question: str,
+    intent_decision: dict | None,
+    context: dict | None = None,
+) -> IntentDecision:
+    """把原始意图 JSON 裁决为可执行的 IntentDecision。"""
+    raw = dict(intent_decision or {})
+    raw_intent = str(raw.get("intent") or "general").strip() or "general"
+    goal = str(raw.get("goal") or "").strip()
+    model_scope = str(raw.get("scope") or "").strip().lower()
+    slots = raw.get("slots") if isinstance(raw.get("slots"), dict) else {}
+    answer_shape = str(raw.get("answer_shape") or "text").strip() or "text"
+    try:
+        confidence = float(raw.get("confidence", 0.7))
+    except (TypeError, ValueError):
+        confidence = 0.7
+    confidence = max(0.0, min(1.0, confidence))
+    need_clarify = bool(raw.get("need_clarify"))
+    clarify_question = str(raw.get("clarify_question") or "").strip()
+
+    scope = _infer_scope(question, raw_intent, model_scope, goal)
+    conflicts: list[str] = []
+
+    if model_scope and model_scope != "unknown" and model_scope != scope:
+        conflicts.append(f"模型 scope={model_scope} 与问题范围 {scope} 冲突")
+    goal_scope = _goal_scope(goal)
+    if goal_scope and goal_scope != scope:
+        conflicts.append(f"goal 范围={goal_scope} 与问题范围 {scope} 冲突")
+
+    final_intent = raw_intent
+    if raw_intent == "whole_org":
+        if scope == "group":
+            conflicts.append("goal/问题指向本群，但 intent=whole_org")
+            final_intent = "group_members"
+        elif scope == "dept":
+            conflicts.append("问题指向具体部门，但 intent=whole_org")
+            final_intent = "dept_members"
+    elif raw_intent == "group_members" and scope not in ("group", "unknown"):
+        conflicts.append(f"intent=group_members 但范围={scope}")
+        final_intent = "general"
+    elif raw_intent == "dept_members" and scope == "group":
+        conflicts.append("问题指向本群，但 intent=dept_members")
+        final_intent = "group_members"
+
+
+    if final_intent == "group_members" and answer_shape not in ("count", "list"):
+        answer_shape = "count" if re.search(r"(几人|几个人|多少人|人数)", question or "") else "list"
+
+    tools = _INTENT_TOOLS.get(final_intent, ())
+
+    unresolved = bool(conflicts) and final_intent == raw_intent
+    if need_clarify and confidence < 0.85:
+        route = "clarify"
+    elif unresolved and confidence < 0.9:
+        route = "clarify"
+        need_clarify = True
+        clarify_question = clarify_question or "你是想查本群人数，还是全集团/某个部门人数？"
+    elif final_intent in _FAST_PATH_INTENTS:
+        route = "fast_path"
+    else:
+        route = "planner"
+
+    if not intent_layer_enabled():
+        return IntentDecision(
+            intent=raw_intent,
+            raw_intent=raw_intent,
+            scope=model_scope or "unknown",
+            target=str(slots.get("target") or ""),
+            answer_shape=answer_shape,
+            preferred_tools=(),
+            required_evidence=(),
+            route="legacy",
+            confidence=confidence,
+            conflicts=(),
+            rationale="INTENT_LAYER_ENABLED=0，回退旧链路",
+            need_clarify=need_clarify,
+            clarify_question=clarify_question,
+        )
+
+    rationale = (
+        f"问题范围={scope}"
+        + (f"；改写 {raw_intent}->{final_intent}" if final_intent != raw_intent else "")
+        + ("；存在范围冲突" if conflicts else "")
+    )
+    return IntentDecision(
+        intent=final_intent,
+        raw_intent=raw_intent,
+        scope=scope,
+        target=str(slots.get("target") or slots.get("dept") or ""),
+        answer_shape=answer_shape,
+        preferred_tools=tools,
+        required_evidence=tools,
+        route=route,
+        confidence=confidence,
+        conflicts=tuple(conflicts),
+        rationale=rationale,
+        need_clarify=need_clarify,
+        clarify_question=clarify_question,
+    )

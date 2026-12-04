@@ -40,7 +40,10 @@ CREATE TABLE IF NOT EXISTS atoms(
     superseded_by TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    evidence_refs TEXT NOT NULL DEFAULT '[]',
+    confidence TEXT NOT NULL DEFAULT 'asserted',
+    assertion_type TEXT NOT NULL DEFAULT 'user_statement'
 );
 CREATE INDEX IF NOT EXISTS idx_atoms_ns ON atoms(namespace, status, kind);
 
@@ -57,7 +60,10 @@ CREATE TABLE IF NOT EXISTS candidates(
     created_at REAL NOT NULL,
     reviewed_by TEXT NOT NULL DEFAULT '',
     reviewed_at REAL NOT NULL DEFAULT 0,
-    reason TEXT NOT NULL DEFAULT ''
+    reason TEXT NOT NULL DEFAULT '',
+    evidence_refs TEXT NOT NULL DEFAULT '[]',
+    confidence TEXT NOT NULL DEFAULT 'asserted',
+    assertion_type TEXT NOT NULL DEFAULT 'user_statement'
 );
 CREATE INDEX IF NOT EXISTS idx_candidates_ns ON candidates(namespace, status);
 
@@ -103,6 +109,23 @@ def _bigrams(text: str) -> set[str]:
     return grams
 
 
+def _field(row: sqlite3.Row, name: str, default: str) -> str:
+    """兼容存量库：列存在才读，否则返回默认值。"""
+    try:
+        return str(row[name] or default)
+    except (IndexError, KeyError):
+        return default
+
+
+def _evidence_list(row: sqlite3.Row) -> list[str]:
+    raw = _field(row, "evidence_refs", "[]")
+    try:
+        val = json.loads(raw)
+        return [str(x) for x in val] if isinstance(val, list) else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
 def _row_atom(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -116,6 +139,9 @@ def _row_atom(row: sqlite3.Row) -> dict:
         "superseded_by": row["superseded_by"],
         "created_by": row["created_by"],
         "updated_at": _iso(row["updated_at"]),
+        "evidence_refs": _evidence_list(row),
+        "confidence": _field(row, "confidence", "asserted"),
+        "assertion_type": _field(row, "assertion_type", "user_statement"),
     }
 
 
@@ -134,7 +160,20 @@ class MemoryStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA)
+            # 存量库迁移：旧库没有幻觉溯源字段，逐列补齐（SQLite 无 ADD COLUMN IF NOT EXISTS）
+            self._migrate_grounding_columns()
             self._conn.commit()
+
+    def _migrate_grounding_columns(self) -> None:
+        for table in ("atoms", "candidates"):
+            cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            for col, ddl in (
+                ("evidence_refs", "TEXT NOT NULL DEFAULT '[]'"),
+                ("confidence", "TEXT NOT NULL DEFAULT 'asserted'"),
+                ("assertion_type", "TEXT NOT NULL DEFAULT 'user_statement'"),
+            ):
+                if col not in cols:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def close(self) -> None:
         with self._lock:
@@ -169,7 +208,10 @@ class MemoryStore:
 
     # ---------- 候选 ----------
     def save_candidate(self, namespace: str, kind: str, topic: str, content: str,
-                       scope: str = "", source: str = "", actor: str = "") -> tuple[str, bool]:
+                       scope: str = "", source: str = "", actor: str = "",
+                       evidence_refs: list[str] | None = None,
+                       confidence: str = "asserted",
+                       assertion_type: str = "user_statement") -> tuple[str, bool]:
         """写入候选；返回 (候选ID, 是否新建)。相同内容不重复入队。"""
         kind = kind if kind in KINDS else "Fact"
         topic = _norm(topic)[:60] or _norm(content)[:20]
@@ -188,8 +230,11 @@ class MemoryStore:
             cid = uuid.uuid4().hex[:12]
             self._conn.execute(
                 "INSERT INTO candidates(id, namespace, kind, topic, content, scope, source,"
-                " status, created_by, created_at) VALUES(?,?,?,?,?,?,?, 'pending', ?, ?)",
-                (cid, ns, kind, topic, content, scope, source, actor, _now()))
+                " status, created_by, created_at, evidence_refs, confidence, assertion_type)"
+                " VALUES(?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, ?)",
+                (cid, ns, kind, topic, content, scope, source, actor, _now(),
+                 json.dumps(list(evidence_refs or []), ensure_ascii=False),
+                 confidence, assertion_type))
             self._journal(ns, cid, "candidate_create", after={
                 "kind": kind, "topic": topic, "content": content, "scope": scope,
             }, actor=actor)
@@ -256,10 +301,13 @@ class MemoryStore:
                               actor=actor, reason=reason or "新旧结论冲突，旧结论标记为已替代")
             self._conn.execute(
                 "INSERT INTO atoms(id, namespace, kind, topic, content, scope, source, status,"
-                " created_by, created_at, updated_at)"
-                " VALUES(?,?,?,?,?,?,?, 'active', ?, ?, ?)",
+                " created_by, created_at, updated_at, evidence_refs, confidence, assertion_type)"
+                " VALUES(?,?,?,?,?,?,?, 'active', ?, ?, ?, ?, ?, ?)",
                 (new_id, ns, kind, topic, cand["content"], cand["scope"], cand["source"],
-                 cand["created_by"], _now(), _now()))
+                 cand["created_by"], _now(), _now(),
+                 cand["evidence_refs"] if "evidence_refs" in cand.keys() else "[]",
+                 cand["confidence"] if "confidence" in cand.keys() else "asserted",
+                 cand["assertion_type"] if "assertion_type" in cand.keys() else "user_statement"))
             self._conn.execute(
                 "UPDATE candidates SET status='approved', reviewed_by=?, reviewed_at=?, reason=?"
                 " WHERE id=?", (actor, _now(), reason, cid))

@@ -94,8 +94,8 @@ async def _collect_dept_members(dept_id: str, depth: int = 0,
     return {"direct": direct, "all": uniq, "children": children}
 
 
-async def _search_dept_members(dept: str) -> str:
-    """按部门名查成员：先 dept search 解析唯一 deptId，再 list-members；多候选时不猜"""
+async def _resolve_dept_target(dept: str) -> tuple[str, str] | str:
+    """把部门名解析成唯一 (deptId, deptName)；失败或多候选时返回可读错误。"""
     segments = [s for s in re.split(r"[-/]", dept) if s.strip()]
     query = segments[-1] if len(segments) > 1 else dept
     data = await run_dws_json(["contact", "dept", "search", "--query", query, "-f", "json"])
@@ -141,7 +141,47 @@ async def _search_dept_members(dept: str) -> str:
         return (f"「{dept}」匹配到 {len(candidates)} 个部门，请用完整部门路径再问一次：\n"
                 + "\n".join(lines))
     dept_id, dept_name = candidates[0]
-    dept_name = _strip_highlight(dept_name)
+    return dept_id, _strip_highlight(dept_name)
+
+
+async def get_dept_leaders(dept: str) -> str:
+    """按部门/小组名查部门负责人（只读，仅公开字段）。
+
+    与 _search_dept_members 的区别：后者返回成员名单，本函数返回 deptManagers。
+    「XX 部门/组/中心的一把手/负责人是谁」必须走这里，不能退回成员名单或公司级高管。
+    """
+    dept = (dept or "").strip()
+    if not dept:
+        return ""
+    resolved = await _resolve_dept_target(dept)
+    if isinstance(resolved, str):
+        return resolved
+    dept_id, dept_name = resolved
+    info = await run_dws_json(
+        ["contact", "dept", "get-info", "--dept-id", dept_id, "-f", "json"])
+    if not info or not info.get("success"):
+        return f"查询「{dept_name}」负责人失败，稍后再试"
+    managers = ((info.get("result") or {}).get("deptManagers") or [])
+    people = []
+    for m in managers:
+        if not isinstance(m, dict):
+            continue
+        name = _strip_highlight(str(m.get("name") or "").strip())
+        uid = str(m.get("userid") or m.get("userId") or "").strip()
+        if name:
+            people.append(name + (f"（userId: {uid}）" if uid else ""))
+    if not people:
+        return f"「{dept_name}」在通讯录里没有登记部门负责人"
+    return (f"「{dept_name}」的负责人：\n"
+            + "\n".join(f"- {p}" for p in people[:3]))
+
+
+async def _search_dept_members(dept: str) -> str:
+    """按部门名查成员：先 dept search 解析唯一 deptId，再 list-members；多候选时不猜"""
+    resolved = await _resolve_dept_target(dept)
+    if isinstance(resolved, str):
+        return resolved
+    dept_id, dept_name = resolved
     result = await _collect_dept_members(dept_id)
     direct = result["direct"]
     members = result["all"]
@@ -593,3 +633,50 @@ async def _search_people_by_title(keyword: str) -> list[dict]:
             item["_title"] = _strip_highlight(_pick(p, "title", "position"))
             people.append(item)
     return people
+
+
+async def _find_role_members_in_dept(dept: str, role: str) -> dict:
+    """部门内按职位取人：部门列表常不带职位，需用职位搜索结果与部门成员取交集。"""
+    resolved = await _resolve_dept_target(dept)
+    if isinstance(resolved, str):
+        return {"error": resolved, "dept_name": dept, "members": []}
+    dept_id, dept_name = resolved
+    dept_data = await _collect_dept_members(dept_id)
+    dept_members = dept_data["all"]
+    if not dept_members:
+        return {"error": f"「{dept_name}」暂无成员", "dept_name": dept_name, "members": []}
+
+    role_key = str(role or "").strip()
+    keywords = [role_key] + list(_ROLE_ALIASES.get(role_key.lower(), []))
+    found: dict[str, dict] = {}
+    for kw in keywords:
+        if not kw:
+            continue
+        for person in await _search_people_by_title(kw):
+            name = str(_pick(person, "name", "nick", "userName") or "").strip()
+            title = str(person.get("_title") or _pick(person, "title", "position") or "").strip()
+            if not name or not title:
+                continue
+            if not any(k.lower() in title.lower() for k in keywords):
+                continue
+            if re.search(r"(助理|秘书|总助)", title) \
+                    and not re.search(r"(助理|秘书|总助)", role_key):
+                continue
+            uid = str(_pick(person, "userId", "orgUserId") or "")
+            matched = None
+            for member in dept_members:
+                member_uid = str(member.get("userId") or "")
+                if (uid and member_uid == uid) or _person_in_names(name, [member["name"]]):
+                    matched = member
+                    break
+            if not matched:
+                continue
+            key = str(matched.get("userId") or matched["name"])
+            found[key] = {
+                "name": matched["name"],
+                "title": title or str(matched.get("title") or ""),
+                "userId": str(matched.get("userId") or ""),
+            }
+        if found:
+            break
+    return {"error": "", "dept_name": dept_name, "members": list(found.values())}

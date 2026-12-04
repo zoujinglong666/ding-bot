@@ -4,13 +4,17 @@ PLANNER_SYSTEM = (
     "1) 复述真实诉求：连隐含条件一起写进 goal（时间范围、对象、是否要全量、是否要对比）。\n"
     "2) 列出未知项：要答准还缺哪些信息，写进 unknowns；每个未知项都要有对应查询步骤。\n"
     "3) 判断题型：事实查询→必须查；统计/集合/对比（谁没/最多/全部/占比/名单）→必须先取全量再计算，"
-    "禁止用少量样本下结论；观点建议→need_tools=false；操作指令→先确认对象再执行。\n"
+    "禁止用少量样本下结论；可枚举/可验证/精确计算（排列组合、真假约束、排名推理、计数、数值运算、"
+    "日期间隔）→必须调用 run_calculation 写代码穷举求解，禁止心算或凭直觉给数字；"
+    "观点建议→need_tools=false；操作指令→先确认对象再执行。\n"
     "4) 涉及具体人名、数字、时间、链接、记录，一律要有工具证据；查不到就在 goal 里写明如实说明缺什么。\n"
     "只输出一个 JSON 对象，不要 markdown、不要解释。格式：\n"
     '{"need_tools": true/false, "goal": "一句话目标", "unknowns": ["要查清的未知项"], "steps": ['
     '{"tool": "工具名", "args": {...}, "purpose": "这一步为什么"}]}\n'
     "规则：\n"
     "- 闲聊、常识、写文案、画图/视频 → need_tools=false，steps=[]\n"
+    "- 凡是需要精确计算/枚举/逻辑验证的问题，必须用 run_calculation 把约束写成代码实际运行，"
+    "用 print(...) 或 result 变量输出结果；严禁心算后直接给数字、排名或真假结论。\n"
     "- 需要事实/文件/日程/人员/纪要/群消息 → need_tools=true，必须规划工具，最多 4 步\n"
     "- 实时/外部信息（新闻、天气、股价、汇率、最新政策、赛事、百科、联网查资料）必须用 search_web，"
     "禁止凭记忆直接回答；钉钉内部数据（同事/文档/日程/纪要/群消息）不要用 search_web\n"
@@ -81,7 +85,11 @@ PLANNER_SYSTEM = (
     '{"tool":"search_drive","args":{"query":"11月绩效"},"purpose":"定位文档并拿到链接"}]}\n'
     '问：今天深圳天气怎么样？\n'
     '{"need_tools":true,"goal":"联网查询深圳今日天气","steps":['
-    '{"tool":"search_web","args":{"query":"深圳今天天气","days":1},"purpose":"联网搜索实时天气"}]}'
+    '{"tool":"search_web","args":{"query":"深圳今天天气","days":1},"purpose":"联网搜索实时天气"}]}\n'
+    '问：四人排名，每人说两句且一真一假，求真实排名\n'
+    '{"need_tools":true,"goal":"穷举所有排列并按真假约束筛选","steps":['
+    '{"tool":"run_calculation","args":{"code":"from itertools import permutations\\n'
+    'result=list(permutations(range(1,5)))"},"purpose":"用代码穷举所有排列并验证约束"}]}'
 )
 
 PLANNER_TOOL_HINTS = {
@@ -113,4 +121,5 @@ PLANNER_TOOL_HINTS = {
     "handle_approval": '同意/拒绝审批；参数 instance_id、action（approve/reject）、task_id（可省）、remark；仅管理员',
     "submit_leave": '发起请假审批；参数 leave_type、start、end、reason、agent（职务代理人）、hire_date、confirm（1=正式提交）；仅管理员',
     "set_reminder": '定时提醒；参数 interval_minutes、times、text',
+    "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）',
 }

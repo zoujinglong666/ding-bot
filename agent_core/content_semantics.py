@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""内容语义层：用户文本只允许在这里解释一次。
+
+其它层只消费 ContentSemantics 的结构化字段，不再各自 re.search(question)。
+格式解析（JSON/[TOOL]/URL/ID）仍留在执行与投递层。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from agent_intent import (
+    MENTION_RE, OTHER_LEADER_RE, PROFILE_RE, SELF_LEADER_RE, TITLE_CLASS_RE,
+    _ask_text, classify_intent,
+)
+from .intent_layer import IntentDecision, resolve_intent_decision
+
+_IMPL_PROBE_RE = re.compile(
+    r"(?:你|机器人|小助手|智能小助手|bot|你这个|你的)"
+    r".{0,16}(?:怎么实现|如何实现|怎么做的|怎么做到|用什么(?:模型|框架|接口|技术|api)|"
+    r"什么(?:模型|框架|提示词|prompt|架构|接口)|提示词|prompt|源码|代码|架构|"
+    r"密钥|token|api[_-]?key|数据源|原理)"
+    r"|(?:怎么实现|如何实现|怎么做的).{0,10}(?:机器人|小助手|这个助手|你)", re.I)
+
+_PROXY_CMD_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?(?:"
+    r"(?P<act>开启|打开|启用|关闭|关掉|禁用)\s*(?:一下)?\s*代聊(?:模式)?"
+    r"|代聊(?:模式)?\s*(?P<act2>开启|打开|启用|关闭|关掉|禁用)"
+    r"|代聊(?:模式)?\s*(?P<ask>状态|开没开|开了吗)"
+    r")\s*[!！。.]?\s*$", re.I)
+
+_TIME_RE = re.compile(r"(今天|昨天|前天|最近|最新|目前|今年|去年|上周|这周)")
+_ROLE_RE = re.compile(r"(群主|管理员|主管|经理|老板|总监|CEO|CTO|CFO|HRBP)", re.I)
+_BUILD_RE = re.compile(r"(构建|打包|发布|jenkins|流水线)", re.I)
+_QUESTION_RE = re.compile(r"([?？]|吗|谁|什么|怎么|多少|几|是否)")
+
+
+@dataclass(frozen=True)
+class ContentSemantics:
+    """用户文本的结构化理解结果。"""
+    raw_question: str
+    clean_question: str
+    intent: str
+    raw_intent: str
+    scope: str
+    command: str
+    time_ref: str
+    target: str
+    answer_shape: str
+    action: str
+    risk_flags: tuple[str, ...]
+    is_media_only: bool
+    is_question: bool
+    confidence: float
+    conflicts: tuple[str, ...]
+    rationale: str
+    decision: IntentDecision
+
+    def as_log_dict(self) -> dict:
+        return {
+            "intent": self.intent,
+            "raw_intent": self.raw_intent,
+            "scope": self.scope,
+            "command": self.command,
+            "time_ref": self.time_ref,
+            "target": self.target,
+            "answer_shape": self.answer_shape,
+            "action": self.action,
+            "risk_flags": list(self.risk_flags),
+            "is_media_only": self.is_media_only,
+            "conflicts": list(self.conflicts),
+        }
+
+    def intent_dict(self) -> dict:
+        """给旧 handler 的兼容视图；新代码应只读本对象。"""
+        return self.decision.apply_to({"intent": self.raw_intent})
+
+
+def _detect_command(ask: str) -> str:
+    m = _PROXY_CMD_RE.match(ask)
+    if m:
+        if m.group("ask"):
+            return "proxy:status"
+        act = m.group("act") or m.group("act2") or ""
+        return "proxy:on" if act in ("开启", "打开", "启用") else "proxy:off"
+    if _BUILD_RE.search(ask):
+        return "build"
+    return ""
+
+
+def _detect_target(ask: str) -> str:
+    if SELF_LEADER_RE.search(ask):
+        return "self_leader"
+    if OTHER_LEADER_RE.search(ask):
+        return "other_leader"
+    if TITLE_CLASS_RE.search(ask):
+        return "leader_class"
+    if PROFILE_RE.search(ask):
+        return "profile"
+    m = _ROLE_RE.search(ask)
+    return m.group(0) if m else ""
+
+
+def _detect_risks(ask: str) -> tuple[str, ...]:
+    risks = []
+    if ask and len(ask) <= 200 and _IMPL_PROBE_RE.search(ask):
+        risks.append("implementation_probe")
+    return tuple(risks)
+
+
+def analyze_content(
+    question: str,
+    evt: dict | None = None,
+    sender: str = "",
+    sender_id: str = "",
+    intent_decision: dict | None = None,
+) -> ContentSemantics:
+    """把一条用户消息解析成唯一的结构化语义对象。"""
+    raw = str(question or "")
+    clean = MENTION_RE.sub(" ", raw).strip()
+    ask = _ask_text(clean)
+
+    if intent_decision:
+        raw_intent = str(intent_decision.get("intent") or "general")
+    else:
+        raw_intent = str(classify_intent(ask, sender, sender_id).get("intent") or "general")
+
+    decision = resolve_intent_decision(ask, intent_decision or {"intent": raw_intent})
+    time_match = _TIME_RE.search(ask)
+    command = _detect_command(ask)
+    action = command or decision.intent
+    is_media_only = bool(evt and evt.get("_media_only"))
+
+    return ContentSemantics(
+        raw_question=raw,
+        clean_question=clean,
+        intent=decision.intent,
+        raw_intent=raw_intent,
+        scope=decision.scope,
+        command=command,
+        time_ref=time_match.group(0) if time_match else "",
+        target=_detect_target(ask),
+        answer_shape=decision.answer_shape,
+        action=action,
+        risk_flags=_detect_risks(ask),
+        is_media_only=is_media_only,
+        is_question=bool(_QUESTION_RE.search(ask)),
+        confidence=decision.confidence,
+        conflicts=decision.conflicts,
+        rationale=decision.rationale,
+        decision=decision,
+    )

@@ -6,17 +6,32 @@ from agent_core.rules import get as get_rule
 from dws_client import (
     _strip_highlight,
 )
+from group_config import ROBOT_NAMES
 
 
-# 机器人身份（webhook 发送，群里显示为该机器人）
-ROBOT_NAME = os.getenv("ROBOT_NAME", "智能小助手")
+# 机器人身份与别名统一来自 groups.json（或兼容 .env）；按长度倒序匹配，避免短名截断长名
+ROBOT_NAME = ROBOT_NAMES[0] if ROBOT_NAMES else os.getenv("ROBOT_NAME", "智能小助手")
+ROBOT_NAME_ALIASES = list(ROBOT_NAMES) or [ROBOT_NAME]
 
 
 # 触发词：群里消息包含它即视为提问
 MENTION = f"@{ROBOT_NAME}"
 
 
-MENTION_RE = re.compile(r"@" + re.escape(ROBOT_NAME))
+def _compile_mention_re(names: list[str]) -> re.Pattern:
+    aliases = [name for name in names if name]
+    return re.compile(
+        r"@(?:" + "|".join(re.escape(name) for name in
+                           sorted(aliases, key=len, reverse=True)) + r")"
+    )
+
+
+MENTION_RE = _compile_mention_re(ROBOT_NAME_ALIASES)
+
+
+def is_robot_mention(text: str) -> bool:
+    """文本是否 @ 了任一已配置群的机器人（含带数字后缀的别名）。"""
+    return bool(MENTION_RE.search(text or ""))
 
 
 _SEARCH_STOPWORDS = {
@@ -107,20 +122,9 @@ def _ngrams(text: str) -> set[str]:
 
 
 def _parse_json_obj(text: str) -> dict | None:
-    if not text:
-        return None
-    t = text.strip()
-    if t.startswith("```"):
-        t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
-        t = re.sub(r"\s*```$", "", t)
-    s, e = t.find("{"), t.rfind("}")
-    if s < 0 or e <= s:
-        return None
-    try:
-        obj = json.loads(t[s:e + 1])
-    except json.JSONDecodeError:
-        return None
-    return obj if isinstance(obj, dict) else None
+    """统一走 agent_core.json_extract（与 speak_gate/relevance 同一口径）。"""
+    from agent_core.json_extract import extract_json_obj
+    return extract_json_obj(text)
 
 
 # 显式联网诉求：出现这些词时强制走 search_web，不能被内部档案/文档 handler 吞掉
@@ -384,6 +388,36 @@ def _extract_dept_query(question: str) -> str:
     return dept[:60]
 
 
+_SEQ_TASK_RE = re.compile(r"^(.{2,80}?)\s*(?:再|然后|接着)\s*(.{2,80}?)$")
+_TASK_ACTION_RE = re.compile(
+    r"(查|找|检索|搜索|分析|总结|整理|生成|画|写|列出|统计|计算|预测|做|制作|给)")
+
+
+def _fallback_multi_tasks(question: str) -> list[str]:
+    """模型意图 JSON 不可用时，识别明确的多任务结构，避免整条消息被单点处理吞掉。"""
+    q = MENTION_RE.sub(" ", question or "").strip()
+    q = re.sub(r"^(?:先|首先)\s*", "", q)
+    if not q:
+        return []
+    if re.search(r"(?:^|\s)\d+[.、)]\s*\S", q):
+        parts = [p.strip(" ，,。；;！!？?")
+                 for p in re.split(r"(?:^|\s)\d+[.、)]\s*", q) if p.strip()]
+        if len(parts) >= 2:
+            return [p[:120] for p in parts]
+    m = _SEQ_TASK_RE.match(q)
+    if not m:
+        return []
+    first = m.group(1).strip(" ，,。；;！!？?")
+    second = m.group(2).strip(" ，,。；;！!？?")
+    dependent = re.search(
+        r"(根据|基于|按|结合|用|参考).{0,6}(上面|刚才|前面|画像|结果|它|这|那些)", second)
+    if (len(first) >= 2 and len(second) >= 2
+            and _TASK_ACTION_RE.search(first) and _TASK_ACTION_RE.search(second)
+            and dependent):
+        return [first[:120], second[:120]]
+    return []
+
+
 def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dict:
     """统一意图层：先定意图和槽位，再交给对应处理器。
 
@@ -395,8 +429,15 @@ def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dic
         return {"intent": "general", "slots": {}, "confidence": 0.0, "source": "empty"}
     if q.startswith("[引用"):
         q = _ask_text(q)
+    tasks = _fallback_multi_tasks(q)
+    if len(tasks) >= 2:
+        return {"intent": "multi_task", "slots": {"subtasks": tasks},
+                "confidence": 0.9, "source": "rule"}
     if _looks_like_web_search(q):
         return {"intent": "web_search", "slots": {}, "confidence": 0.95, "source": "rule"}
+    if (re.search(r"(群里|本群|当前群|这个群).{0,8}(几人|几个人|多少人|人数|有谁|成员)", q)
+            and not re.search(r"(没发言|潜水|未冒泡|红包)", q)):
+        return {"intent": "group_members", "slots": {}, "confidence": 0.92, "source": "rule"}
     m = _RELATION_RE.search(q)
     if m and _plausible_person_name(m.group(1).strip()):
         return {"intent": "relationship",
@@ -464,6 +505,12 @@ INTENT_SYSTEM_PROMPT = """你是企业助手的意图解析器。你的任务不
 - knowledge：制度/流程/政策/建议类问答
 - contact_info：查某人的联系方式（手机/邮箱/钉钉号/工号），尤其是“他们的联系方式/把电话发我”
 - action：要求执行操作（创建、发送、删除、预约等）
+- unspoken：查群里谁没发言/没说话/潜水/未冒泡（必须逐条核对真实发言人，不能凭印象）。
+  注意：问「某人今天/刚才说了什么」「总结/梳理某人的发言记录」是 general，必须用 search_chat 检索内容，
+  绝不是 unspoken；unspoken 只找「没发言的人」，不总结任何人的发言内容
+- redpacket：查群里谁发过红包/红包发送记录/红包统计/红包名单（必须核对真实消息，不能编造）
+- whole_org：查整个集团/全公司/全员的人数或名单（仅限全范围统计；群里/本群人数用 group_members，具体部门用 dept_members）
+- group_members：查当前群是什么群、群里有谁、群里几个人、本群人数（范围仅限当前群，绝不能用全集团统计）
 - web_search：要求联网/网上/百度/谷歌搜索实时或外部信息（新闻、天气、股价、最新动态、人物公开资料）
 - chitchat：寒暄
 - general：其他
@@ -471,7 +518,10 @@ INTENT_SYSTEM_PROMPT = """你是企业助手的意图解析器。你的任务不
 0. 用户明确说“网上/联网/百度/谷歌/搜一下网上”时一定是 web_search，即使问的是某个人，也不要当成内部档案 person_profile。
 0-1. 问 ctmy_erp_vue 项目里的 PlusTable/PlusPage/DataSelect/公共组件/v-hasPermi 等组件的用法、props、参数、示例时一定是 code_qa，不要用 search_web 或凭记忆回答；这类问题必须读 GitLab test 分支源码取证。
 0-2. 用户要画/生成/发图片（含指定张数）时一定是 image_gen，不要判成 web_search；prompts 必须由你按主体写出可直接给图片模型的多条提示词，不要写「根据上文」这类指代。
-0-3. 一条消息里列出多个编号问题并要求「请回答以上问题/都回答一下」时一定是 multi_task；subtasks 必须逐条保留原文，不要只挑其中一题，也不要合并成一个笼统目标。
+0-3. 一条消息里列出多个编号问题，或要求「请回答以上问题/都回答一下」，或用「先…再根据/按…再…」串联多个独立任务时，一定是 multi_task；subtasks 必须按原文顺序逐条保留，不要只挑其中一题，也不要合并成一个笼统目标。
+0-4. relationship / person_profile / leader 必须输出 slots：target_ref=用户原指代；target_name=仅当问题或上下文已明确具体人名时才填，否则空；target_type=person/bot/unknown；relation=leader/same_attribute/unknown；attribute=要比较或查询的字段（部门/职位/主管等）；comparison=same/different。机器人名、职位名、组织名不能填进 target_name。
+0-5. unspoken / redpacket / whole_org 的 slots 必须给 time（今天/昨天/前天，未提则空）；whole_org 另给 category=全员/全集团，scope 必须为 org。这三类只问单一诉求；若一条消息还含其它诉求，判 multi_task。问「全集团最大的领导」是 executives/leader，不是 whole_org；问「研发中心有多少人」是 dept_members，不是 whole_org；问「群里几个人/本群多少人/群里有谁」一律 group_members，scope=group，绝不是 whole_org。
+0-6. 问群主身份（群主是谁/叫什么/是哪位/名字是什么）一律 person_profile，slots.target 和 target_ref 都填「群主」；但问群主的性格/偏好等属性不是身份查询，判 general，不要填 target。
 1. “行政主管是谁”是 role_members，不是 person_profile；“高管有哪些”是 executives，不是 role_members。
 2. 高管/管理层要给出 criteria.include 和 criteria.exclude：包含董事长、总裁、总经理、副总经理、CEO/CTO/CFO/COO、总监等；排除助理、秘书、专员、主管、组长、实习生。
 3. answer_shape 表示用户想要的输出：list 列表、count 数量、yes_no 是否、profile 档案、relationship 关系、advice 建议、text 普通文本、action 执行。
@@ -487,7 +537,7 @@ INTENT_SYSTEM_PROMPT = """你是企业助手的意图解析器。你的任务不
    - 子问题必须覆盖用户的每一个诉求，不能只留一个。
 9. 只输出 JSON，不要解释。
 输出格式：
-{"intent":"...","goal":"一句话说明用户想要什么","sub_questions":[{"text":"...","answer_type":"count|list|link|boolean|text"}],"slots":{"target":"","role":"","dept":"","category":"","attribute":"","person":"","direction":"","time":"","doc":""},"criteria":{"include":[],"exclude":[]},"answer_shape":"list|count|yes_no|profile|relationship|advice|text|action","scope":"","confidence":0.0,"need_clarify":false,"clarify_question":""}
+{"intent":"...","goal":"一句话说明用户想要什么","sub_questions":[{"text":"...","answer_type":"count|list|link|boolean|text"}],"slots":{"target":"","target_ref":"","target_name":"","target_type":"","relation":"","comparison":"","role":"","dept":"","category":"","attribute":"","person":"","direction":"","time":"","doc":""},"criteria":{"include":[],"exclude":[]},"answer_shape":"list|count|yes_no|profile|relationship|advice|text|action","scope":"self|group|dept|org|external|unknown","confidence":0.0,"need_clarify":false,"clarify_question":""}
 示例：
 问：你把创通的高管全部列出来
 答：{"intent":"executives","goal":"列出创通公司的高管名单","slots":{"category":"高管"},"criteria":{"include":["董事长","总裁","总经理","副总经理","总监","CEO","CTO","CFO","COO"],"exclude":["助理","秘书","专员","主管","组长","实习生"]},"answer_shape":"list","scope":"创通","confidence":0.95,"need_clarify":false,"clarify_question":""}
@@ -511,13 +561,24 @@ INTENT_SYSTEM_PROMPT = """你是企业助手的意图解析器。你的任务不
 答：{"intent":"knowledge","goal":"询问绩效问题应该找哪位HR/HRBP","slots":{},"criteria":{"include":[],"exclude":[]},"answer_shape":"advice","scope":"","confidence":0.8,"need_clarify":false,"clarify_question":""}
 问：我要他们的联系方式（上一轮列出了高管名单）
 答：{"intent":"contact_info","goal":"查上一轮列出的高管的联系方式","slots":{"target":"他们"},"criteria":{"include":[],"exclude":[]},"answer_shape":"list","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：今天谁没发言
+答：{"intent":"unspoken","goal":"核对今天的群成员发言记录，找出没发言的人","slots":{"time":"今天"},"criteria":{"include":[],"exclude":[]},"answer_shape":"list","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：昨天谁发了红包
+答：{"intent":"redpacket","goal":"核对昨天的群消息，统计红包发送人","slots":{"time":"昨天"},"criteria":{"include":[],"exclude":[]},"answer_shape":"list","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：全集团有多少人
+答：{"intent":"whole_org","goal":"统计全集团（含子部门）总人数","slots":{"time":"","category":"全集团"},"criteria":{"include":[],"exclude":[]},"answer_shape":"count","scope":"org","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：群里几个人
+答：{"intent":"group_members","goal":"统计当前群人数","slots":{"time":""},"criteria":{"include":[],"exclude":[]},"answer_shape":"count","scope":"group","confidence":0.95,"need_clarify":false,"clarify_question":""}
+问：群主是谁
+答：{"intent":"person_profile","goal":"查本群群主的身份","slots":{"target":"群主","target_ref":"群主","target_type":"person"},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.95,"need_clarify":false,"clarify_question":""}
 """
 
 ALLOWED_INTENTS = {
     "person_profile", "role_members", "dept_members", "executives", "leader",
     "relationship", "self_attribute", "document_qa", "calendar", "minutes",
     "knowledge", "contact_info", "action", "chitchat", "general", "web_search", "code_qa",
-    "image_gen", "image_batch", "build", "multi_task",
+    "image_gen", "image_batch", "build", "multi_task", "unspoken", "redpacket", "whole_org",
+    "group_members",
 }
 # 意图 → 规划器可见工具：每轮只暴露该领域的 2~6 个工具，避免 26 个工具互相干扰。
 # 未列出的意图 / 低置信 / 需澄清 / 复合问题一律 fail-open 回全量。
@@ -531,6 +592,7 @@ INTENT_TOOLS: dict[str, set[str]] = {
     "person_profile": {"search_contact", "user_detail", "list_group_members", "memory_search"},
     "role_members": {"search_contact", "list_group_members"},
     "dept_members": {"search_contact", "list_group_members"},
+    "group_members": {"list_group_members"},
     "executives": {"search_contact", "user_detail", "list_group_members"},
     "leader": {"user_detail", "search_contact", "list_group_members"},
     "self_attribute": {"user_detail", "search_contact"},
@@ -560,7 +622,8 @@ _ACTION_TOOL_HINTS = (
 )
 
 
-_SLOT_KEYS = ("target", "role", "dept", "category", "attribute", "person",
+_SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
+              "comparison", "role", "dept", "category", "attribute", "person",
               "direction", "time", "doc", "component", "count", "action", "branch", "source")
 
 

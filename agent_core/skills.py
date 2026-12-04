@@ -30,14 +30,25 @@ class SkillRegistry:
         with self._lock:
             return self._skills.get(name)
 
-    def describe(self) -> list[dict]:
+    def describe(self, name: str = "") -> list[dict]:
+        """Level 2：命中技能后加载完整说明；不传名字则返回全部（兼容旧调用）。"""
         with self._lock:
+            items = ([self._skills[name]] if name in self._skills
+                     else list(self._skills.values()))
             return [{"name": s.name, "intent": s.intent,
                      "description": s.description, "source": s.source}
-                    for s in self._skills.values()]
+                    for s in items if s]
 
-    def brief(self) -> str:
-        return "\n".join(f"- {s['name']}: {s['description']}" for s in self.describe())
+    def load(self, name: str) -> Skill | None:
+        """Level 2/3 入口：按需加载单个技能。"""
+        return self.get(name)
+
+    def brief(self, names: list[str] | None = None) -> str:
+        """Level 1：只披露名称与一句话描述，避免全量塞满上下文。"""
+        with self._lock:
+            items = ([self._skills[n] for n in names or () if n in self._skills]
+                     if names else list(self._skills.values()))
+            return "\n".join(f"- {s.name}: {s.description}" for s in items)
 
 
 SKILLS = SkillRegistry()

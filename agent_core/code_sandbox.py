@@ -1,0 +1,175 @@
+# -*- coding: utf-8 -*-
+"""受限计算沙箱：可枚举 / 可验证的问题交给代码执行，LLM 只负责表述。
+
+这是能力型方案，而不是题型规则匹配：给模型一个通用的「算一遍」工具，
+允许纯计算模块与内置函数，静态校验 AST，运行时限制步数与时长，
+阻断文件 / 网络 / 进程 / 属性逃逸。
+"""
+from __future__ import annotations
+
+import ast
+import builtins
+import queue
+import sys
+import threading
+from typing import Any
+
+MAX_STEPS = 120_000
+MAX_OUTPUT_CHARS = 4000
+MAX_CODE_CHARS = 8000
+DEFAULT_TIMEOUT = 8
+
+ALLOWED_MODULES = frozenset({
+    "itertools", "math", "collections", "functools",
+    "statistics", "decimal", "fractions", "datetime", "string",
+})
+
+SAFE_BUILTINS: dict[str, Any] = {
+    "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool,
+    "bytes": bytes, "chr": chr, "dict": dict, "divmod": divmod,
+    "enumerate": enumerate, "filter": filter, "float": float,
+    "format": format, "frozenset": frozenset, "hex": hex, "int": int,
+    "len": len, "list": list, "map": map, "max": max, "min": min,
+    "oct": oct, "ord": ord, "pow": pow, "range": range, "repr": repr,
+    "reversed": reversed, "round": round, "set": set, "slice": slice,
+    "sorted": sorted, "str": str, "sum": sum, "tuple": tuple, "zip": zip,
+}
+
+_ALLOWED_NODES = (
+    ast.Module, ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign,
+    ast.FunctionDef, ast.Return, ast.If, ast.For, ast.While,
+    ast.Break, ast.Continue, ast.Pass, ast.Delete,
+    ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.comprehension,
+    ast.Lambda, ast.arguments, ast.arg,
+    ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare, ast.IfExp,
+    ast.Call, ast.keyword,
+    ast.Name, ast.Load, ast.Store, ast.Del, ast.Constant,
+    ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Subscript, ast.Slice,
+    ast.Assert, ast.Try, ast.ExceptHandler, ast.Raise,
+    ast.Import, ast.ImportFrom, ast.alias, ast.NamedExpr,
+    ast.operator, ast.boolop, ast.unaryop, ast.cmpop, ast.expr_context,
+)
+
+
+class CalculationError(Exception):
+    """沙箱拒绝或计算失败；消息对用户可读。"""
+
+
+class _StepExceeded(Exception):
+    pass
+
+
+def _validate(tree: ast.AST) -> None:
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if isinstance(node, ast.ImportFrom):
+                roots = [(node.module or "").split(".")[0]]
+            else:
+                roots = [alias.name.split(".")[0] for alias in node.names]
+            for root in roots:
+                if root not in ALLOWED_MODULES:
+                    raise CalculationError(
+                        f"不允许导入 {root or '空模块'}；"
+                        f"仅允许：{', '.join(sorted(ALLOWED_MODULES))}")
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__") and node.attr.endswith("__"):
+                raise CalculationError(f"禁止访问特殊属性 {node.attr}")
+        elif isinstance(node, ast.Name):
+            if (node.id.startswith("__") and node.id.endswith("__")
+                    and node.id != "__name__"):
+                raise CalculationError(f"禁止访问特殊变量 {node.id}")
+        elif not isinstance(node, _ALLOWED_NODES):
+            raise CalculationError(f"不支持的语法：{type(node).__name__}")
+
+
+def _safe_import(name: str, globals=None, locals=None, fromlist=(), level=0):
+    root = (name or "").split(".")[0]
+    if root not in ALLOWED_MODULES:
+        raise CalculationError(f"不允许导入模块 {name}")
+    return builtins.__import__(name, globals, locals, fromlist, level)
+
+
+def _format(value: Any) -> str:
+    try:
+        text = str(value)
+    except Exception as exc:  # pragma: no cover - 极端对象
+        return f"<结果无法转字符串：{exc}>"
+    return (text if len(text) <= MAX_OUTPUT_CHARS
+            else text[:MAX_OUTPUT_CHARS] + "…（结果已截断）")
+
+
+def _execute(code_obj: Any) -> str:
+    printed: list[str] = []
+    printed_chars = [0]
+
+    def _print(*args: Any, sep: str = " ", end: str = "\n") -> None:
+        line = sep.join(str(a) for a in args) + end
+        if printed_chars[0] < MAX_OUTPUT_CHARS:
+            printed.append(line[:MAX_OUTPUT_CHARS - printed_chars[0]])
+            printed_chars[0] += len(printed[-1])
+
+    safe_globals: dict[str, Any] = {
+        "__builtins__": {**SAFE_BUILTINS, "__import__": _safe_import},
+        "__name__": "__calc__",
+        "print": _print,
+        "result": None,
+    }
+    steps = [0]
+
+    def _trace(frame, event, arg):
+        steps[0] += 1
+        if steps[0] > MAX_STEPS:
+            raise _StepExceeded()
+        return _trace
+
+    previous = sys.gettrace()
+    sys.settrace(_trace)
+    try:
+        exec(code_obj, safe_globals)
+    finally:
+        sys.settrace(previous)
+
+    chunks: list[str] = []
+    if printed:
+        chunks.append("".join(printed).rstrip())
+    value = safe_globals.get("result")
+    if value is not None:
+        chunks.append("结果: " + _format(value))
+    if not chunks:
+        return "代码已执行，但没有输出；请用 print(...) 或把结果赋值给 result 变量。"
+    return "\n".join(chunks)[:MAX_OUTPUT_CHARS]
+
+
+def run(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
+    """执行受限代码并返回可读结果；任何拒绝 / 失败都抛 CalculationError。"""
+    source = str(code or "").strip()
+    if not source:
+        raise CalculationError("代码为空")
+    if len(source) > MAX_CODE_CHARS:
+        raise CalculationError(f"代码过长（上限 {MAX_CODE_CHARS} 字符）")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise CalculationError(f"语法错误：{exc.msg}（第 {exc.lineno} 行）") from exc
+    _validate(tree)
+    code_obj = compile(tree, "<calc>", "exec")
+
+    box: queue.Queue = queue.Queue(maxsize=1)
+
+    def _worker() -> None:
+        try:
+            box.put(("ok", _execute(code_obj)))
+        except BaseException as exc:
+            box.put(("err", exc))
+
+    threading.Thread(target=_worker, name="calc-sandbox", daemon=True).start()
+    try:
+        kind, value = box.get(timeout=timeout)
+    except queue.Empty as exc:
+        raise CalculationError(f"计算超时（>{timeout}s）") from exc
+    if kind == "err":
+        if isinstance(value, _StepExceeded):
+            raise CalculationError(
+                f"执行步数超过 {MAX_STEPS}，已中止（检查是否有死循环）")
+        raise value
+    return str(value)

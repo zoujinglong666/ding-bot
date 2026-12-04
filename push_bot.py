@@ -17,6 +17,8 @@ import schedule
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
+from agent_core.triggers import TRIGGER_CLOCK, emit_trigger
+
 # override=True：.env 优先于系统环境变量
 load_dotenv(override=True)
 
@@ -336,7 +338,12 @@ async def run_task(task_name: str, prompt: str, flags: tuple = ()):
         print(f"[IMG] 成功获取 {len(urls)}/{count} 张图片")
         text += image_markdown(urls)
     async with aiohttp.ClientSession() as session:
-        await push(session, task_name, text)
+        delivered = await push(session, task_name, text)
+    emit_trigger(
+        TRIGGER_CLOCK, "push_bot",
+        evidence={"task": task_name, "flags": sorted(flags),
+                  "text_len": len(text), "delivered": bool(delivered)},
+    )
 
 
 def parse_tasks():
@@ -366,6 +373,30 @@ async def test_push(task_name: str | None = None):
     await run_task(task[1], task[2], task[3])
 
 
+# 决策健康度日报：可选定时推送（HEALTH_REPORT_TIME=HH:MM 开启，留空则只在手动执行时出报告）
+HEALTH_REPORT_TIME = os.getenv("HEALTH_REPORT_TIME", "").strip()
+HEALTH_REPORT_HOURS = float(os.getenv("HEALTH_REPORT_HOURS", "24"))
+
+
+async def push_health_report(hours: float | None = None) -> bool:
+    """把主动决策健康度报告推到群里。
+
+    报告内容完全由本地 SQLite 统计得出，不调模型、不产生额外 token 成本。
+    """
+    from agent_core import health_report
+    try:
+        text = health_report.build_report(hours or HEALTH_REPORT_HOURS)
+    except Exception as exc:
+        print(f"[ERROR] 健康度报告生成失败: {type(exc).__name__}: {exc}")
+        return False
+    print(text)
+    if not PUSH_WEBHOOK:
+        print("[SKIP] 未配置 PUSH_WEBHOOK，仅本地输出")
+        return False
+    async with aiohttp.ClientSession() as session:
+        return await push(session, "主动决策健康度", text)
+
+
 def main():
     if not PUSH_WEBHOOK:
         raise SystemExit("请先在 .env 中填写 PUSH_WEBHOOK")
@@ -377,9 +408,14 @@ def main():
         asyncio.run(test_push(task_name))
         return
 
+    if len(sys.argv) > 1 and sys.argv[1] == "report":
+        hours = float(sys.argv[2]) if len(sys.argv) > 2 else None
+        asyncio.run(push_health_report(hours))
+        return
+
     tasks = parse_tasks()
-    if not tasks:
-        raise SystemExit("请在 .env 的 PUSH_TASKS 中配置至少一个任务")
+    if not tasks and not HEALTH_REPORT_TIME:
+        raise SystemExit("请在 .env 的 PUSH_TASKS 中配置至少一个任务（或设置 HEALTH_REPORT_TIME）")
 
     for t, name, prompt, flags in tasks:
         if t.endswith("m") and t[:-1].isdigit():
@@ -394,7 +430,14 @@ def main():
             )
             print(f"[PLAN] 每日 {t} 推送「{name}」" + (f"（{','.join(flags)}）" if flags else ""))
 
-    print(f"定时推送已启动，共 {len(tasks)} 个任务，等待调度...")
+    if HEALTH_REPORT_TIME:
+        schedule.every().day.at(HEALTH_REPORT_TIME).do(
+            lambda: asyncio.run(push_health_report()))
+        print(f"[PLAN] 每日 {HEALTH_REPORT_TIME} 推送「主动决策健康度」"
+              f"（统计近 {HEALTH_REPORT_HOURS:g} 小时）")
+
+    print(f"定时推送已启动，共 {len(tasks)} 个任务"
+          + ("（含健康度日报）" if HEALTH_REPORT_TIME else "") + "，等待调度...")
     while True:
         schedule.run_pending()
         time.sleep(30)
