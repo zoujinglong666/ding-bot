@@ -263,22 +263,34 @@ def _extract_artifacts(text: str) -> dict:
     return out
 
 
+# 规划器引用上一步结果有两种写法：$1.name / $1[0].name（列表型结果）
+_REF_RE = re.compile(r"\$(\d+)(?:\[(\d+)\])?(?:\.(\w+))?")
+
+
 def _resolve_value(v, artifacts: list[dict]):
     if not isinstance(v, str):
         return v
-    m = re.fullmatch(r"\$(\d+)(?:\.(\w+))?", v.strip())
+    m = _REF_RE.fullmatch(v.strip())
     if not m:
         return v
     idx = int(m.group(1)) - 1
     if idx < 0 or idx >= len(artifacts):
         return v
     art = artifacts[idx]
-    key = m.group(2)
+    arr_idx, key = m.group(2), m.group(3)
+    if arr_idx is not None:
+        rows = art if isinstance(art, list) else art.get("items") or art.get("rows") or []
+        if not isinstance(rows, list) or int(arr_idx) >= len(rows):
+            return v
+        art = rows[int(arr_idx)]
+        if not isinstance(art, dict):
+            return art
     if key:
-        return art.get(key, v)
-    for k in ("nodeId", "userId", "id"):
-        if art.get(k):
-            return art[k]
+        return art.get(key, v) if isinstance(art, dict) else v
+    if isinstance(art, dict):
+        for k in ("nodeId", "userId", "id"):
+            if art.get(k):
+                return art[k]
     return v
 
 
@@ -291,12 +303,14 @@ def _resolve_args(obj, artifacts: list[dict]):
 
 
 def _has_unresolved(obj) -> bool:
-    """参数里仍有 $1/$1.nodeId 说明上一步没给出可复用 ID，后续步骤不能硬跑"""
+    """参数里仍有 $1/$1[0].name 说明上一步没给出可复用值，后续步骤不能硬跑。"""
     if isinstance(obj, dict):
         return any(_has_unresolved(v) for v in obj.values())
     if isinstance(obj, list):
         return any(_has_unresolved(v) for v in obj)
-    return isinstance(obj, str) and bool(re.fullmatch(r"\$\d+(?:\.\w+)?", obj.strip()))
+    return (isinstance(obj, str)
+            and bool(_REF_RE.fullmatch(obj.strip()))
+            and bool(_REF_RE.fullmatch(obj.strip()).group(1)))
 
 
 def _evidence_entry(o: dict, idx: int) -> dict:
@@ -335,6 +349,54 @@ def _observations_block(plan: dict, observations: list[dict]) -> str:
                  "未知项已查到的要写进答案，没查到的必须明说「查不到」，不得用猜测补全。"
                  "每条结果的主体是当次查询对象：不得把某人的部门/主管安到提问者或其他人身上。")
     return "\n".join(lines)
+
+
+# 模型爱把「权限不足/没让执行」说成「我没有这个功能」，属于谎报能力，必须纠正。
+_CAPABILITY_DENIAL_RE = re.compile(
+    r"[^。\n]{0,20}(?:没有|没得|不具备|不支持)[^。\n]{0,12}"
+    r"(?:长期记忆|记忆功能|写记忆|保存记忆|存记忆)[^。\n]{0,12}(?:功能|能力|权限)?[^。\n]{0,8}[。！]?")
+
+
+def _enforce_self_field_present(answer: str, observations: list[dict],
+                                question: str = "") -> str:
+    """user_detail 已给出本人字段，答案却说「查不到」时补上真实值。
+
+    日志里出现过「部门：前端组」已经查到、回答主句却写「查不到，没有主人这个概念」，
+    只在括号里补正确答案——对可信度伤害最大。这里做确定性纠正。
+    """
+    text = str(answer or "")
+    if not re.search(r"(查不到|没查到|没有查到|拿不到)", text):
+        return text
+    key = None
+    if re.search(r"(部门|哪个部门|什么部门|所在部门)", question or ""):
+        key = "部门"
+    elif re.search(r"(工号|员工号)", question or ""):
+        key = "工号"
+    elif re.search(r"(职位|岗位|什么职位|做什么的)", question or ""):
+        key = "职位"
+    if not key:
+        return text
+    for o in observations:
+        if o.get("tool") != "user_detail" or not o.get("ok", True):
+            continue
+        res = _strip_guard(str(o.get("result") or ""))
+        val = _kv_line(res, key)
+        if val and val not in text:
+            return re.sub(
+                r"(查不到|没查到|没有查到|拿不到)",
+                f"查到了：你的{key}是 {val}", text, count=1)
+    return text
+
+
+def _enforce_no_false_capability(answer: str, question: str = "") -> str:
+    """非管理员的写操作被拒时，纠正「我没有这功能」为权限说明。"""
+    text = str(answer or "")
+    if not _CAPABILITY_DENIAL_RE.search(text):
+        return text
+    if not re.search(r"(记一下|记住|记到|帮我记|长期记忆|存一下|保存.*记忆)", question or ""):
+        return text
+    return _CAPABILITY_DENIAL_RE.sub(
+        "这个需要管理员权限，你当前不是管理员，所以我没法替你写入长期记忆。", text)
 
 
 def _enforce_build_fact(answer: str, observations: list[dict]) -> str:

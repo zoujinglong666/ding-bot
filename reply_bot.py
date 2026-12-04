@@ -147,7 +147,8 @@ from tool_evidence import (
     _CHAT_EVIDENCE_Q_RE, _CHAT_EVIDENCE_TOOLS, _CLAIM_RE, _CONDITIONAL_Q_RE,
     _CONDITIONAL_TEXT_RE, _DM_ROLE_RE, _EVIDENCE_BAD_PREFIX, _GENERIC_DEPT, _KV_LINE_RE,
     _KV_SKIP, _PERSON_TOOLS, _PIPE_KV_RE, _UNRESOLVED_TEXT_RE, _chat_query_keyword,
-    _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
+    _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy,
+    _enforce_no_false_capability, _enforce_self_field_present, _evidence_entry,
     _evidence_ids, _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line,
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
     _parse_kv_fields, _render_leader_answer, _render_structured_obs, _resolve_args,
@@ -2274,6 +2275,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                 text = _grounded_fallback(question, success_obs, sender) or NO_EVIDENCE_ANSWER
         text = _enforce_chat_evidence(text, success_obs, question)
         text = _enforce_build_fact(text, success_obs)
+        text = _enforce_self_field_present(text, success_obs, question)
+        text = _enforce_no_false_capability(text, question)
         text = _enforce_dm_privacy(text, observations + success_obs)
         id_violations = verify_answer_evidence(text, success_obs)
         if id_violations:
@@ -3031,19 +3034,58 @@ async def _ensure_full_itinerary(question: str, answer: str,
         return answer
 
 
+_SELF_DEPT_WORDS = {"我们部门", "我的部门", "本部门", "当前部门", "我们组",
+                    "我所在部门", "本人部门", "这个部门", "我们部门里"}
+
+
+def _is_self_dept_hint(dept: str) -> bool:
+    d = str(dept or "").strip()
+    return d in _SELF_DEPT_WORDS or bool(re.fullmatch(r"(我们|我的|本|当前|所在)\S{0,4}(部门|组)", d))
+
+
+async def _asker_dept(ctx: dict, budget: float) -> str:
+    """查提问者本人真实部门名，用于把「我们部门」解析成具体部门。"""
+    try:
+        obs = await asyncio.wait_for(_tool_user_detail({}, ctx), timeout=budget)
+    except (asyncio.TimeoutError, Exception):
+        return ""
+    m = re.search(r"部门\s*[:：]\s*([^\n|]+)", str(obs or ""))
+    return m.group(1).strip() if m else ""
+
+
 async def maybe_answer_role_question(chat_id: str, sender: str, question: str,
                                      deadline: float | None = None,
                                      sender_id: str = "",
                                      slots: dict | None = None) -> str | None:
-    """「行政主管是谁 / 谁是HRBP / 有哪些前端工程师」→ 按职位查通讯录，不把人名和岗位名混淆"""
-    role = (slots or {}).get("role") or _extract_role_query(question)
+    """「行政主管是谁 / 我们部门有哪些产品经理」→ 按职位查通讯录，支持部门限定。"""
+    slots = slots or {}
+    role = slots.get("role") or _extract_role_query(question)
     if not role:
         return None
+    ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
+    budget = min(60.0, _remaining(deadline))
+    dept_hint = slots.get("dept") or _extract_dept_query(question)
+    if _is_self_dept_hint(dept_hint) or re.search(r"(我们|本|我的)\s*(部门|组)", question or ""):
+        real_dept = await _asker_dept(ctx, budget)
+        if real_dept:
+            dept_hint = real_dept
+        else:
+            dept_hint = ""
     try:
-        budget = min(60.0, _remaining(deadline))
-        ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
-        obs = await asyncio.wait_for(
-            _tool_search_contact({"role": role}, ctx), timeout=budget)
+        if dept_hint:
+            # 部门 + 职位联合过滤：先按部门拿成员，再按职位关键词筛行。
+            obs = await asyncio.wait_for(
+                _tool_search_contact({"dept": dept_hint}, ctx), timeout=budget)
+            if obs and "查到" in obs and "职位:" in obs:
+                kept = [ln for ln in obs.splitlines()
+                        if role.lower() in ln.lower() and "职位:" in ln]
+                header = f"查到「{dept_hint}」职位为「{role}」的 {len(kept)} 位成员（仅公开字段）："
+                obs = header + ("\n" + "\n".join(kept) if kept else "\n（该部门下没有这个职位的人员）")
+                if kept:
+                    last_people[(chat_id, sender)] = _parse_people_from_text("\n".join(kept))
+        else:
+            obs = await asyncio.wait_for(
+                _tool_search_contact({"role": role}, ctx), timeout=budget)
     except asyncio.TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if not obs:
@@ -4550,7 +4592,7 @@ async def _handle_event_impl(evt: dict, question: str):
     if IMAGE_TAG in answer:
         text_before, img_prompt, after = _split_image_answer(answer)
         print(f"[IMG] 画图请求，提示词: {img_prompt[:60]}")
-        await send_reply(chat_id, f"收到，正在为「{question[:30]}」作画，稍等几秒 🎨")
+        await send_reply(chat_id, f"收到，正在为「{_ask_text(question or '')[:30]}」作画，稍等几秒 🎨")
         budget = min(150.0, _remaining(deadline))
         if budget < 15:
             answer = "\n\n".join(x for x in (text_before, "图片生成时间不够了，稍后再 @ 我试试 🙏", after) if x)
