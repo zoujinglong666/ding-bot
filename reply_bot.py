@@ -147,8 +147,7 @@ from tool_evidence import (
     _CHAT_EVIDENCE_Q_RE, _CHAT_EVIDENCE_TOOLS, _CLAIM_RE, _CONDITIONAL_Q_RE,
     _CONDITIONAL_TEXT_RE, _DM_ROLE_RE, _EVIDENCE_BAD_PREFIX, _GENERIC_DEPT, _KV_LINE_RE,
     _KV_SKIP, _PERSON_TOOLS, _PIPE_KV_RE, _UNRESOLVED_TEXT_RE, _chat_query_keyword,
-    _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy,
-    _enforce_no_false_capability, _enforce_self_field_present, _evidence_entry,
+    _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
     _evidence_ids, _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line,
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
     _parse_kv_fields, _render_leader_answer, _render_structured_obs, _resolve_args,
@@ -652,6 +651,10 @@ def build_messages(chat_id: str, sender: str, question: str,
         "- 【事实边界】回答 X 的档案时只陈述 X 的字段；绝不能根据 X 的部门推断提问者所在部门。"
         "提问者的部门只能来自 user_detail 本人查询（不传参数），否则闭口不谈。\n"
         "- 第一个工具为空/失败时，先换参数或换工具重试（最多 2 次），再考虑如实说明，不要一次失败就说做不到。\n"
+        "- 【证据即答案】工具结果里已经查到的字段值，必须在回答里直接用上，不能再说「查不到/没拿到」。"
+        "如果只查到一部分，就说清查到的部分，再说明其余确实没有。\n"
+        "- 【如实说权限】被权限网关拒绝的操作，要说「你没有权限/仅管理员可用」，"
+        "绝不能说成「我没有这个功能/不支持」。你的能力由上方工具清单定义，清单里有就必须承认有。\n"
         "- 不要向用户复述工具名、参数、内部字段或接口限制；用自然语言直接给结果。\n"
         "- 简单事实问题直接给结论，控制在 5 行内；不要写长篇免责声明。只有重名等确实无法判断时才向用户提一个问题。\n"
         "- 【完整输出优先】用户要「N天行程/N个清单/N步骤方案」时，必须当场写满 N 条且每条都有实质内容；"
@@ -2230,7 +2233,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                             admin: bool | None = None,
                             allowed_tools: set[str] | None = None,
                             intent_hint: str = "",
-                            intent_decision: dict | None = None) -> tuple[str, bool]:
+                            intent_decision: dict | None = None,
+                            prior_context: str = "") -> tuple[str, bool]:
     """规划 + 执行 + 回答：
     1) Planner 把问题拆成工具步骤并先执行（多步依赖用 $1/$1.nodeId 串联）
     2) 把真实结果回喂给模型做最终回答；仍缺信息可继续 [TOOL]（最多 4 轮）
@@ -2255,6 +2259,10 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
     strict = factual or bool(success_obs)
     messages = build_messages(chat_id, sender, question, is_admin_user=admin,
                               intent_hint=intent_hint)
+    if prior_context:
+        messages.append({"role": "user", "content":
+                         f"【同一条消息里的前序问题与回答，供你理解本轮指代】\n{prior_context}\n"
+                         "本轮问题里若有「上面/刚才/这些/画像」等指代，指的就是上面的内容。"})
     tool_used = bool(observations)
     if observations:
         messages.append({"role": "user", "content": _observations_block(plan, observations)})
@@ -2275,8 +2283,6 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                 text = _grounded_fallback(question, success_obs, sender) or NO_EVIDENCE_ANSWER
         text = _enforce_chat_evidence(text, success_obs, question)
         text = _enforce_build_fact(text, success_obs)
-        text = _enforce_self_field_present(text, success_obs, question)
-        text = _enforce_no_false_capability(text, question)
         text = _enforce_dm_privacy(text, observations + success_obs)
         id_violations = verify_answer_evidence(text, success_obs)
         if id_violations:
@@ -2584,9 +2590,11 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
             continue
         budget = min(75.0, remaining / (total - idx + 1))
         sub_deadline = time.monotonic() + budget
+        prior = "\n".join(results[-3:]) if results else ""
         try:
             answer, _ = await answer_with_tools(
-                chat_id, sender, task, sender_id, sub_deadline, admin=admin)
+                chat_id, sender, task, sender_id, sub_deadline, admin=admin,
+                prior_context=prior)
         except Exception as e:
             print(f"[MULTI-TASK] 子任务{idx}失败: {type(e).__name__}: {e}")
             answer = f"（这题处理失败：{type(e).__name__}）"

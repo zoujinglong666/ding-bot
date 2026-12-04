@@ -150,13 +150,15 @@ def test_chat_evidence_enforced():
     obs = [{"tool": "search_chat", "structured": True,
             "result": "- 时间：2026-12-01 10:00:00｜发言人：赖福彬｜"
                       "原文：排期改成周五｜messageId：mid1"}]
-    out = reply_bot._enforce_chat_evidence("大家定了周五排期", obs, "谁说过排期的事")
-    assert "【消息原文" in out and "mid1" in out
-    # 已带 messageId 不重复追加
-    same = "赖福彬（messageId: mid1）"
-    assert reply_bot._enforce_chat_evidence(same, obs, "谁说过排期") == same
-    # 非证据类问题不改动
+    # 默认简洁：答案给出结论就够了，不追加原文
+    assert reply_bot._enforce_chat_evidence("大家定了周五排期", obs, "谁说过排期的事") == "大家定了周五排期"
     assert reply_bot._enforce_chat_evidence("总结一下群聊", obs, "总结一下群聊") == "总结一下群聊"
+    assert reply_bot._enforce_chat_evidence("主人，谢谢确认。", obs, "你回答对了") == "主人，谢谢确认。"
+    # 只有明确索要原文才附；已带 messageId 不重复追加
+    out = reply_bot._enforce_chat_evidence("大家定了周五排期", obs, "把原文发出来")
+    assert "【消息原文" in out and "mid1" in out
+    same = "赖福彬（messageId: mid1）"
+    assert reply_bot._enforce_chat_evidence(same, obs, "把原话贴出来") == same
     print("_enforce_chat_evidence ✅")
 
 
@@ -173,7 +175,11 @@ def test_asks_about_self_and_evidence():
     obs = [{"tool": "search_chat", "structured": True,
             "result": "- 时间：2026-12-02 20:40:00｜发言人：智能小助手｜"
                       "原文：我预测主胜｜messageId：mid2"}]
-    out = reply_bot._enforce_chat_evidence("我预测主胜", obs, "你预测对了吗")
+    # 默认简洁：答案已给出预测内容就不再附原文
+    assert reply_bot._enforce_chat_evidence("我预测主胜", obs, "你预测对了吗") == "我预测主胜"
+    assert reply_bot._enforce_chat_evidence("我预测主胜", obs, "你之前说过什么") == "我预测主胜"
+    # 明确索要原文才附
+    out = reply_bot._enforce_chat_evidence("我预测主胜", obs, "把原话贴出来")
     assert "【消息原文" in out and "mid2" in out
     print("小助手自身消息召回 ✅")
 

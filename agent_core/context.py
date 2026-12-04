@@ -39,8 +39,12 @@ def compact_history(history: list[tuple[str, str]],
     return "\n\n".join(parts)[:max_chars]
 
 
-def prune_tool_result(text: str, max_chars: int = 800) -> str:
-    """去掉工具元信息行、重复行，并裁剪过长原文。"""
+def prune_tool_result(text: str, max_chars: int = 2400) -> str:
+    """去掉工具元信息行、重复行，并裁剪过长原文。
+
+    800 字会把人员档案/群消息证据裁到只剩字段壳，模型据此误判「查不到」；
+    2400 保留首尾完整信息，仍远低于单次模型上下文预算。
+    """
     lines: list[str] = []
     for raw in str(text or "").splitlines():
         line = raw.rstrip()

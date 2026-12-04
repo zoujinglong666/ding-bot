@@ -76,17 +76,55 @@ def test_role_question_filters_by_self_dept(monkeypatch):
     assert "5 位成员" not in answer
 
 
-def test_self_field_present_corrects_false_not_found():
-    obs = [{"tool": "user_detail", "ok": True,
-            "result": "姓名：Carter（邹京龙）\n部门：前端组\n工号：CT00572"}]
-    answer = "主人，我查了，查不到。我是群里的 AI 助手，没有「主人」这个概念。"
-    out = te._enforce_self_field_present(answer, obs, "你的主人所在的部门是什么")
-    assert "查到了：你的部门是 前端组" in out
-    assert "查不到" not in out
+def test_confirmation_does_not_trigger_self_history():
+    """确认/寒暄不是「问我过去说过什么」，不应触发原文召回。"""
+    import agent_intent as ai
+    assert ai._asks_about_self("你回答对了") is False
+    assert ai._asks_about_self("谢谢，说得好") is False
+    assert ai._asks_about_self("你之前说过什么") is True
+    assert ai._asks_about_self("你预测对了吗") is True
 
 
-def test_no_false_capability_corrects_denial():
-    answer = "赖福彬，饮食记录我这边没有专门的长期记忆功能可以帮你存。"
-    out = te._enforce_no_false_capability(answer, "记一下，昨天我吃巴沙鱼")
-    assert "没有专门的长期记忆功能" not in out
-    assert "需要管理员权限" in out
+def test_chat_evidence_only_when_explicit():
+    obs = [{"tool": "search_chat", "structured": True,
+            "result": "- 时间：2026-12-01 10:00:00｜发言人：赖福彬｜"
+                      "原文：排期改成周五｜messageId：mid1"}]
+    # 默认简洁：确认、总结、谁说过——答案已给结论就不附原文
+    assert rb._enforce_chat_evidence("主人，谢谢确认", obs, "你回答对了") == "主人，谢谢确认"
+    assert rb._enforce_chat_evidence("大家定了周五排期", obs, "总结一下最近讨论") == "大家定了周五排期"
+    assert rb._enforce_chat_evidence("赖福彬说过", obs, "谁说过排期") == "赖福彬说过"
+    # 明确索要原文：附证据
+    out = rb._enforce_chat_evidence("大家定了周五排期", obs, "把原文发出来")
+    assert "【消息原文】" in out and "mid1" in out
+
+
+def test_multi_task_passes_prior_context(monkeypatch):
+    """后续子任务应携带前序问答，才能理解「根据画像生成」这类指代。"""
+    seen = []
+
+    async def fake_answer(chat_id, sender, question, sender_id="", deadline=None,
+                          admin=False, prior_context=""):
+        seen.append(prior_context)
+        return f"答案：{question}", False
+
+    async def fake_reply(chat_id, text):
+        return True
+
+    monkeypatch.setattr(rb, "answer_with_tools", fake_answer)
+    monkeypatch.setattr(rb, "send_reply", fake_reply)
+    monkeypatch.setattr(rb, "record_history", lambda *a, **k: None)
+    intent = {"intent": "multi_task", "slots": {
+        "subtasks": ["给成员做性格画像", "根据画像生成图片"]}}
+    run(rb.maybe_answer_multi_task(
+        "g1", "邹京龙", "u1", "先画像再根据画像生成图片", intent,
+        time.monotonic() + 200, True))
+    assert seen[0] == ""
+    assert "给成员做性格画像" in seen[1]
+
+
+def test_tool_result_keeps_more_content():
+    from agent_core.context import prune_tool_result
+    text = "\n".join(f"- 成员{i} | 职位: 产品经理 | 部门: 前端组" for i in range(30))
+    out = prune_tool_result(text, max_chars=2400)
+    assert "中间已裁剪" not in out  # 30 行短文本在 2400 内完整保留
+    assert "成员29" in out
