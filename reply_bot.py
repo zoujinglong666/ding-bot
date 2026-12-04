@@ -1588,6 +1588,25 @@ def _match_pending_chat(full_cid: str) -> str | None:
     return None
 
 
+def _clarify_reply_option(content: str, options: list[str]) -> str | None:
+    """从群消息里解析澄清选项。
+
+    用户回复澄清时习惯带 @机器人（如「@智能小助手 1」），而 clean_text 不剥离
+    mention，直接用它判纯数字会漏掉这类回复，数字随后被当成图片张数等参数。
+    """
+    text = clean_text(MENTION_RE.sub(" ", content or "")).strip()
+    if not text:
+        return None
+    m = re.fullmatch(r"(\d+)\s*[.、,，)）]?", text)
+    if m:
+        idx = int(m.group(1)) - 1
+        return options[idx] if 0 <= idx < len(options) else None
+    for opt in options:
+        if text == opt:
+            return opt
+    return None
+
+
 def _combined_question(pend: dict, opt: str) -> str:
     return f"{pend['original']}（我的意思是：{opt}）"
 
@@ -4825,11 +4844,12 @@ async def run_listener(queue: asyncio.Queue):
                         print(f"[SKIP] 非绑定群 {cid[-8:]} 的消息已忽略")
                     continue
                 print(f"[EVT] {evt.get('sender', '')}@{cid[-8:]}: {evt.get('content', '')!r:.120}")
-                # 澄清挂起（F19 §5.8）：本群有挂起澄清时，纯数字回复优先解释为点选答案。
-                # 注意须在触发词过滤前：用户直接回复「1」不会带 @
+                # 澄清挂起（F19 §5.8）：本群有挂起澄清时，数字或选项文本优先解释为点选答案。
+                # 必须在触发词过滤前：用户可能直接回「1」，也可能带 @机器人 回。
                 pend = pending_clarifies.get(cid)
-                pend_ans = clean_text(evt.get("content") or "")
-                if pend and pend_ans in {str(i + 1) for i in range(len(pend["options"]))}:
+                pend_ans = _clarify_reply_option(
+                    evt.get("content") or "", pend["options"]) if pend else None
+                if pend and pend_ans:
                     # 先校验超时与提问者，校验通过后再移除挂起，避免误销毁他人状态
                     if time.time() > pend["expires"]:
                         pending_clarifies.pop(cid, None)
@@ -4840,8 +4860,7 @@ async def run_listener(queue: asyncio.Queue):
                         asyncio.create_task(send_reply(cid, "这个澄清是发给原提问者的哦，请TA本人回复～"))
                         continue
                     pending_clarifies.pop(cid, None)  # 防重放
-                    opt = pend["options"][int(pend_ans) - 1]
-                    combined = _combined_question(pend, opt)
+                    combined = _combined_question(pend, pend_ans)
                     print(f"[CLARIFY] 文本点选({cid[-8:]}) -> {combined}")
                     enqueue_event(queue, ({"sender": evt.get("sender", ""),
                                            "conversation_id": cid,

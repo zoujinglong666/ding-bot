@@ -166,7 +166,7 @@ async def start_build_task(*, chat_id: str, user_id: str, sender_name: str,
         "include_commits": False,
     })
 
-    since_ms, until_ms = yesterday_window(now)
+    since_ms, until_ms = yesterday_window(now or providers.get("_now"))
     builds = await _call(providers.get("list_builds"), since_ms, until_ms)
     if builds is None:
         store.update(state, status=TOOL_ERROR)
@@ -447,4 +447,6 @@ def make_recorded_providers(fixture: dict, now: datetime | None = None,
         "commits_for_build": commits_for_build,
         "send_dm": send_dm,
         "recipient": lambda _user_id, name: name or "我",
+        # 离线回放固定基准时刻，避免「昨天」窗口随真实系统日期漂移。
+        "_now": base,
     }

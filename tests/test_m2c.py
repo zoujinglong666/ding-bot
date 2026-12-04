@@ -155,6 +155,25 @@ def test_pending_state_machine():
     print("挂起状态机 ✅")
 
 
+def test_clarify_reply_option_with_mention():
+    """带 @机器人 的数字回复必须被识别为选项，不能被当成图片张数等参数。"""
+    options = ["之前生成的文本描述", "某位群成员的真实照片", "某张参考图片", "随机虚拟形象"]
+    assert rb._clarify_reply_option(f"{rb.MENTION} 1", options) == options[0]
+    assert rb._clarify_reply_option("1", options) == options[0]
+    assert rb._clarify_reply_option(f"{rb.MENTION} 4", options) == options[3]
+    assert rb._clarify_reply_option("2.", options) == options[1]
+    assert rb._clarify_reply_option(options[0], options) == options[0]
+    assert rb._clarify_reply_option(f"{rb.MENTION} 9", options) is None
+    assert rb._clarify_reply_option(f"{rb.MENTION} 你好", options) is None
+
+
+def test_combined_question_carries_chosen_option():
+    pend = {"original": "根据你生成的性格画像来生成图片"}
+    combined = rb._combined_question(pend, "之前生成的文本描述")
+    assert "之前生成的文本描述" in combined
+    assert "根据你生成的性格画像来生成图片" in combined
+
+
 def test_clarify_config():
     assert rb.CLARIFY_CONFIDENCE_MIN == float(os.getenv("CLARIFY_CONFIDENCE_MIN", "0.6"))
     assert rb.CLARIFY_EXPIRE == 900
