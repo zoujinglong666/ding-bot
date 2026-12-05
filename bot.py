@@ -22,6 +22,8 @@ from aiohttp import web
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
+import model_gateway
+
 # override=True：.env 优先于系统环境变量（避免系统中残留的旧 Key 干扰）
 load_dotenv(override=True)
 
@@ -40,8 +42,8 @@ DM_MIRROR_MEMBERS = os.getenv("DM_MIRROR_MEMBERS", "0") == "1"
 # Outgoing 回调是否也处理群消息（默认关：群消息由 reply_bot 处理，避免重复回复）
 BOT_HANDLE_GROUP = os.getenv("BOT_HANDLE_GROUP", "0") == "1"
 
-AGNES_BASE_URL = "https://apihub.agnes-ai.com/v1"
-AGNES_MODEL = "agnes-3.0-flash"
+AGNES_BASE_URL = model_gateway.primary_base()
+AGNES_MODEL = model_gateway.primary_model()
 
 SYSTEM_PROMPT = (
     "你是钉钉群里的 AI 助手，请用简洁、准确的中文回答群成员的问题。"

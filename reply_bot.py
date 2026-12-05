@@ -32,7 +32,7 @@ from memory_store import MemoryStore
 
 load_dotenv(override=True)
 
-from group_config import CONFIG_SOURCE, GROUP_CONFIGS
+from group_config import CONFIG_SOURCE, GROUP_CONFIGS, OTHER_BOT_NAME
 from agent_core import log_store
 from agent_core.constraints import RUNTIME_CONSTRAINTS
 from agent_core.common.text import clean_sender
@@ -343,7 +343,7 @@ _skip_logged: set[str] = set()
 
 def _inbound_gateway() -> InboundGateway:
     skip_senders = [s.strip() for s in
-                    os.getenv("BOT_SENDER_SKIP", "biubiubiu").split(",") if s.strip()]
+                    os.getenv("BOT_SENDER_SKIP", OTHER_BOT_NAME).split(",") if s.strip()]
     return InboundGateway(
         GROUP_IDS, ROBOT_NAME, same_group, mark_seen, _quoted_context,
         extract_question, clean_text, _is_redpacket_msg,
@@ -4735,7 +4735,7 @@ _ROLEPLAY_ANSWER_SYSTEM = (
     "你在群聊里陪用户玩角色扮演类比。用户会问“你和某个机器人谁强，"
     "如果放在某个小说/游戏/历史设定里分别是什么角色/国家，为什么”。"
     "请先从问题里读出用户指定的设定，再严格按这个设定做轻松类比；"
-    "两个对象固定是 biubiubiu 和“我”（智能小助手）。"
+    f"两个对象固定是 {OTHER_BOT_NAME} 和“我”（{ROBOT_NAME}）。"
     "回答 4-7 行中文：先给两者在该设定中的类比对象，各给一句理由；"
     "再说没有绝对胜负、不同场景各有优势；最后一句说明纯属角色扮演，"
     "不对应真实身份、模型能力排名或现实国家实力。"
@@ -4744,7 +4744,7 @@ _ROLEPLAY_ANSWER_SYSTEM = (
 
 _ROLEPLAY_GENERIC_FALLBACK = (
     "这个设定挺好玩。先不过度编造具体角色或国家："
-    "快节奏、临场应变的活儿 biubiubiu 更在行；证据、上下文和回执我更稳。"
+    f"快节奏、临场应变的活儿 {OTHER_BOT_NAME} 更在行；证据、上下文和回执我更稳。"
     "谁强要看场景，纯属角色扮演，不对应真实身份或能力排名。"
 )
 
@@ -4798,8 +4798,8 @@ async def answer_roleplay_compare(question: str, deadline: float | None = None) 
 
 _OTHER_BOT_MODEL_RE = get_rule("other_bot_model")
 _OTHER_BOT_MODEL_ANSWER = (
-    "biubiubiu 的具体模型配置属于它自己的内部信息，我这边查不到，也不替它编。"
-    "想了解可以直接 @biubiubiu 问它本人。")
+    f"{OTHER_BOT_NAME} 的具体模型配置属于它自己的内部信息，我这边查不到，也不替它编。"
+    f"想了解可以直接 @{OTHER_BOT_NAME} 问它本人。")
 
 
 def maybe_answer_other_bot_model(question: str) -> str | None:
@@ -5968,7 +5968,7 @@ async def _send_proactive_reply(chat_id: str, question: str, trigger_kind: str,
         # 工具闸门：除隐私工具外全部开放；管理员工仍受 OWNER_ONLY_TOOLS 身份门控
         allowed = {n for n in TOOL_REGISTRY if n not in PRIVACY_TOOLS}
         answer, _ = await answer_with_tools(
-            chat_id, "智能小助手", question, "", deadline,
+            chat_id, ROBOT_NAME, question, "", deadline,
             admin=False, allowed_tools=allowed,
             intent_hint="主动接话：以自然接话为主，确需查证可调用工具；禁止私聊。")
         answer = str(answer or "").strip()

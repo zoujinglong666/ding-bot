@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from model_gateway import DEFAULT_PRIMARY_MODEL
+
 _TRUE = {"1", "true", "yes", "on"}
 
 
@@ -36,7 +38,7 @@ def flow_enabled(name: str) -> bool:
 
 
 def model_name() -> str:
-    return str(os.getenv("LANGCHAIN_MODEL") or os.getenv("AGNES_MODEL") or "agnes-3.0-flash")
+    return str(os.getenv("LANGCHAIN_MODEL") or os.getenv("AGNES_MODEL") or DEFAULT_PRIMARY_MODEL)
 
 
 def shadow_mode() -> bool:

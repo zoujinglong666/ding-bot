@@ -22,14 +22,29 @@ DEFAULT_PRIMARY_BASE = "https://apihub.agnes-ai.com/v1"
 DEFAULT_BACKUP_BASE = "https://openrouter.ai/api/v1"
 DEFAULT_BACKUP_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 DEFAULT_PRIMARY_MODEL = "agnes-3.0-flash"
+DEFAULT_IMAGE_MODEL = "agnes-image-2.1-flash"
+DEFAULT_VIDEO_MODEL = "agnes-video-2.5-flash"
 
 
 def _cfg(name: str, default: str = "") -> str:
-    return str(os.getenv(name, default) or "").strip()
+    # 环境变量存在但留空时按未配置处理，避免空串覆盖下面的默认值。
+    return str(os.getenv(name) or default or "").strip()
+
+
+def primary_base() -> str:
+    return _cfg("AGNES_BASE_URL", DEFAULT_PRIMARY_BASE)
 
 
 def primary_model() -> str:
     return _cfg("AGNES_MODEL", DEFAULT_PRIMARY_MODEL)
+
+
+def image_model() -> str:
+    return _cfg("AGNES_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
+
+
+def video_model() -> str:
+    return _cfg("AGNES_VIDEO_MODEL", DEFAULT_VIDEO_MODEL)
 
 
 def backup_model() -> str:

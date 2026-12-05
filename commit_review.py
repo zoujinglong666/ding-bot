@@ -12,11 +12,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-GITLAB_BASE_URL = os.getenv("GITLAB_BASE_URL", "https://gitlab.dev.ctonetech.net").rstrip("/")
+from ci_config import (  # noqa: E402  load_dotenv 之后再读取配置
+    GITLAB_BASE_URL, GITLAB_BRANCH, GITLAB_PROJECT, GITLAB_VERIFY,
+)
+
 GITLAB_TOKEN = os.getenv("GITLAB_TOKEN", "").strip()
-GITLAB_PROJECT = os.getenv("GITLAB_PROJECT", "ctmy_erp/ctmy_erp_vue").strip().strip("/")
-GITLAB_BRANCH = os.getenv("GITLAB_BRANCH", "test").strip()
-GITLAB_VERIFY = os.getenv("GITLAB_VERIFY", "1") != "0"
 
 COMMIT_REVIEW_ENABLED = os.getenv("COMMIT_REVIEW_ENABLED", "1") != "0"
 MIN_SEVERITY = os.getenv("COMMIT_REVIEW_MIN_SEVERITY", "P2").strip().upper()

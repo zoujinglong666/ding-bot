@@ -7,11 +7,11 @@ from agent_core.rules import get as get_rule
 from dws_client import (
     _strip_highlight,
 )
-from group_config import ROBOT_NAMES
+from group_config import DEFAULT_ROBOT_NAME, ROBOT_NAMES
 
 
 # 机器人身份与别名统一来自 groups.json（或兼容 .env）；按长度倒序匹配，避免短名截断长名
-ROBOT_NAME = ROBOT_NAMES[0] if ROBOT_NAMES else os.getenv("ROBOT_NAME", "智能小助手")
+ROBOT_NAME = ROBOT_NAMES[0] if ROBOT_NAMES else os.getenv("ROBOT_NAME", DEFAULT_ROBOT_NAME)
 ROBOT_NAME_ALIASES = list(ROBOT_NAMES) or [ROBOT_NAME]
 
 

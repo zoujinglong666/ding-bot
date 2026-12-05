@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
 from agent_core.triggers import TRIGGER_CLOCK, emit_trigger
+import model_gateway
 
 # override=True：.env 优先于系统环境变量
 load_dotenv(override=True)
@@ -61,8 +62,8 @@ def in_work_hours(now_str: str | None = None) -> bool:
         return False
     return WORK_START <= now <= WORK_END
 
-AGNES_BASE_URL = "https://apihub.agnes-ai.com/v1"
-AGNES_MODEL = "agnes-3.0-flash"
+AGNES_BASE_URL = model_gateway.primary_base()
+AGNES_MODEL = model_gateway.primary_model()
 
 ai_client = AsyncOpenAI(
     api_key=os.getenv("AGNES_API_KEY"), base_url=AGNES_BASE_URL

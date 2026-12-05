@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import time
+
+import model_gateway
 from chat_tools import (
     resolve_full_cid,
 )
@@ -13,12 +15,12 @@ from dws_client import (
 )
 
 
-AGNES_BASE_URL = "https://apihub.agnes-ai.com/v1"
+AGNES_BASE_URL = model_gateway.primary_base()
 AGNES_ROOT = AGNES_BASE_URL.rsplit("/v1", 1)[0]
 
 
 # 图片模型（文生图）
-IMAGE_MODEL = "agnes-image-2.1-flash"
+IMAGE_MODEL = model_gateway.image_model()
 IMAGE_SIZE = "1024x1024"
 IMAGE_CACHE_TTL = int(os.getenv("IMAGE_CACHE_TTL", "3600") or 3600)
 _IMAGE_CACHE: dict[str, tuple[float, str]] = {}
@@ -137,7 +139,7 @@ async def generate_image(prompt: str, timeout: float = 150) -> str | None:
         return None
 
 
-VIDEO_MODEL = "agnes-video-2.5-flash"  # POST /v1/videos，轮询 /agnesapi?video_id=
+VIDEO_MODEL = model_gateway.video_model()  # POST /v1/videos，轮询 /agnesapi?video_id=
 
 
 MAX_INBOUND_IMAGE = int(os.getenv("MAX_INBOUND_IMAGE_MB", "8")) * 1024 * 1024

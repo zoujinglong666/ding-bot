@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import time
 
+from group_config import DEFAULT_ROBOT_NAME, ROBOT_NAMES as _ROBOT_NAMES
+
 
 # Windows：机器人以无控制台方式后台运行，子进程必须显式禁止新建控制台窗口，
 # 否则每次执行 dws 命令都会弹出一个 DOS 窗口。
@@ -153,13 +155,9 @@ EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-]{1,4})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+
 IDCARD_RE = re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)")
 # 回复里若复述了历史消息中的 @机器人别名，钉钉事件流会当成新一轮 @ 再次触发机器人，
 # 形成自触发循环。出站统一去掉 @ 符号（保留名字，语义不变）。
-try:
-    from group_config import ROBOT_NAMES as _ROBOT_NAMES
-except Exception:
-    _ROBOT_NAMES = ["智能小助手"]
+_MENTION_NAMES = sorted((_ROBOT_NAMES or [DEFAULT_ROBOT_NAME]), key=len, reverse=True)
 ROBOT_MENTION_RE = re.compile(
-    r"@(?:" + "|".join(re.escape(n) for n in sorted(_ROBOT_NAMES, key=len, reverse=True) if n)
-    + r")", re.I)
+    r"@(?:" + "|".join(re.escape(n) for n in _MENTION_NAMES if n) + r")", re.I)
 
 
 def mask_sensitive(text: str) -> str:

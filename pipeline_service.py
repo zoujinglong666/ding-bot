@@ -15,20 +15,19 @@ from message_delivery import (
     send_reply,
 )
 from commit_review import review_commit
+from ci_config import (
+    GITLAB_BASE_URL, GITLAB_BRANCH, GITLAB_PROJECT, GITLAB_VERIFY,
+)
 
 
 # GitLab 提交播报：有人往测试分支提交就发鼓励，并每晚生成工作日报
-GITLAB_BASE_URL = os.getenv("GITLAB_BASE_URL", "https://gitlab.dev.ctonetech.net").rstrip("/")
 GITLAB_TOKEN = os.getenv("GITLAB_TOKEN", "").strip()
-GITLAB_PROJECT = os.getenv("GITLAB_PROJECT", "ctmy_erp/ctmy_erp_vue").strip().strip("/")
-GITLAB_BRANCH = os.getenv("GITLAB_BRANCH", "test").strip()
 # 同时监听 test / dev；管理员在这两个分支提交后自动触发对应 Jenkins 任务。
 GITLAB_WATCH_BRANCHES = list(dict.fromkeys(
     [b.strip() for b in os.getenv("GITLAB_WATCH_BRANCHES", f"{GITLAB_BRANCH},dev").split(",")
      if b.strip()]))
 GITLAB_POLL_SECONDS = max(30, int(os.getenv("GITLAB_POLL_SECONDS", "90") or 90))
 DAILY_REPORT_AT = os.getenv("DAILY_REPORT_AT", "18:00").strip()
-GITLAB_VERIFY = os.getenv("GITLAB_VERIFY", "1") != "0"
 GITLAB_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gitlab_state.json")
 GITLAB_ENABLED = bool(GITLAB_TOKEN)
 
