@@ -17,7 +17,7 @@ from agent_core import code_sandbox
 from agent_core.content_semantics import analyze_content
 from agent_core.gateway.inbound import InboundGateway
 
-MR_URL = "https://gitlab.dev.ctonetech.net/ctmy_erp/ctmy_erp_vue/-/merge_requests/1717"
+MR_URL = "https://gitlab.example.com/owner/repository/-/merge_requests/1"
 
 
 class _StopLoop(Exception):
@@ -26,15 +26,15 @@ class _StopLoop(Exception):
 
 class MergeRequestCommandTest(unittest.TestCase):
     def test_more_command_variants(self):
-        expected = "gitlab:mr:master-release:uat"
+        expected = "gitlab:mr:develop:uat"
         cases = (
-            "帮我把 master-release 合并至 uat",
-            "把 master-release 合并进 uat",
-            "创建 mr master-release -> uat",
-            "merge request master-release into uat",
-            "master-release 到 uat",
-            "合并 master-release 到 uat。",
-            "@智能小助手 合并 master-release 到 uat",
+            "帮我把 develop 合并至 uat",
+            "把 develop 合并进 uat",
+            "创建 mr develop -> uat",
+            "merge request develop into uat",
+            "develop 到 uat",
+            "合并 develop 到 uat。",
+            "@智能小助手 合并 develop 到 uat",
         )
         for text in cases:
             with self.subTest(text=text):
@@ -42,10 +42,10 @@ class MergeRequestCommandTest(unittest.TestCase):
 
     def test_invalid_or_ambiguous_commands_ignored(self):
         cases = (
-            "合并请求 1717 的状态是什么",
-            "master-release 是哪个分支",
+            "合并请求 1 的状态是什么",
+            "develop 是哪个分支",
             "把代码合并到 uat",
-            "合并 master-release 到 uat 吗",
+            "合并 develop 到 uat 吗",
         )
         for text in cases:
             with self.subTest(text=text):
@@ -63,39 +63,39 @@ class CreateMergeRequestTest(unittest.TestCase):
         self.assertIn("相同", result["error"])
 
     def test_reuse_open_merge_request_without_post(self):
-        existing = {"iid": 1717, "web_url": MR_URL, "title": "旧 MR",
-                    "source_branch": "master-release", "target_branch": "uat"}
+        existing = {"iid": 1, "web_url": MR_URL, "title": "旧 MR",
+                    "source_branch": "develop", "target_branch": "uat"}
         with patch.object(gitlab_tools, "_find_open_merge_request",
                           AsyncMock(return_value=(existing, ""))), \
                 patch.object(gitlab_tools, "_api_request", AsyncMock()) as api:
-            result = asyncio.run(gitlab_tools.create_merge_request("master-release", "uat"))
+            result = asyncio.run(gitlab_tools.create_merge_request("develop", "uat"))
         self.assertTrue(result["ok"])
         self.assertTrue(result["duplicate"])
         self.assertEqual(result["web_url"], MR_URL)
         api.assert_not_called()
 
     def test_create_success_uses_latest_commit_title(self):
-        created = {"iid": 1717, "web_url": MR_URL, "title": "fix(wms): 修 bug",
-                   "source_branch": "master-release", "target_branch": "uat"}
+        created = {"iid": 1, "web_url": MR_URL, "title": "fix(wms): 修 bug",
+                   "source_branch": "develop", "target_branch": "uat"}
         with patch.object(gitlab_tools, "_find_open_merge_request",
                           AsyncMock(return_value=(None, ""))), \
                 patch.object(gitlab_tools, "_latest_commit",
                              AsyncMock(return_value={"subject": "fix(wms): 修 bug", "sha": "abc1234567"})), \
                 patch.object(gitlab_tools, "_api_request",
                              AsyncMock(return_value=(created, ""))) as api:
-            result = asyncio.run(gitlab_tools.create_merge_request("master-release", "uat"))
+            result = asyncio.run(gitlab_tools.create_merge_request("develop", "uat"))
         self.assertTrue(result["ok"])
         self.assertTrue(result["created"])
         self.assertEqual(result["web_url"], MR_URL)
         payload = api.call_args.kwargs["payload"]
         self.assertEqual(payload["title"], "fix(wms): 修 bug")
-        self.assertEqual(payload["source_branch"], "master-release")
+        self.assertEqual(payload["source_branch"], "develop")
         self.assertFalse(payload["squash"])
         self.assertFalse(payload["remove_source_branch"])
 
     def test_custom_title_overrides_commit_title(self):
-        created = {"iid": 1717, "web_url": MR_URL, "title": "自定义标题",
-                   "source_branch": "master-release", "target_branch": "uat"}
+        created = {"iid": 1, "web_url": MR_URL, "title": "自定义标题",
+                   "source_branch": "develop", "target_branch": "uat"}
         with patch.object(gitlab_tools, "_find_open_merge_request",
                           AsyncMock(return_value=(None, ""))), \
                 patch.object(gitlab_tools, "_latest_commit",
@@ -103,16 +103,16 @@ class CreateMergeRequestTest(unittest.TestCase):
                 patch.object(gitlab_tools, "_api_request",
                              AsyncMock(return_value=(created, ""))) as api:
             asyncio.run(gitlab_tools.create_merge_request(
-                "master-release", "uat", title="自定义标题"))
+                "develop", "uat", title="自定义标题"))
         self.assertEqual(api.call_args.kwargs["payload"]["title"], "自定义标题")
 
     def test_no_diff_is_reported_as_success_without_link(self):
-        err = "无法创建合并请求：GitLab 返回 HTTP 400（Source branch master-release is already up to date）"
+        err = "无法创建合并请求：GitLab 返回 HTTP 400（Source branch develop is already up to date）"
         with patch.object(gitlab_tools, "_find_open_merge_request",
                           AsyncMock(return_value=(None, ""))), \
                 patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
                 patch.object(gitlab_tools, "_api_request", AsyncMock(return_value=(None, err))):
-            result = asyncio.run(gitlab_tools.create_merge_request("master-release", "uat"))
+            result = asyncio.run(gitlab_tools.create_merge_request("develop", "uat"))
         self.assertTrue(result["ok"])
         self.assertTrue(result["no_changes"])
         self.assertNotIn("web_url", result)
@@ -123,13 +123,13 @@ class CreateMergeRequestTest(unittest.TestCase):
                           AsyncMock(return_value=(None, ""))), \
                 patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
                 patch.object(gitlab_tools, "_api_request", AsyncMock(return_value=(None, err))):
-            result = asyncio.run(gitlab_tools.create_merge_request("master-release", "uat"))
+            result = asyncio.run(gitlab_tools.create_merge_request("develop", "uat"))
         self.assertFalse(result["ok"])
         self.assertIn("api 权限", result["error"])
 
     def test_already_exists_error_rechecks_and_reuses(self):
-        existing = {"iid": 1717, "web_url": MR_URL, "title": "旧 MR",
-                    "source_branch": "master-release", "target_branch": "uat"}
+        existing = {"iid": 1, "web_url": MR_URL, "title": "旧 MR",
+                    "source_branch": "develop", "target_branch": "uat"}
         err = "无法创建合并请求：GitLab 返回 HTTP 400（Merge request already exists）"
         responses = [(None, err), (existing, "")]
         with patch.object(gitlab_tools, "_find_open_merge_request",
@@ -137,7 +137,7 @@ class CreateMergeRequestTest(unittest.TestCase):
                 patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
                 patch.object(gitlab_tools, "_api_request",
                              AsyncMock(side_effect=responses)):
-            result = asyncio.run(gitlab_tools.create_merge_request("master-release", "uat"))
+            result = asyncio.run(gitlab_tools.create_merge_request("develop", "uat"))
         self.assertTrue(result["duplicate"])
         self.assertEqual(result["web_url"], MR_URL)
 
@@ -149,36 +149,36 @@ class CreateMergeRequestTest(unittest.TestCase):
 
 class MergeCommandHandlerTest(unittest.TestCase):
     def setUp(self):
-        self.semantics = SimpleNamespace(command="gitlab:mr:master-release:uat")
+        self.semantics = SimpleNamespace(command="gitlab:mr:develop:uat")
 
     def test_non_admin_is_rejected_without_api_call(self):
         with patch.object(reply_bot, "send_reply", AsyncMock()) as send, \
                 patch.object(reply_bot, "create_merge_request", AsyncMock()) as create:
             handled = asyncio.run(reply_bot.maybe_handle_merge_command(
-                "cid", "张三", "oid", "合并 master-release 到 uat", False, self.semantics))
+                "cid", "张三", "oid", "合并 develop 到 uat", False, self.semantics))
         self.assertTrue(handled)
         create.assert_not_called()
         self.assertIn("仅管理员", send.call_args.args[1])
 
     def test_admin_gets_created_link(self):
         result = {"ok": True, "created": True, "web_url": MR_URL,
-                  "message": "合并请求 !1717 已创建"}
+                  "message": "合并请求 !1 已创建"}
         with patch.object(reply_bot, "send_reply", AsyncMock()) as send, \
                 patch.object(reply_bot, "create_merge_request",
                              AsyncMock(return_value=result)) as create:
             handled = asyncio.run(reply_bot.maybe_handle_merge_command(
-                "cid", "主人", "admin-oid", "合并 master-release 到 uat", True, self.semantics))
+                "cid", "主人", "admin-oid", "合并 develop 到 uat", True, self.semantics))
         self.assertTrue(handled)
-        self.assertEqual(create.call_args.args, ("master-release", "uat"))
+        self.assertEqual(create.call_args.args, ("develop", "uat"))
         self.assertIn(MR_URL, send.call_args.args[1])
-        self.assertIn("master-release → uat", send.call_args.args[1])
+        self.assertIn("develop → uat", send.call_args.args[1])
 
     def test_admin_gets_no_diff_message(self):
         result = {"ok": True, "no_changes": True, "message": "当前没有待合并差异"}
         with patch.object(reply_bot, "send_reply", AsyncMock()) as send, \
                 patch.object(reply_bot, "create_merge_request", AsyncMock(return_value=result)):
             asyncio.run(reply_bot.maybe_handle_merge_command(
-                "cid", "主人", "admin-oid", "合并 master-release 到 uat", True, self.semantics))
+                "cid", "主人", "admin-oid", "合并 develop 到 uat", True, self.semantics))
         self.assertEqual(send.call_args.args[1], "当前没有待合并差异")
 
     def test_admin_gets_error_message(self):
@@ -186,7 +186,7 @@ class MergeCommandHandlerTest(unittest.TestCase):
         with patch.object(reply_bot, "send_reply", AsyncMock()) as send, \
                 patch.object(reply_bot, "create_merge_request", AsyncMock(return_value=result)):
             asyncio.run(reply_bot.maybe_handle_merge_command(
-                "cid", "主人", "admin-oid", "合并 master-release 到 uat", True, self.semantics))
+                "cid", "主人", "admin-oid", "合并 develop 到 uat", True, self.semantics))
         self.assertIn("创建失败", send.call_args.args[1])
 
     def test_non_merge_command_is_not_handled(self):
@@ -229,8 +229,8 @@ class MissedMessageCatchupTest(unittest.TestCase):
         return enqueue
 
     def test_catches_missed_mention(self):
-        messages = [{"messageId": "msg-1", "sender": "邹京龙",
-                     "senderId": "oid-1", "text": "@智能小助手2 赖福彬最近做了什么"}]
+        messages = [{"messageId": "msg-1", "sender": "张三",
+                     "senderId": "oid-1", "text": "@智能小助手2 李四最近做了什么"}]
         enqueue = self._run_one_poll(messages)
         enqueue.assert_called_once()
         evt, question = enqueue.call_args.args[1]
@@ -239,13 +239,13 @@ class MissedMessageCatchupTest(unittest.TestCase):
 
     def test_skips_already_processed_message_id(self):
         reply_bot.mark_message_seen("msg-1")
-        messages = [{"messageId": "msg-1", "sender": "邹京龙",
-                     "senderId": "oid-1", "text": "@智能小助手2 赖福彬最近做了什么"}]
+        messages = [{"messageId": "msg-1", "sender": "张三",
+                     "senderId": "oid-1", "text": "@智能小助手2 李四最近做了什么"}]
         enqueue = self._run_one_poll(messages)
         enqueue.assert_not_called()
 
     def test_ignores_message_without_mention(self):
-        messages = [{"messageId": "msg-2", "sender": "邹京龙",
+        messages = [{"messageId": "msg-2", "sender": "张三",
                      "senderId": "oid-1", "text": "bug"}]
         enqueue = self._run_one_poll(messages)
         enqueue.assert_not_called()
@@ -392,14 +392,14 @@ class SpeakerCountTest(unittest.TestCase):
         yesterday = (datetime.now().astimezone().date()
                      - timedelta(days=1)).isoformat()
         messages = [
-            {"sender": "邹京龙", "createTime": f"{today} 10:00:00"},
-            {"sender": "邹京龙", "createTime": f"{today} 11:00:00"},
-            {"sender": "赖福彬", "createTime": f"{today} 12:00:00"},
+            {"sender": "张三", "createTime": f"{today} 10:00:00"},
+            {"sender": "张三", "createTime": f"{today} 11:00:00"},
+            {"sender": "李四", "createTime": f"{today} 12:00:00"},
             {"sender": "abcabcabc", "createTime": f"{today} 13:00:00"},
             {"sender": "abcabc", "createTime": f"{today} 14:00:00"},
-            {"sender": "叶智强", "createTime": f"{yesterday} 13:00:00"},
+            {"sender": "赵六", "createTime": f"{yesterday} 13:00:00"},
         ]
-        roster = ({}, [{"name": "邹京龙"}, {"name": "赖福彬"}, {"name": "叶智强"}],
+        roster = ({}, [{"name": "张三"}, {"name": "李四"}, {"name": "赵六"}],
                   [{"name": "abcabcabc"}], True)
         with patch.object(chat_tools, "resolve_full_cid",
                           AsyncMock(return_value="cid-full")), \
@@ -407,12 +407,12 @@ class SpeakerCountTest(unittest.TestCase):
                              AsyncMock(return_value={"messages": messages})), \
                 patch.object(chat_tools, "_group_roster", AsyncMock(return_value=roster)):
             out = asyncio.run(chat_tools._tool_count_speakers({"chat_id": "cid"}))
-        self.assertIn("邹京龙 2 条", out)
-        self.assertIn("赖福彬 1 条", out)
-        self.assertIn("发言最多】邹京龙（2 条）", out)
+        self.assertIn("张三 2 条", out)
+        self.assertIn("李四 1 条", out)
+        self.assertIn("发言最多】张三（2 条）", out)
         self.assertNotIn("abcabcabc", out)
         self.assertNotIn("abcabc ", out)
-        self.assertIn("叶智强", out)
+        self.assertIn("赵六", out)
 
 
 class CalculationSandboxTest(unittest.TestCase):
@@ -430,7 +430,7 @@ class CliTest(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = asyncio.run(gitlab_merge_cli._run(
-                    SimpleNamespace(source="master-release", target="uat", title=None)))
+                    SimpleNamespace(source="develop", target="uat", title=None)))
         self.assertEqual(code, 0)
         self.assertIn(MR_URL, out.getvalue())
 
@@ -440,7 +440,7 @@ class CliTest(unittest.TestCase):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 code = asyncio.run(gitlab_merge_cli._run(
-                    SimpleNamespace(source="master-release", target="uat", title=None)))
+                    SimpleNamespace(source="develop", target="uat", title=None)))
         self.assertEqual(code, 1)
         self.assertIn("no token", err.getvalue())
 

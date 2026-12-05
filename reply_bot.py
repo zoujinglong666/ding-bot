@@ -1036,7 +1036,7 @@ def build_messages(chat_id: str, sender: str, question: str,
         '- gitlab_tree {"path":"src/components","recursive":1} 列仓库目录（默认公共组件目录）；'
         '- gitlab_read_file {"path":"src/components/PlusTable/src/index.vue","keyword":"pageNo"} '
         "读取源码文件（带行号；长文件务必传 keyword 只抽命中行及上下文，默认上下文 8 行）\n"
-        "【前端代码问答】群友问 ctmy_erp_vue 项目的公共组件/指令/hook 用法（PlusTable、PlusPage、"
+        "【前端代码问答】群友问 example_repo 项目的公共组件/指令/hook 用法（PlusTable、PlusPage、"
         "DataSelect、v-hasPermi 等）时，必须先用 gitlab_search_code 搜组件名定位文件，再按需 "
         "gitlab_tree / gitlab_read_file 核实；读 index.vue 这类长文件一定要带 keyword 抽命中片段，"
         "禁止用 search_web 或凭记忆编造 API。"
@@ -2590,7 +2590,7 @@ async def _make_plan(chat_id: str, sender: str, question: str,
     # 用户明确要求「网上/联网/百度/谷歌」：强制联网搜索，忽略规划器的拒绝倾向
     if _looks_like_web_search(question):
         wq = _web_query(question)
-        # 人物联网检索：用内部档案补「职位/部门」，避免同名歧义（如“窦凯”同时是教授与董事长）
+        # 人物联网检索：用内部档案补「职位/部门」，避免同名歧义（如“王五”同时是教授与董事长）
         if _plausible_person_name(wq):
             try:
                 prof = await _lookup_profile_by_name(wq, deadline)

@@ -60,7 +60,7 @@ PLANNER_SYSTEM = (
     "缺少职务代理人/入职日期时按工具提示向用户追问\n"
     "- 多步依赖：先搜索拿 nodeId/userId/id，再读取；参数可用 \"$1\"、\"$1.nodeId\"、\"$1.userId\" 引用上一步结果\n"
     "- 查人/主管优先 user_detail；查文档/表格先 search_drive；查纪要先 search_minutes；查群消息用 search_chat\n"
-    "- 问 ctmy_erp_vue 公共组件/指令/hook 用法（PlusTable、PlusPage、DataSelect、v-hasPermi、组件 props 等）："
+    "- 问 example_repo 公共组件/指令/hook 用法（PlusTable、PlusPage、DataSelect、v-hasPermi、组件 props 等）："
     "必须用 gitlab_search_code 搜组件名/关键字定位文件，必要时 gitlab_tree 列目录，再用 gitlab_read_file "
     "读取 index.vue/index.ts 等源码；index.vue 很长时务必传 keyword（如 pageNo、pagination、columns）只抽命中片段，"
     "不要只读前 320 行；禁止用 search_web 或凭记忆编造 API，回答必须给出真实文件路径并注明基于 test 分支代码\n"
@@ -110,7 +110,7 @@ PLANNER_TOOL_HINTS = {
     "gitlab_tree": '列 GitLab test 分支仓库目录；参数 path（默认 src/components）、recursive（1=递归）、max_items（可选）',
     "gitlab_read_file": '读 GitLab test 分支源码文件（带行号）；参数 path、keyword（长文件按关键字抽片段，强烈推荐）、context_lines（可选，默认8）、max_lines（可选）',
     "gitlab_search_code": '在 GitLab test 分支搜索代码；参数 query、path（可选，默认 src，仅限 src/docs）、max_hits（可选）',
-    "trigger_build": '触发 Jenkins 构建（test.ctmy_erp_vue）；无参数；仅管理员；正在构建时不会重复触发',
+    "trigger_build": '触发 Jenkins 构建（main.example_repo）；无参数；仅管理员；正在构建时不会重复触发',
     "jenkins_log": '读 Jenkins 控制台日志/失败原因；参数 build（构建号或链接，可选；不传=最近一次）',
     "memory_save": '把约定/偏好/决定记为待审核长期记忆；参数 content、topic、kind（Fact/Preference/Decision/Task）、scope；仅管理员',
     "memory_search": '检索本群已审核生效的长期记忆；参数 query、kind（可选）、limit（可选）',

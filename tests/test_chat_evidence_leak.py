@@ -5,7 +5,7 @@ import unittest
 from tool_evidence import _enforce_chat_evidence, strip_leaked_chat_evidence
 
 RAW_LINES = (
-    "- 时间：2026-12-04 16:17:58｜发言人：邹京龙｜原文：小助手你找到文档11月绩效发我｜messageId：msg7hvC=="
+    "- 时间：2026-12-04 16:17:58｜发言人：张三｜原文：小助手你找到文档11月绩效发我｜messageId：msg7hvC=="
     "\n- 时间：2026-12-04 16:00:40｜发言人：智能小助手｜原文：我看看哈｜messageId：msggvmh=="
 )
 

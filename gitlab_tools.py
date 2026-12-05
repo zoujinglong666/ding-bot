@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """GitLab 工具：代码检索 + 创建合并请求。
 
-代码检索供群友询问 ctmy_erp_vue 公共组件用法时取证；合并请求仅由确定性命令调用，
+代码检索供群友询问 example_repo 公共组件用法时取证；合并请求仅由确定性命令调用，
 不进入模型工具目录。两条链路复用 pipeline_service 的 GitLab 凭证与项目配置。
 """
 import json
@@ -28,7 +28,7 @@ MAX_SEARCH_HITS = 8
 _API_TIMEOUT = 30
 _SAFE_PATH_RE = re.compile(r"^[\w\u4e00-\u9fa5./\-+ ]+$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
-DEFAULT_MR_SOURCE = os.getenv("GITLAB_MR_SOURCE_BRANCH", "master-release").strip()
+DEFAULT_MR_SOURCE = os.getenv("GITLAB_MR_SOURCE_BRANCH", "develop").strip()
 DEFAULT_MR_TARGET = os.getenv("GITLAB_MR_TARGET_BRANCH", "uat").strip()
 # 只允许读取业务源码与文档；.env / 构建产物 / 依赖目录等绝不进入模型上下文。
 ALLOWED_PATH_ROOTS = ("src", "docs")
@@ -360,7 +360,7 @@ async def create_merge_request(source_branch: str | None = None,
                                description: str | None = None,
                                requested_by: str = "") -> dict:
     """创建（或复用）source -> target 的开放合并请求，返回可发送给用户的链接。"""
-    source = _clean_branch(source_branch, DEFAULT_MR_SOURCE or "master-release")
+    source = _clean_branch(source_branch, DEFAULT_MR_SOURCE or "develop")
     target = _clean_branch(target_branch, DEFAULT_MR_TARGET or "uat")
     if not source or not target:
         return {"ok": False, "error": "分支名不合法，只允许字母、数字、点、下划线、斜杠和连字符。"}

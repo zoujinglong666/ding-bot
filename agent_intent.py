@@ -100,7 +100,7 @@ def _asks_about_self(q: str) -> bool:
 
 
 def _name_variants(raw: str) -> set[str]:
-    """昵称的本人姓名候选：全名、括号内姓名、括号前花名（兼容 Felix（赖福彬））"""
+    """昵称的本人姓名候选：全名、括号内姓名、括号前花名（兼容 Alice（李四））"""
     raw = str(raw or "").strip()
     variants = {raw} if raw else set()
     m = re.search(r"[（(]([^（）()]+)[）)]", raw)
@@ -143,7 +143,7 @@ def _looks_like_web_search(question: str) -> bool:
 
 
 def _web_query(question: str) -> str:
-    """把「去网上查一下窦凯的资料」清洗成检索词「窦凯」"""
+    """把「去网上查一下王五的资料」清洗成检索词「王五」"""
     t = (question or "").strip()
     t = re.sub(
         r"(?:请|帮我|帮忙|麻烦|你)?(?:去|在)?"
@@ -367,7 +367,7 @@ _DEPT_MEMBERS_RE = re.compile(
 SELF_ATTR_RE = re.compile(
     r"(?:我|本人)\s*(?:的|是|在)?\s*(?:什么|哪个|哪一个)?\s*"
     r"(部门|职位|岗位|工号|角色|身份|直属主管|主管|上级|领导|汇报线|联系方式|邮箱|电话)")
-# 汇报关系判断：「窦凯是不是我的上级 / 我是不是窦凯的上级」
+# 汇报关系判断：「王五是不是我的上级 / 我是不是王五的上级」
 _RELATION_RE = re.compile(
     r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是|算不算)\s*"
     r"(?:我|你|他|她)(?:的)?\s*(?:直属)?(?:上级|主管|领导|下属|老板)")
@@ -545,7 +545,7 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 - relationship：判断两个人是否上下级
 - self_attribute：查提问者自己的部门/职位/工号/主管
 - document_qa：总结/查找文档内容
-- code_qa：询问前端仓库 ctmy_erp_vue 的公共组件/指令/hook 用法、props、参数、示例
+- code_qa：询问前端仓库 example_repo 的公共组件/指令/hook 用法、props、参数、示例
 - image_gen：生成图片/头像/壁纸/插画。slots 必须给 count 和 prompts
 - image_batch：按群成员/画像批量生成头像。slots 必须给 prompts
 - build：触发/查询 Jenkins 构建。slots 给 action/branch/source/target
@@ -566,7 +566,7 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 
 # 判断要点
 0. 明确说「网上/联网/百度/谷歌」时一定是 web_search，即使问的是某个人。
-0-1. 问 ctmy_erp_vue 的 PlusTable/PlusPage/DataSelect/公共组件/v-hasPermi 用法时一定是 code_qa，必须读源码取证。
+0-1. 问 example_repo 的 PlusTable/PlusPage/DataSelect/公共组件/v-hasPermi 用法时一定是 code_qa，必须读源码取证。
 0-2. 要画/生成/发图片时一定是 image_gen，不要判成 web_search。
 0-3. 一条消息列出多个编号问题、或要求「请回答以上问题」、或用「先…再…」串联多个独立任务时，一定是 multi_task；subtasks 按原文顺序逐条保留，不要合并。
 0-4. relationship / person_profile / leader 必须输出 slots：target_ref=用户原指代；target_name=仅当已明确具体人名时才填；target_type=person/bot/unknown；relation；attribute；comparison。机器人名、职位名、组织名不能填进 target_name。
@@ -621,7 +621,7 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 问：1. 解释量子计算原理 2. 预测科技趋势 3. 画一幅未来城市 请回答以上问题
 答：{"reasoning":"三个编号问题彼此独立且要求一并回答","intent":"multi_task","goal":"按原文顺序逐个回答3个子问题","sub_intents":[{"intent":"knowledge","order":1,"depends_on":null},{"intent":"web_search","order":2,"depends_on":null},{"intent":"image_gen","order":3,"depends_on":null}],"sub_questions":[{"text":"解释量子计算原理","answer_type":"text"},{"text":"预测科技趋势","answer_type":"text"},{"text":"画一幅未来城市","answer_type":"link"}],"slots":{"subtasks":["解释量子计算原理","预测科技趋势","画一幅未来城市"]},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"","confidence":0.95,"evidence":[{"quote":"请回答以上问题","supports":"明确要求一并回答多个编号问题"}],"competing_intents":[{"intent":"general","why_rejected":"多诉求必须拆分"}],"plan":[],"next_action":"commit","need_clarify":false,"clarify_question":"","ambiguity":{"type":"multi_intent","detail":"含 3 个独立诉求"}}
 问：PlusTable 组件怎么配置分页参数
-答：{"reasoning":"问的是具体组件用法，需要读源码取证","intent":"code_qa","goal":"从 ctmy_erp_vue test 分支源码确认 PlusTable 分页参数与用法","sub_intents":[],"sub_questions":[{"text":"PlusTable 分页参数怎么配","answer_type":"text"}],"slots":{"component":"PlusTable"},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"ctmy_erp_vue/test","confidence":0.95,"evidence":[{"quote":"PlusTable 组件怎么配置分页参数","supports":"组件名+用法提问"}],"competing_intents":[{"intent":"knowledge","why_rejected":"必须读源码，不能凭记忆"}],"plan":[{"step":1,"action":"probe_data","purpose":"检索 PlusTable 源码","input":{"tool":"gitlab_search_code","keyword":"PlusTable"}}],"next_action":"commit","need_clarify":false,"clarify_question":"","ambiguity":{"type":"none","detail":""}}
+答：{"reasoning":"问的是具体组件用法，需要读源码取证","intent":"code_qa","goal":"从 example_repo test 分支源码确认 PlusTable 分页参数与用法","sub_intents":[],"sub_questions":[{"text":"PlusTable 分页参数怎么配","answer_type":"text"}],"slots":{"component":"PlusTable"},"criteria":{"include":[],"exclude":[]},"answer_shape":"text","scope":"example_repo/test","confidence":0.95,"evidence":[{"quote":"PlusTable 组件怎么配置分页参数","supports":"组件名+用法提问"}],"competing_intents":[{"intent":"knowledge","why_rejected":"必须读源码，不能凭记忆"}],"plan":[{"step":1,"action":"probe_data","purpose":"检索 PlusTable 源码","input":{"tool":"gitlab_search_code","keyword":"PlusTable"}}],"next_action":"commit","need_clarify":false,"clarify_question":"","ambiguity":{"type":"none","detail":""}}
 问：构建 dev
 答：{"reasoning":"明确要求触发构建，属于写操作，需先确认对象","intent":"build","goal":"触发 dev 分支 Jenkins 构建","sub_intents":[],"sub_questions":[{"text":"构建 dev","answer_type":"action"}],"slots":{"action":"trigger","branch":"dev"},"criteria":{"include":[],"exclude":[]},"answer_shape":"action","scope":"","confidence":0.95,"evidence":[{"quote":"构建 dev","supports":"动词+分支齐全"}],"competing_intents":[],"plan":[{"step":1,"action":"commit","purpose":"交执行器触发构建","input":{"tool":"trigger_build","branch":"dev"}}],"next_action":"commit","need_clarify":false,"clarify_question":"","ambiguity":{"type":"none","detail":""}}
 问：今天谁没发言

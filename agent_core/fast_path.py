@@ -18,7 +18,7 @@ FAST_PATH_MODEL_INTENTS: dict[str, set[str]] = {
 
 # 需要"基于真实数据解读"的意图不走固定模板快路径。
 # unspoken（谁没发言）与"总结某人发言"同属群消息分析，靠意图标签区分不可靠：
-# 2026-12-04 14:26 的误判就是把"总结赖福彬发言"判成 unspoken 后套群成员模板。
+# 2026-12-04 14:26 的误判就是把"总结李四发言"判成 unspoken 后套群成员模板。
 # 这类意图统一交给 planner + search_chat，让工具结果决定回答形态。
 DISABLED_FAST_PATHS: frozenset[str] = frozenset({"unspoken"})
 

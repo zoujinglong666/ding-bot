@@ -19,8 +19,8 @@
 机器人回答：
 
 ```text
-全集团（含子部门）共 712 人。
-「创通易购」一级部门：董办（19 人）、财务部（35 人）……
+全集团（含子部门）共 128 人。
+「示例公司」一级部门：董办（19 人）、财务部（35 人）……
 ```
 
 而该群实际成员只有 2 人。
@@ -36,10 +36,10 @@
 `reply_bot.out.log` 中的真实链路：
 
 ```text
-[EVT] 邹京龙@VbquOg==: '@智能小助手2 群里几个人'
-[MSG] 邹京龙@VbquOg==: 群里几个人
+[EVT] 张三@cidExample1==: '@智能小助手2 群里几个人'
+[MSG] 张三@cidExample1==: 群里几个人
 [trace=tdef5a852] [INTENT] source=llm intent=whole_org conf=0.95 goal=统计本群当前总人数 shape=count slots={'category': '全员'}
-[REPLY][ORG] -> 邹京龙: 成功
+[REPLY][ORG] -> 张三: 成功
 ```
 
 关键矛盾：
@@ -73,7 +73,7 @@
 - `reply_bot.py:4659`：调用 `classify_intent_llm`
 - `reply_bot.py:4682-4784`：一系列快路径
 - `reply_bot.py:4770-4775`：`whole_org` 快路径
-- `reply_bot.py:3807-3833`：`maybe_answer_whole_org` 生成 712 人答案
+- `reply_bot.py:3807-3833`：`maybe_answer_whole_org` 生成 128 人答案
 - `chat_tools.py:174-193`：`_tool_list_group_members`，本应处理「群里几个人」
 - `agent_intent.py:496+`：`INTENT_SYSTEM_PROMPT`
 - `reply_bot.py:2791-2862`：`classify_intent_llm`
@@ -377,7 +377,7 @@ goal   = 统计本群当前总人数
 slots.category = 全员
   → _model_allows_fast_path("whole_org") = true
   → maybe_answer_whole_org()
-  → 全集团 712 人
+  → 全集团 128 人
 ```
 
 ### 新行为
@@ -465,7 +465,7 @@ trace 中应记录：
 
 - 第二群实际 @ 提问「群里几个人」
 - 日志出现 `[INTENT-LAYER] ... scope=group ...`
-- 回复不再是 712 人
+- 回复不再是 128 人
 - 原「全集团有多少人」功能不受影响
 
 ---
@@ -539,6 +539,6 @@ trace 中应记录：
 - [ ] `whole_org` 快路径增加 scope 守卫
 - [ ] `群里几个人` 回归测试通过
 - [ ] 全量测试通过
-- [ ] 真实群验证：回复本群人数而非 712 人
+- [ ] 真实群验证：回复本群人数而非 128 人
 - [ ] 日志可看到 `[INTENT-LAYER]` 决策过程
 - [ ] `INTENT_LAYER_ENABLED=0` 可回退旧链路

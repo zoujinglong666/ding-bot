@@ -3,14 +3,14 @@
 
 用法：
     python memory_cli.py list                 # 查看待审核候选（默认全部群）
-    python memory_cli.py list --ns vk8VbQ==   # 只看某个群
-    python memory_cli.py approve <候选ID> --by 邹京龙
+    python memory_cli.py list --ns cidExample2==   # 只看某个群
+    python memory_cli.py approve <候选ID> --by 张三
     python memory_cli.py reject <候选ID> --reason "表述不准确"
     python memory_cli.py atoms                # 查看已生效记忆
     python memory_cli.py atoms --all          # 含已替代
     python memory_cli.py journal -n 30        # 审计日志
     python memory_cli.py search 接口格式       # 搜索生效记忆
-    python memory_cli.py add --content "..." --topic "..." --kind Decision --ns vk8VbQ==
+    python memory_cli.py add --content "..." --topic "..." --kind Decision --ns cidExample2==
 """
 import argparse
 import os

@@ -61,7 +61,7 @@
 | 优先级 | 方向 | 核心思想 | 对本项目的影响 |
 |---|---|---|---|
 | **P0** | Journal is truth | 事件日志才是事实源，Prompt 只是每轮投影出来的视图 | 解决日志散落、状态不可回放、问题难定位 |
-| **P0** | Model output untrusted | 模型输出只是意图，参数、权限、副作用必须由 Runtime 校验 | 防止错误意图直达快路径，避免“群里几个人答 712 人”类问题 |
+| **P0** | Model output untrusted | 模型输出只是意图，参数、权限、副作用必须由 Runtime 校验 | 防止错误意图直达快路径，避免“群里几个人答 128 人”类问题 |
 | **P0** | Tool Runtime 强契约 | 工具需要 schema、权限、副作用、幂等、回执 | 支撑后续工具规模扩大与写操作安全 |
 | **P0** | 结构化 Trace | 每次运行可追踪 intent、context、model、tool、reply | 线上问题可定位、badcase 可回放 |
 | **P1** | Durable execution | checkpoint / interrupt / resume | 支持取消、恢复、长任务、人工审批 |

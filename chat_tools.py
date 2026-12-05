@@ -478,7 +478,7 @@ CID_RETRY = 30     # 拉取失败后的重试秒数
 
 
 async def resolve_full_cid(cid: str) -> str:
-    """事件流的 conversation_id 可能是缩略尾部（如 vk8VbQ==）；
+    """事件流的 conversation_id 可能是缩略尾部（如 cidExample2==）；
     A2UI 卡片/群消息接口必须完整 openConversationId（cid 开头），按群列表后缀匹配补全"""
     cid = (cid or "").strip()
     if not cid:

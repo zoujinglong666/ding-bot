@@ -67,7 +67,7 @@ class ProactiveRelevanceTest(unittest.TestCase):
         relevance.judge = fake_judge
         rb.emit_trigger = fake_emit
         try:
-            evt = {"conversation_id": "c1", "sender": "邹京龙",
+            evt = {"conversation_id": "c1", "sender": "张三",
                    "sender_open_dingtalk_id": "REAL_ADMIN_ID",
                    "content": "小助手帮我查一下11月绩效"}
             asyncio.run(rb._check_relevance_and_trigger(evt))

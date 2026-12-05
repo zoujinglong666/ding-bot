@@ -36,8 +36,10 @@ from tests.verified_harness import (  # noqa: E402
     render_report, run_cases,
 )
 
-MR_URL = "https://gitlab.dev.ctonetech.net/ctmy_erp/ctmy_erp_vue/-/merge_requests/1717"
-GROUP_ID = "cidu7RMwjgoeAlSWVxxVbquOg=="
+MR_URL = "https://gitlab.example.com/owner/repository/-/merge_requests/1"
+MR_IID = os.getenv("VERIFY_GITLAB_MR_ID", "").strip()
+GROUP_ID = os.getenv("VERIFY_DINGTALK_GROUP_ID", "").strip()
+MODEL_KEY_CONFIGURED = bool(os.getenv("AGNES_API_KEY") or os.getenv("OPENROUTER_API_KEY"))
 
 
 def _run(coro):
@@ -47,17 +49,17 @@ def _run(coro):
 # ---------------------------------------------------------------- MR 命令解析
 
 def _mr_variants_actual() -> str:
-    cases = ("合并 master-release 到 uat", "帮我把 master-release 合并至 uat",
-             "把 master-release 合并进 uat", "创建 mr master-release -> uat",
-             "merge request master-release into uat", "master-release 到 uat",
-             "@智能小助手 合并 master-release 到 uat")
+    cases = ("合并 develop 到 uat", "帮我把 develop 合并至 uat",
+             "把 develop 合并进 uat", "创建 mr develop -> uat",
+             "merge request develop into uat", "develop 到 uat",
+             "@智能小助手 合并 develop 到 uat")
     got = {analyze_content(t).command for t in cases}
-    return "ALL_OK" if got == {"gitlab:mr:master-release:uat"} else f"实际集合={got}"
+    return "ALL_OK" if got == {"gitlab:mr:develop:uat"} else f"实际集合={got}"
 
 
 def _mr_ambiguous_actual() -> str:
-    cases = ("合并请求 1717 的状态是什么", "master-release 是哪个分支",
-             "把代码合并到 uat", "合并 master-release 到 uat 吗")
+    cases = ("合并请求 1 的状态是什么", "develop 是哪个分支",
+             "把代码合并到 uat", "合并 develop 到 uat 吗")
     got = {analyze_content(t).command for t in cases}
     return "ALL_EMPTY" if got == {""} else f"实际集合={got}"
 
@@ -65,15 +67,15 @@ def _mr_ambiguous_actual() -> str:
 # ---------------------------------------------------------------- MR 创建
 
 def _mr_create_success() -> str:
-    created = {"iid": 1717, "web_url": MR_URL, "title": "fix(wms): 修 bug",
-               "source_branch": "master-release", "target_branch": "uat"}
+    created = {"iid": 1, "web_url": MR_URL, "title": "fix(wms): 修 bug",
+               "source_branch": "develop", "target_branch": "uat"}
     with patch.object(gitlab_tools, "_find_open_merge_request",
                       AsyncMock(return_value=(None, ""))), \
             patch.object(gitlab_tools, "_latest_commit",
                          AsyncMock(return_value={"subject": "fix(wms): 修 bug", "sha": "abc1234567"})), \
             patch.object(gitlab_tools, "_api_request",
                          AsyncMock(return_value=(created, ""))) as api:
-        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+        result = _run(gitlab_tools.create_merge_request("develop", "uat"))
     payload = api.call_args.kwargs.get("payload") or {}
     return (f"ok={result.get('ok')} created={result.get('created')} url={result.get('web_url')} "
             f"title={payload.get('title')} squash={payload.get('squash')} "
@@ -81,23 +83,23 @@ def _mr_create_success() -> str:
 
 
 def _mr_reuse_existing() -> str:
-    existing = {"iid": 1717, "web_url": MR_URL, "title": "旧 MR",
-                "source_branch": "master-release", "target_branch": "uat"}
+    existing = {"iid": 1, "web_url": MR_URL, "title": "旧 MR",
+                "source_branch": "develop", "target_branch": "uat"}
     with patch.object(gitlab_tools, "_find_open_merge_request",
                       AsyncMock(return_value=(existing, ""))), \
             patch.object(gitlab_tools, "_api_request", AsyncMock()) as api:
-        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+        result = _run(gitlab_tools.create_merge_request("develop", "uat"))
     return (f"duplicate={result.get('duplicate')} url={result.get('web_url')} "
             f"post_called={api.called}")
 
 
 def _mr_no_diff() -> str:
-    err = "无法创建合并请求：GitLab 返回 HTTP 400（Source branch master-release is already up to date）"
+    err = "无法创建合并请求：GitLab 返回 HTTP 400（Source branch develop is already up to date）"
     with patch.object(gitlab_tools, "_find_open_merge_request",
                       AsyncMock(return_value=(None, ""))), \
             patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
             patch.object(gitlab_tools, "_api_request", AsyncMock(return_value=(None, err))):
-        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+        result = _run(gitlab_tools.create_merge_request("develop", "uat"))
     return f"ok={result.get('ok')} no_changes={result.get('no_changes')} msg={result.get('message')}"
 
 
@@ -107,7 +109,7 @@ def _mr_403() -> str:
                       AsyncMock(return_value=(None, ""))), \
             patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
             patch.object(gitlab_tools, "_api_request", AsyncMock(return_value=(None, err))):
-        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+        result = _run(gitlab_tools.create_merge_request("develop", "uat"))
     return f"ok={result.get('ok')} error={result.get('error')}"
 
 
@@ -122,28 +124,28 @@ def _mr_same_branch() -> str:
 
 
 def _mr_already_exists_recheck() -> str:
-    existing = {"iid": 1717, "web_url": MR_URL, "title": "旧 MR",
-                "source_branch": "master-release", "target_branch": "uat"}
+    existing = {"iid": 1, "web_url": MR_URL, "title": "旧 MR",
+                "source_branch": "develop", "target_branch": "uat"}
     err = "无法创建合并请求：GitLab 返回 HTTP 400（Merge request already exists）"
     with patch.object(gitlab_tools, "_find_open_merge_request",
                       AsyncMock(side_effect=[(None, ""), (existing, "")])), \
             patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
             patch.object(gitlab_tools, "_api_request",
                          AsyncMock(side_effect=[(None, err), (existing, "")])):
-        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+        result = _run(gitlab_tools.create_merge_request("develop", "uat"))
     return f"duplicate={result.get('duplicate')} url={result.get('web_url')}"
 
 
 def _mr_title_override() -> str:
-    created = {"iid": 1717, "web_url": MR_URL, "title": "自定义标题",
-               "source_branch": "master-release", "target_branch": "uat"}
+    created = {"iid": 1, "web_url": MR_URL, "title": "自定义标题",
+               "source_branch": "develop", "target_branch": "uat"}
     with patch.object(gitlab_tools, "_find_open_merge_request",
                       AsyncMock(return_value=(None, ""))), \
             patch.object(gitlab_tools, "_latest_commit",
                          AsyncMock(return_value={"subject": "fix bug", "sha": "abc"})), \
             patch.object(gitlab_tools, "_api_request",
                          AsyncMock(return_value=(created, ""))) as api:
-        _run(gitlab_tools.create_merge_request("master-release", "uat", title="自定义标题"))
+        _run(gitlab_tools.create_merge_request("develop", "uat", title="自定义标题"))
     return f"title={(api.call_args.kwargs.get('payload') or {}).get('title')}"
 
 
@@ -179,15 +181,15 @@ def _stats_excludes_bots_and_yesterday() -> str:
     today = datetime.now().astimezone().date().isoformat()
     yesterday = (datetime.now().astimezone().date() - timedelta(days=1)).isoformat()
     messages = [
-        {"sender": "邹京龙", "createTime": f"{today} 10:00:00"},
-        {"sender": "邹京龙", "createTime": f"{today} 11:00:00"},
-        {"sender": "赖福彬", "createTime": f"{today} 12:00:00"},
+        {"sender": "张三", "createTime": f"{today} 10:00:00"},
+        {"sender": "张三", "createTime": f"{today} 11:00:00"},
+        {"sender": "李四", "createTime": f"{today} 12:00:00"},
         {"sender": "abcabcabc", "createTime": f"{today} 13:00:00"},
         {"sender": "abcabc", "createTime": f"{today} 14:00:00"},
         {"sender": "另一个机器人", "createTime": f"{today} 15:00:00"},
-        {"sender": "叶智强", "createTime": f"{yesterday} 13:00:00"},
+        {"sender": "赵六", "createTime": f"{yesterday} 13:00:00"},
     ]
-    roster = ({}, [{"name": "邹京龙"}, {"name": "赖福彬"}, {"name": "叶智强"}],
+    roster = ({}, [{"name": "张三"}, {"name": "李四"}, {"name": "赵六"}],
               [{"name": "abcabcabc"}, {"name": "另一个机器人"}], True)
     with patch.object(chat_tools, "resolve_full_cid", AsyncMock(return_value="cid-full")), \
             patch.object(chat_tools, "run_dws_json",
@@ -198,6 +200,8 @@ def _stats_excludes_bots_and_yesterday() -> str:
 
 
 def _stats_real_dws() -> str:
+    if not GROUP_ID:
+        return "未配置 VERIFY_DINGTALK_GROUP_ID"
     return _run(chat_tools._tool_count_speakers({"chat_id": GROUP_ID}))
 
 
@@ -258,7 +262,7 @@ def _history_roles() -> str:
     hist.clear()
     hist.append(("旧问题", "旧答案：自定义是机器人"))
     try:
-        messages = reply_bot.build_messages(key[0], key[1], "赖福彬最近做了什么")
+        messages = reply_bot.build_messages(key[0], key[1], "李四最近做了什么")
     finally:
         hist.clear()
     return "roles=" + ",".join(m["role"] for m in messages)
@@ -320,22 +324,22 @@ def _catchup(messages):
 
 def _catchup_enqueues_missed() -> str:
     reply_bot._processed_message_ids.clear()
-    n = _catchup([{"messageId": "verified-msg-3", "sender": "邹京龙", "senderId": "oid",
-                   "text": "@智能小助手2 赖福彬最近做了什么"}])
+    n = _catchup([{"messageId": "verified-msg-3", "sender": "张三", "senderId": "oid",
+                   "text": "@智能小助手2 李四最近做了什么"}])
     return str(n)
 
 
 def _catchup_skips_duplicate() -> str:
     reply_bot._processed_message_ids.clear()
     reply_bot.mark_message_seen("verified-msg-4")
-    n = _catchup([{"messageId": "verified-msg-4", "sender": "邹京龙", "senderId": "oid",
-                   "text": "@智能小助手2 赖福彬最近做了什么"}])
+    n = _catchup([{"messageId": "verified-msg-4", "sender": "张三", "senderId": "oid",
+                   "text": "@智能小助手2 李四最近做了什么"}])
     return str(n)
 
 
 def _catchup_ignores_non_mention() -> str:
     reply_bot._processed_message_ids.clear()
-    n = _catchup([{"messageId": "verified-msg-5", "sender": "邹京龙", "senderId": "oid",
+    n = _catchup([{"messageId": "verified-msg-5", "sender": "张三", "senderId": "oid",
                    "text": "bug"}])
     return str(n)
 
@@ -361,7 +365,7 @@ def _cli_success() -> str:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = _run(gitlab_merge_cli._run(
-                type("A", (), {"source": "master-release", "target": "uat", "title": None})()))
+                type("A", (), {"source": "develop", "target": "uat", "title": None})()))
     return f"exit={code} stdout={out.getvalue().strip()}"
 
 
@@ -371,15 +375,17 @@ def _cli_error() -> str:
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             code = _run(gitlab_merge_cli._run(
-                type("A", (), {"source": "master-release", "target": "uat", "title": None})()))
+                type("A", (), {"source": "develop", "target": "uat", "title": None})()))
     return f"exit={code} stderr={err.getvalue().strip()}"
 
 
 # ---------------------------------------------------------------- 真实只读集成
 
 def _real_gitlab_mr_query() -> str:
+    if not MR_IID:
+        return "未配置 VERIFY_GITLAB_MR_ID"
     data, err = _run(gitlab_tools._api_request(
-        "GET", "/merge_requests/1717", error_prefix="无法查询合并请求"))
+        "GET", f"/merge_requests/{MR_IID}", error_prefix="无法查询合并请求"))
     if err:
         return f"ERROR {err}"
     if not isinstance(data, dict):
@@ -390,6 +396,8 @@ def _real_gitlab_mr_query() -> str:
 
 
 def _real_group_roster() -> str:
+    if not GROUP_ID:
+        return "未配置 VERIFY_DINGTALK_GROUP_ID"
     full = _run(chat_tools.resolve_full_cid(GROUP_ID))
     _info, users, bots, ok = _run(chat_tools._group_roster(full))
     names = [str(u.get("name") or "") for u in (users or [])]
@@ -398,6 +406,8 @@ def _real_group_roster() -> str:
 
 
 def _real_dws_message_count() -> str:
+    if not GROUP_ID:
+        return "未配置 VERIFY_DINGTALK_GROUP_ID"
     data = _run(chat_tools.run_dws_json(
         ["chat", "+chat-messages", "--group", GROUP_ID, "--direction", "older",
          "--limit", "200", "--page-all", "--max-items", "200", "-f", "json"], timeout=60))
@@ -1028,11 +1038,14 @@ def _trusted_source_matrix() -> str:
 
 def build_cases() -> list[Case]:
     C = Case
+    mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
+    group_skip = "" if GROUP_ID else "未配置 VERIFY_DINGTALK_GROUP_ID"
+    model_skip = "" if MODEL_KEY_CONFIGURED else "未配置模型 API Key"
     return [
         C("mr_cmd_standard", "标准合并命令识别",
-          "gitlab:mr:master-release:uat",
-          lambda: analyze_content("合并 master-release 到 uat").command,
-          match="eq", repro="python -c \"from agent_core.content_semantics import analyze_content; print(analyze_content('合并 master-release 到 uat').command)\""),
+          "gitlab:mr:develop:uat",
+          lambda: analyze_content("合并 develop 到 uat").command,
+          match="eq", repro="python -c \"from agent_core.content_semantics import analyze_content; print(analyze_content('合并 develop 到 uat').command)\""),
         C("mr_cmd_variants", "7 种说法都识别成同一命令",
           "ALL_OK", _mr_variants_actual, match="eq",
           repro="见 tests/run_verified.py 中 _mr_variants_actual 的 7 条输入"),
@@ -1076,11 +1089,11 @@ def build_cases() -> list[Case]:
         C("stats_exclude_bot_alias", "机器人别名 abcabc 也要排除",
           "abcabc 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
         C("stats_exclude_yesterday", "昨天的消息不计入今天",
-          "叶智强 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
+          "赵六 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
         C("stats_count_correct", "计数结果必须与输入一致",
-          "邹京龙 2 条", _stats_excludes_bots_and_yesterday),
+          "张三 2 条", _stats_excludes_bots_and_yesterday),
         C("stats_top_speaker", "必须给出发言最多的人",
-          "发言最多】邹京龙（2 条）", _stats_excludes_bots_and_yesterday),
+          "发言最多】张三（2 条）", _stats_excludes_bots_and_yesterday),
         C("stats_prompt_registered", "意图提示词/白名单/工具映射已登记 speaker_stats 与 time_of_day",
           "speaker_stats=True time_of_day=True speaker_stats_allowed=True speaker_stats_tools=True",
           _intent_prompt_contains_new_intents, match="eq"),
@@ -1129,26 +1142,33 @@ def build_cases() -> list[Case]:
         C("cli_error", "CLI 失败时退出码为 1",
           "exit=1", _cli_error),
 
-        C("real_gitlab_mr_query", "真实 GitLab 只读查询 MR 1717",
-          "iid=1717", _real_gitlab_mr_query, kind=KIND_READONLY,
-          repro="需要 .env 中 GITLAB_TOKEN 具备 read_api 权限"),
+        C("real_gitlab_mr_query", "真实 GitLab 只读查询 MR",
+          "iid=", _real_gitlab_mr_query, kind=KIND_READONLY,
+          skip_reason=mr_skip,
+          repro="需要 VERIFY_GITLAB_MR_ID 和具备 read_api 权限的 GITLAB_TOKEN"),
         C("real_group_roster", "真实群成员与机器人数量",
           "ok=True", _real_group_roster, kind=KIND_READONLY,
-          repro="需要 dws CLI 已登录且有该群权限"),
+          skip_reason=group_skip,
+          repro="需要 VERIFY_DINGTALK_GROUP_ID、dws CLI 已登录且有该群权限"),
         C("real_dws_message_count", "真实群消息拉取条数",
           "count=", _real_dws_message_count, kind=KIND_READONLY,
-          repro="需要 dws CLI 已登录且有该群权限"),
+          skip_reason=group_skip,
+          repro="需要 VERIFY_DINGTALK_GROUP_ID、dws CLI 已登录且有该群权限"),
         C("real_dws_message_nonempty", "真实群消息不得为空",
-          "count=0", _real_dws_message_count, match="not_contains", kind=KIND_READONLY),
+          "count=0", _real_dws_message_count, match="not_contains", kind=KIND_READONLY,
+          skip_reason=group_skip),
         C("real_stats_tool", "真实群发言统计端到端",
           "【发言最多】", _stats_real_dws, kind=KIND_READONLY,
-          repro="需要 dws CLI 已登录；当天若真无人发言会如实 FAIL"),
+          skip_reason=group_skip,
+          repro="需要 VERIFY_DINGTALK_GROUP_ID、dws CLI 已登录；当天若真无人发言会如实 FAIL"),
         C("real_llm_intent_speaker_stats", "真实意图模型把「谁发言最多」判成 speaker_stats",
           "intent=speaker_stats", _real_llm_intent_speaker_stats, kind=KIND_READONLY,
-          repro="依赖外部模型额度；429/超时会如实记为 FAIL/ERROR"),
+          skip_reason=model_skip,
+          repro="需要模型 API Key；429/超时会如实记为 FAIL/ERROR"),
         C("real_llm_intent_night_greeting", "真实意图模型把夜幕祝福判成 night",
           "time_of_day=night", _real_llm_intent_night_greeting, kind=KIND_READONLY,
-          repro="依赖外部模型额度；429/超时会如实记为 FAIL/ERROR"),
+          skip_reason=model_skip,
+          repro="需要模型 API Key；429/超时会如实记为 FAIL/ERROR"),
 
         C("prompt_structure", "新提示词必须包含推理/行动/规划/依据/硬约束各段",
           "ALL_PRESENT", _prompt_structure, match="eq"),
@@ -1181,9 +1201,11 @@ def build_cases() -> list[Case]:
           _norm_full_fields, match="eq"),
         C("real_llm_intent_evidence", "真实意图模型必须给出可核验依据与下一步动作",
           "evidence=1", _real_llm_intent_has_evidence, kind=KIND_READONLY,
-          repro="依赖外部模型额度；无依据会被置信度上限规则压到 0.5 并如实 FAIL"),
+          skip_reason=model_skip,
+          repro="需要模型 API Key；无依据会被置信度上限规则压到 0.5 并如实 FAIL"),
         C("real_llm_intent_next_action", "真实意图模型必须给出合法 next_action",
-          "next=commit", _real_llm_intent_has_evidence, kind=KIND_READONLY),
+          "next=commit", _real_llm_intent_has_evidence, kind=KIND_READONLY,
+          skip_reason=model_skip),
 
         C("route_vector_accept", "向量层命中高频确定意图",
           "accepted=True intent=speaker_stats", _route_accept),

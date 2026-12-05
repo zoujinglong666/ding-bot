@@ -105,7 +105,7 @@ async def maybe_answer_product_link(chat_id: str, sender: str, question: str,
                       r"设计稿|原型|链接|是|为|的|：|:|-|—|，|,|。)", " ", name)
         name = re.sub(r"\s+", " ", name).strip()
         if not name:
-            return "请按这个格式发我：产品链接 两步路 https://lanhuapp.com/..."
+            return "请按这个格式发我：产品链接 示例产品 https://lanhuapp.com/..."
         kind = "lanhu" if "lanhu" in url.lower() else "link"
         data = _load_product_links()
         info = dict(data.get(name) or {}) if isinstance(data.get(name), dict) else {}

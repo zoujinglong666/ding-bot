@@ -482,7 +482,7 @@ async def _tool_user_detail(args: dict, ctx: dict) -> str:
     name = (args.get("name") or "").strip()
     uid = (args.get("user_id") or "").strip()
     if not name and not uid:
-        # “我的主管是谁”：优先按提问者昵称解析（兼容「Felix（赖福彬）」这类昵称）
+        # “我的主管是谁”：优先按提问者昵称解析（兼容「Alice（李四）」这类昵称）
         raw_sender = str(ctx.get("sender") or "").strip()
         cands = []
         m = re.search(r"[（(]([^（）()]+)[）)]", raw_sender)
@@ -546,7 +546,7 @@ def _parse_people_from_text(obs: str) -> list[dict]:
 
 
 def _person_in_names(person: str, names: list[str]) -> bool:
-    """姓名匹配：兼容「Carter（邹京龙）」与「邹京龙」两种写法"""
+    """姓名匹配：兼容「Bob（张三）」与「张三」两种写法"""
     variants = _name_variants(person) or {person}
     for v in variants:
         nv = _norm_text(v)

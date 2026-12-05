@@ -355,7 +355,7 @@ def _observations_block(plan: dict, observations: list[dict]) -> str:
 
 
 def _enforce_build_fact(answer: str, observations: list[dict]) -> str:
-    """trigger_build 实际只触发 test.ctmy_erp_vue；答案没写清就补一句，防止编造项目名"""
+    """trigger_build 实际只触发 main.example_repo；答案没写清就补一句，防止编造项目名"""
     if not any(o.get("tool") == "trigger_build" for o in observations):
         return answer
     for obs in observations:
@@ -363,10 +363,10 @@ def _enforce_build_fact(answer: str, observations: list[dict]) -> str:
             raw = (obs.get("structured") or {}).get("raw", "") or obs.get("result", "")
             if "已提交 Jenkins 任务" in raw:
                 return raw[raw.index("已提交 Jenkins 任务"):].strip()
-    if "test.ctmy_erp_vue" in (answer or ""):
+    if "main.example_repo" in (answer or ""):
         return answer
     return ((answer or "").rstrip()
-            + "\n\n（实际触发的任务：`test.ctmy_erp_vue`，仅 test 环境。）")
+            + "\n\n（实际触发的任务：`main.example_repo`，仅 test 环境。）")
 
 
 def _enforce_dm_privacy(answer: str, observations: list[dict]) -> str:

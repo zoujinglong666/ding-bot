@@ -3,7 +3,7 @@
 
 用法：
     python -X utf8 gitlab_merge_cli.py
-    python -X utf8 gitlab_merge_cli.py master-release uat
+    python -X utf8 gitlab_merge_cli.py develop uat
 """
 import argparse
 import asyncio
@@ -26,7 +26,7 @@ async def _run(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="创建 GitLab 合并请求并输出链接")
-    parser.add_argument("source", nargs="?", default=None, help="源分支，默认 master-release")
+    parser.add_argument("source", nargs="?", default=None, help="源分支，默认 develop")
     parser.add_argument("target", nargs="?", default=None, help="目标分支，默认 uat")
     parser.add_argument("--title", default=None, help="合并请求标题，默认取源分支最新提交标题")
     return asyncio.run(_run(parser.parse_args()))

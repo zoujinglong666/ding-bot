@@ -78,16 +78,16 @@ GOLD_CASES: list[dict] = [
      "note": "歧义句：既像没发言又像最多"},
 
     # ---- 必须弃权：写操作 ----
-    {"q": "把 master-release 合并到 uat", "intent": "build", "expect_abstain": True},
+    {"q": "把 develop 合并到 uat", "intent": "build", "expect_abstain": True},
     {"q": "test构建", "intent": "build", "expect_abstain": True},
 
     # ---- 必须弃权：隐私 / 指代 / 需检索内容 ----
     {"q": "他们的联系方式发我", "intent": "contact_info", "expect_abstain": True},
     {"q": "我的主管是谁", "intent": "leader", "expect_abstain": True},
     {"q": "行政主管是谁", "intent": "role_members", "expect_abstain": True},
-    {"q": "窦凯是不是我的上级", "intent": "relationship", "expect_abstain": True},
-    {"q": "创通的高管全部列出来", "intent": "executives", "expect_abstain": True},
-    {"q": "赖福彬最近做了什么", "intent": "general", "expect_abstain": True,
+    {"q": "王五是不是我的上级", "intent": "relationship", "expect_abstain": True},
+    {"q": "示例公司的高管全部列出来", "intent": "executives", "expect_abstain": True},
+    {"q": "李四最近做了什么", "intent": "general", "expect_abstain": True,
      "note": "需要检索具体内容"},
     {"q": "夜幕轻垂，星光温柔，好梦，早安，晚安", "intent": "chitchat",
      "expect_abstain": True},

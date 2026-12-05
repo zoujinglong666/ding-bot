@@ -85,8 +85,8 @@ class ProactiveTest(unittest.TestCase):
         others = [
             "@abcabcabc 在吗在吗",
             "@张三 你好",
-            "@Felix 来一下",
-            "@abcabcabc @赖福彬 在吗",
+            "@Alice 来一下",
+            "@abcabcabc @李四 在吗",
         ]
         for msg in others:
             self.assertTrue(rb.mentions_others_only(msg), msg)
