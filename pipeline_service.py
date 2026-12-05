@@ -407,11 +407,15 @@ async def _jenkins_api_json(url: str) -> dict | None:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers=_jenkins_headers()) as resp:
                 if resp.status != 200:
+                    # 此前所有非 200 都静默返回 None，401（凭据失效）/403（权限）/
+                    # 404（job 名错）/500（服务端）无法区分，排查只能靠猜。
+                    tail = str(url).rsplit("/job/", 1)[-1][:80]
+                    print(f"[JENKINS] HTTP {resp.status}: {tail}")
                     return None
                 data = await resp.json(content_type=None)
                 return data if isinstance(data, dict) else None
     except Exception as e:
-        print(f"[JENKINS] 查询失败: {e}")
+        print(f"[JENKINS] 查询失败: {type(e).__name__}: {e}")
         return None
 
 

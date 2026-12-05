@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""GitLab 只读代码检索工具：供群友询问 ctmy_erp_vue 公共组件用法时取证。
+"""GitLab 工具：代码检索 + 创建合并请求。
 
-复用 pipeline_service 的 GitLab 凭证/分支配置，绝不写操作；
-所有结果都带分支与文件路径，便于模型引用真实代码回答。
+代码检索供群友询问 ctmy_erp_vue 公共组件用法时取证；合并请求仅由确定性命令调用，
+不进入模型工具目录。两条链路复用 pipeline_service 的 GitLab 凭证与项目配置。
 """
+import json
+import os
 import re
 import urllib.parse
 
@@ -25,6 +27,9 @@ MAX_FILE_LINES = 320
 MAX_SEARCH_HITS = 8
 _API_TIMEOUT = 30
 _SAFE_PATH_RE = re.compile(r"^[\w\u4e00-\u9fa5./\-+ ]+$")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
+DEFAULT_MR_SOURCE = os.getenv("GITLAB_MR_SOURCE_BRANCH", "master-release").strip()
+DEFAULT_MR_TARGET = os.getenv("GITLAB_MR_TARGET_BRANCH", "uat").strip()
 # 只允许读取业务源码与文档；.env / 构建产物 / 依赖目录等绝不进入模型上下文。
 ALLOWED_PATH_ROOTS = ("src", "docs")
 _DENY_SEGMENTS = {".git", "node_modules", "dist", "build", "coverage", ".idea", ".vscode"}
@@ -81,26 +86,42 @@ def _numbered_pairs(pairs: list[tuple[int, str]]) -> str:
     return "\n".join(f"{n:>{width}d} | {line}" for n, line in pairs)
 
 
-async def _api_get(suffix: str, params: dict, raw: bool = False):
-    """返回 (结果, 错误)；错误串以「未找到/无法获取」开头时不作为证据。"""
+async def _api_request(method: str, suffix: str, *, params: dict | None = None,
+                       payload: dict | None = None, raw: bool = False,
+                       error_prefix: str = "无法获取代码"):
+    """统一 GitLab API 调用；返回 (结果, 错误)，错误串对用户可读。"""
     if not GITLAB_TOKEN:
-        return None, "无法获取代码：GitLab 代码检索未启用（缺少 GITLAB_TOKEN 配置）"
+        return None, f"{error_prefix}：GitLab 未启用（缺少 GITLAB_TOKEN 配置）"
     url = (f"{GITLAB_BASE_URL}/api/v4/projects/"
            f"{urllib.parse.quote(GITLAB_PROJECT, safe='')}{suffix}")
     timeout = aiohttp.ClientTimeout(total=_API_TIMEOUT)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                    url, params=params,
+            async with session.request(
+                    method, url, params=params, json=payload,
                     headers={"PRIVATE-TOKEN": GITLAB_TOKEN},
                     ssl=GITLAB_VERIFY) as resp:
-                if resp.status != 200:
-                    body = (await resp.text())[:200].replace("\n", " ")
-                    return None, f"无法获取代码：GitLab 返回 HTTP {resp.status}（{body}）"
-                return (await resp.text(), "") if raw else (
-                    await resp.json(content_type=None), "")
+                text = await resp.text()
+                if resp.status < 200 or resp.status >= 300:
+                    body = text[:400].replace("\n", " ")
+                    return None, f"{error_prefix}：GitLab 返回 HTTP {resp.status}（{body}）"
+                if not text:
+                    return None, ""
+                if raw:
+                    return text, ""
+                # 必须解析完整响应体：截断后再 json.loads 会让大响应退化成字符串，
+                # 导致 MR 查询/代码检索拿到 str 而不是 dict/list。
+                try:
+                    return json.loads(text), ""
+                except (ValueError, TypeError):
+                    return text, ""
     except Exception as e:
-        return None, f"无法获取代码：GitLab 请求异常 {type(e).__name__}: {e}"
+        return None, f"{error_prefix}：GitLab 请求异常 {type(e).__name__}: {e}"
+
+
+async def _api_get(suffix: str, params: dict, raw: bool = False):
+    """返回 (结果, 错误)；错误串以「未找到/无法获取」开头时不作为证据。"""
+    return await _api_request("GET", suffix, params=params, raw=raw)
 
 
 def _format_tree(items: list[dict], path: str, recursive: bool, shown: int) -> str:
@@ -268,3 +289,118 @@ async def _tool_gitlab_search_code(args: dict, ctx: dict) -> str:
         return (f"未找到 GitLab {GITLAB_BRANCH} 分支中与「{query}」相关的代码"
                 f"（限定 {path or 'src'}，且仅允许 src/、docs/）。")
     return _format_search(hits, query, shown)
+
+
+# ---------- 合并请求（仅确定性命令调用，不暴露给模型工具目录） ----------
+
+def _clean_branch(raw, default: str = "") -> str | None:
+    value = str(raw if raw is not None else default).strip()
+    if not value or not _BRANCH_RE.fullmatch(value) or "//" in value or value.endswith("/"):
+        return None
+    return value
+
+
+def _is_no_merge_diff(err: str) -> bool:
+    text = str(err or "").lower()
+    markers = (
+        "no source branch differences", "already up to date", "no diffs",
+        "没有差异", "没有可合并", "无差异",
+    )
+    return any(marker in text for marker in markers)
+
+
+async def _find_open_merge_request(source_branch: str, target_branch: str) -> tuple[dict | None, str]:
+    data, err = await _api_request(
+        "GET", "/merge_requests",
+        params={"source_branch": source_branch, "target_branch": target_branch,
+                "state": "opened", "order_by": "created_at", "sort": "desc",
+                "per_page": "1"},
+        error_prefix="无法查询合并请求")
+    if err:
+        return None, err
+    if not isinstance(data, list):
+        return None, "无法查询合并请求：GitLab 合并请求接口返回格式异常。"
+    return (data[0] if data and isinstance(data[0], dict) else None), ""
+
+
+async def _latest_commit(branch: str) -> dict:
+    data, err = await _api_request(
+        "GET", "/repository/commits",
+        params={"ref_name": branch, "per_page": "1"},
+        error_prefix="无法读取提交")
+    if err or not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        return {}
+    commit = data[0]
+    message = str(commit.get("title") or commit.get("message") or "").strip()
+    return {"subject": message.splitlines()[0].strip() if message else "",
+            "sha": str(commit.get("id") or "")[:12]}
+
+
+def _mr_result(mr: dict, created: bool, duplicate: bool = False) -> dict:
+    iid = mr.get("iid") or "?"
+    title = str(mr.get("title") or "").strip()
+    web_url = str(mr.get("web_url") or "").strip()
+    verb = "已创建" if created else "已存在"
+    return {
+        "ok": True,
+        "created": created,
+        "duplicate": duplicate,
+        "web_url": web_url,
+        "iid": iid,
+        "title": title,
+        "source_branch": str(mr.get("source_branch") or ""),
+        "target_branch": str(mr.get("target_branch") or ""),
+        "message": f"合并请求 !{iid} {verb}" + (f"：{title}" if title else ""),
+    }
+
+
+async def create_merge_request(source_branch: str | None = None,
+                               target_branch: str | None = None,
+                               *, title: str | None = None,
+                               description: str | None = None,
+                               requested_by: str = "") -> dict:
+    """创建（或复用）source -> target 的开放合并请求，返回可发送给用户的链接。"""
+    source = _clean_branch(source_branch, DEFAULT_MR_SOURCE or "master-release")
+    target = _clean_branch(target_branch, DEFAULT_MR_TARGET or "uat")
+    if not source or not target:
+        return {"ok": False, "error": "分支名不合法，只允许字母、数字、点、下划线、斜杠和连字符。"}
+    if source == target:
+        return {"ok": False, "error": f"源分支和目标分支相同（{source}），无需创建合并请求。"}
+
+    existing, err = await _find_open_merge_request(source, target)
+    if err:
+        return {"ok": False, "error": err}
+    if existing:
+        return _mr_result(existing, created=False, duplicate=True)
+
+    commit = await _latest_commit(source)
+    mr_title = str(title or "").strip() or commit.get("subject") or (
+        f"Merge branch '{source}' into '{target}'")
+    mr_title = mr_title[:200]
+    desc = str(description or "").strip() or "\n".join([
+        f"由钉钉机器人发起：{source} → {target}。",
+        f"申请人：{requested_by}" if requested_by else "",
+        f"源分支最新提交：{commit.get('sha')} {commit.get('subject')}" if commit.get("sha") else "",
+    ]).strip()
+
+    data, err = await _api_request(
+        "POST", "/merge_requests",
+        payload={"source_branch": source, "target_branch": target,
+                 "title": mr_title, "description": desc,
+                 "squash": False, "remove_source_branch": False},
+        error_prefix="无法创建合并请求")
+    if err:
+        lowered = err.lower()
+        if _is_no_merge_diff(err):
+            return {"ok": True, "created": False, "no_changes": True,
+                    "message": f"{source} 与 {target} 当前没有待合并差异，无需创建合并请求。"}
+        if "already exists" in lowered:
+            existing, _ = await _find_open_merge_request(source, target)
+            if existing:
+                return _mr_result(existing, created=False, duplicate=True)
+        if "403" in err or "insufficient_scope" in lowered:
+            err += "（请确认 GITLAB_TOKEN 具备 api 权限）"
+        return {"ok": False, "error": err}
+    if not isinstance(data, dict) or not data.get("web_url"):
+        return {"ok": False, "error": "无法创建合并请求：GitLab 返回结果缺少 web_url。"}
+    return _mr_result(data, created=True)

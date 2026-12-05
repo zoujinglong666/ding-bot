@@ -28,5 +28,8 @@ ratings.json
 runtime_state.json
 product_links.json
 
+# 从生产日志挖掘的候选样本：含真实群聊问题与成员姓名，只用于本地评测
+evals/mined_candidates.json
+
 # 本地二进制与工具
 cloudflared.exe

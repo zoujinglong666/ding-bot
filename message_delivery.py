@@ -75,6 +75,11 @@ _recent_sends: dict[str, float] = {}
 # 去重必须限定在「同一次请求」内：不同人先后问出相同问题、得到相同答案时，
 # 若只按内容去重会把后一条吞掉。作用域由请求入口绑定 trace_id，天然互不干扰。
 _SEND_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("send_scope", default="")
+# 每个作用域（=一次请求）已成功发出的消息数。
+# 用途：整体看门狗超时后，若该请求已经发出过回复，就不能再发兜底话术，
+# 否则群里会出现「正常回答 + 超时提示」两条消息。
+_SCOPE_SENT: dict[str, int] = {}
+_SCOPE_SENT_MAX = 500
 
 
 def bind_send_scope(scope: str) -> object:
@@ -85,6 +90,16 @@ def bind_send_scope(scope: str) -> object:
 def reset_send_scope(token: object) -> None:
     """请求结束时复位作用域，避免污染同一 worker 的后续请求。"""
     _SEND_SCOPE.reset(token)
+
+
+def scope_has_sent(scope: str) -> bool:
+    """该请求作用域是否已成功发出过消息。"""
+    return _SCOPE_SENT.get(str(scope or ""), 0) > 0
+
+
+def forget_scope(scope: str) -> None:
+    """请求结束后清理计数，避免无界增长。"""
+    _SCOPE_SENT.pop(str(scope or ""), None)
 
 
 MAX_CHUNK_CHARS = 6000  # 钉钉 markdown 单条别太长；按行切分，避免把表格行切断
@@ -170,7 +185,14 @@ async def send_reply(chat_id: str, text: str) -> bool:
             chunk = f"（续）\n{chunk}"
         key = f"{chat_id}|{_SEND_SCOPE.get()}|{hashlib.sha256(chunk.encode('utf-8')).hexdigest()}"
         results.append(await _post_chunk(chunk, key, chat_id))
-    return all(results)
+    ok = all(results)
+    if ok:
+        scope = _SEND_SCOPE.get()
+        if scope:
+            _SCOPE_SENT[scope] = _SCOPE_SENT.get(scope, 0) + 1
+            while len(_SCOPE_SENT) > _SCOPE_SENT_MAX:
+                _SCOPE_SENT.pop(next(iter(_SCOPE_SENT)), None)
+    return ok
 
 
 async def send_action_card(

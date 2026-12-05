@@ -32,6 +32,14 @@ _PROXY_CMD_RE = re.compile(
 _TIME_RE = re.compile(r"(今天|昨天|前天|最近|最新|目前|今年|去年|上周|这周)")
 _ROLE_RE = re.compile(r"(群主|管理员|主管|经理|老板|总监|CEO|CTO|CFO|HRBP)", re.I)
 _BUILD_RE = re.compile(r"(构建|打包|发布|jenkins|流水线)", re.I)
+_MERGE_CMD_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
+    r"(?:(?:创建|新建|发起|提交|生成|开|提|合并)\s*(?:一个\s*)?)?"
+    r"(?:(?:mr|merge\s*request|合并请求)\s*)?"
+    r"(?:把\s*)?(?P<source>[A-Za-z0-9][A-Za-z0-9._/\-]*)"
+    r"\s*(?:合并(?:到|至|进)|->|→|=>|into|to|到|至)\s*"
+    r"(?P<target>[A-Za-z0-9][A-Za-z0-9._/\-]*)"
+    r"\s*(?:分支)?\s*(?:的\s*(?:合并请求|mr|MR))?\s*[!！。.]?\s*$", re.I)
 _QUESTION_RE = re.compile(r"([?？]|吗|谁|什么|怎么|多少|几|是否)")
 
 
@@ -83,6 +91,9 @@ def _detect_command(ask: str) -> str:
             return "proxy:status"
         act = m.group("act") or m.group("act2") or ""
         return "proxy:on" if act in ("开启", "打开", "启用") else "proxy:off"
+    m = _MERGE_CMD_RE.match(ask)
+    if m:
+        return f"gitlab:mr:{m.group('source')}:{m.group('target')}"
     if _BUILD_RE.search(ask):
         return "build"
     return ""

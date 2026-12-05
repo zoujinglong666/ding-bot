@@ -1,0 +1,1320 @@
+# -*- coding: utf-8 -*-
+"""证据化测试入口：真实执行每个用例，逐条对比预期与实际，如实报告失败。
+
+用法：
+    python -X utf8 tests/run_verified.py
+    python -X utf8 tests/run_verified.py --kinds unit
+    python -X utf8 tests/run_verified.py --report tests/verified_report.md
+
+退出码：存在 FAIL / ERROR 时返回 1，否则 0。NOT_RUN 不算通过，也不算失败。
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import io
+import os
+import sys
+import time
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import agent_intent  # noqa: E402
+import chat_tools  # noqa: E402
+import gitlab_merge_cli  # noqa: E402
+import gitlab_tools  # noqa: E402
+import reply_bot  # noqa: E402
+from agent_core import code_sandbox, confidence, semantic_router  # noqa: E402
+from agent_core.content_semantics import analyze_content  # noqa: E402
+from tests.verified_harness import (  # noqa: E402
+    KIND_READONLY, KIND_UNIT, KIND_WRITE, STATUS_NOT_RUN, Case, has_blocking_failure,
+    render_report, run_cases,
+)
+
+MR_URL = "https://gitlab.dev.ctonetech.net/ctmy_erp/ctmy_erp_vue/-/merge_requests/1717"
+GROUP_ID = "cidu7RMwjgoeAlSWVxxVbquOg=="
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------- MR 命令解析
+
+def _mr_variants_actual() -> str:
+    cases = ("合并 master-release 到 uat", "帮我把 master-release 合并至 uat",
+             "把 master-release 合并进 uat", "创建 mr master-release -> uat",
+             "merge request master-release into uat", "master-release 到 uat",
+             "@智能小助手 合并 master-release 到 uat")
+    got = {analyze_content(t).command for t in cases}
+    return "ALL_OK" if got == {"gitlab:mr:master-release:uat"} else f"实际集合={got}"
+
+
+def _mr_ambiguous_actual() -> str:
+    cases = ("合并请求 1717 的状态是什么", "master-release 是哪个分支",
+             "把代码合并到 uat", "合并 master-release 到 uat 吗")
+    got = {analyze_content(t).command for t in cases}
+    return "ALL_EMPTY" if got == {""} else f"实际集合={got}"
+
+
+# ---------------------------------------------------------------- MR 创建
+
+def _mr_create_success() -> str:
+    created = {"iid": 1717, "web_url": MR_URL, "title": "fix(wms): 修 bug",
+               "source_branch": "master-release", "target_branch": "uat"}
+    with patch.object(gitlab_tools, "_find_open_merge_request",
+                      AsyncMock(return_value=(None, ""))), \
+            patch.object(gitlab_tools, "_latest_commit",
+                         AsyncMock(return_value={"subject": "fix(wms): 修 bug", "sha": "abc1234567"})), \
+            patch.object(gitlab_tools, "_api_request",
+                         AsyncMock(return_value=(created, ""))) as api:
+        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+    payload = api.call_args.kwargs.get("payload") or {}
+    return (f"ok={result.get('ok')} created={result.get('created')} url={result.get('web_url')} "
+            f"title={payload.get('title')} squash={payload.get('squash')} "
+            f"remove_source={payload.get('remove_source_branch')}")
+
+
+def _mr_reuse_existing() -> str:
+    existing = {"iid": 1717, "web_url": MR_URL, "title": "旧 MR",
+                "source_branch": "master-release", "target_branch": "uat"}
+    with patch.object(gitlab_tools, "_find_open_merge_request",
+                      AsyncMock(return_value=(existing, ""))), \
+            patch.object(gitlab_tools, "_api_request", AsyncMock()) as api:
+        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+    return (f"duplicate={result.get('duplicate')} url={result.get('web_url')} "
+            f"post_called={api.called}")
+
+
+def _mr_no_diff() -> str:
+    err = "无法创建合并请求：GitLab 返回 HTTP 400（Source branch master-release is already up to date）"
+    with patch.object(gitlab_tools, "_find_open_merge_request",
+                      AsyncMock(return_value=(None, ""))), \
+            patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
+            patch.object(gitlab_tools, "_api_request", AsyncMock(return_value=(None, err))):
+        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+    return f"ok={result.get('ok')} no_changes={result.get('no_changes')} msg={result.get('message')}"
+
+
+def _mr_403() -> str:
+    err = "无法创建合并请求：GitLab 返回 HTTP 403（insufficient_scope）"
+    with patch.object(gitlab_tools, "_find_open_merge_request",
+                      AsyncMock(return_value=(None, ""))), \
+            patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
+            patch.object(gitlab_tools, "_api_request", AsyncMock(return_value=(None, err))):
+        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+    return f"ok={result.get('ok')} error={result.get('error')}"
+
+
+def _mr_invalid_branch() -> str:
+    result = _run(gitlab_tools.create_merge_request("bad branch!", "uat"))
+    return f"ok={result.get('ok')} error={result.get('error')}"
+
+
+def _mr_same_branch() -> str:
+    result = _run(gitlab_tools.create_merge_request("uat", "uat"))
+    return f"ok={result.get('ok')} error={result.get('error')}"
+
+
+def _mr_already_exists_recheck() -> str:
+    existing = {"iid": 1717, "web_url": MR_URL, "title": "旧 MR",
+                "source_branch": "master-release", "target_branch": "uat"}
+    err = "无法创建合并请求：GitLab 返回 HTTP 400（Merge request already exists）"
+    with patch.object(gitlab_tools, "_find_open_merge_request",
+                      AsyncMock(side_effect=[(None, ""), (existing, "")])), \
+            patch.object(gitlab_tools, "_latest_commit", AsyncMock(return_value={})), \
+            patch.object(gitlab_tools, "_api_request",
+                         AsyncMock(side_effect=[(None, err), (existing, "")])):
+        result = _run(gitlab_tools.create_merge_request("master-release", "uat"))
+    return f"duplicate={result.get('duplicate')} url={result.get('web_url')}"
+
+
+def _mr_title_override() -> str:
+    created = {"iid": 1717, "web_url": MR_URL, "title": "自定义标题",
+               "source_branch": "master-release", "target_branch": "uat"}
+    with patch.object(gitlab_tools, "_find_open_merge_request",
+                      AsyncMock(return_value=(None, ""))), \
+            patch.object(gitlab_tools, "_latest_commit",
+                         AsyncMock(return_value={"subject": "fix bug", "sha": "abc"})), \
+            patch.object(gitlab_tools, "_api_request",
+                         AsyncMock(return_value=(created, ""))) as api:
+        _run(gitlab_tools.create_merge_request("master-release", "uat", title="自定义标题"))
+    return f"title={(api.call_args.kwargs.get('payload') or {}).get('title')}"
+
+
+# ---------------------------------------------------------------- 发言统计
+
+def _stats_intent_routes() -> str:
+    ctx = {"chat_id": "cid", "question": "今天谁发言最多",
+           "intent_decision": {"intent": "speaker_stats"}}
+    with patch.object(chat_tools, "_tool_count_speakers",
+                      AsyncMock(return_value="全量统计结果")) as count:
+        out = _run(chat_tools._tool_search_chat({}, ctx))
+    return f"out={out} count_called={count.called}"
+
+
+def _stats_regex_fallback() -> str:
+    ctx = {"chat_id": "cid", "question": "今天谁发言最多"}
+    with patch.object(chat_tools, "_tool_count_speakers",
+                      AsyncMock(return_value="全量统计结果")) as count:
+        out = _run(chat_tools._tool_search_chat({}, ctx))
+    return f"out={out} count_called={count.called}"
+
+
+def _stats_model_general_uses_rag() -> str:
+    ctx = {"chat_id": "cid", "question": "今天谁发言最多",
+           "intent_decision": {"intent": "general"}}
+    with patch.object(chat_tools, "rag_lite_retrieve",
+                      AsyncMock(return_value=([], False))) as rag:
+        out = _run(chat_tools._tool_search_chat({}, ctx))
+    return f"out={out} rag_called={rag.called}"
+
+
+def _stats_excludes_bots_and_yesterday() -> str:
+    today = datetime.now().astimezone().date().isoformat()
+    yesterday = (datetime.now().astimezone().date() - timedelta(days=1)).isoformat()
+    messages = [
+        {"sender": "邹京龙", "createTime": f"{today} 10:00:00"},
+        {"sender": "邹京龙", "createTime": f"{today} 11:00:00"},
+        {"sender": "赖福彬", "createTime": f"{today} 12:00:00"},
+        {"sender": "biubiubiu", "createTime": f"{today} 13:00:00"},
+        {"sender": "biubiu", "createTime": f"{today} 14:00:00"},
+        {"sender": "AI小钉", "createTime": f"{today} 15:00:00"},
+        {"sender": "叶智强", "createTime": f"{yesterday} 13:00:00"},
+    ]
+    roster = ({}, [{"name": "邹京龙"}, {"name": "赖福彬"}, {"name": "叶智强"}],
+              [{"name": "biubiubiu"}], True)
+    with patch.object(chat_tools, "resolve_full_cid", AsyncMock(return_value="cid-full")), \
+            patch.object(chat_tools, "run_dws_json",
+                         AsyncMock(return_value={"messages": messages})), \
+            patch.object(chat_tools, "_group_roster", AsyncMock(return_value=roster)):
+        out = _run(chat_tools._tool_count_speakers({"chat_id": "cid"}))
+    return out
+
+
+def _stats_real_dws() -> str:
+    return _run(chat_tools._tool_count_speakers({"chat_id": GROUP_ID}))
+
+
+def _intent_prompt_contains_new_intents() -> str:
+    prompt = agent_intent.INTENT_SYSTEM_PROMPT
+    checks = {
+        "speaker_stats": "speaker_stats" in prompt,
+        "time_of_day": "time_of_day" in prompt,
+        "speaker_stats_allowed": "speaker_stats" in agent_intent.ALLOWED_INTENTS,
+        "speaker_stats_tools": agent_intent.INTENT_TOOLS.get("speaker_stats") == {"search_chat"},
+    }
+    return " ".join(f"{k}={v}" for k, v in checks.items())
+
+
+# ---------------------------------------------------------------- 问候时段
+
+def _greet_intent_night() -> str:
+    out = reply_bot._enforce_greeting_consistency(
+        "早安呀～新的一天，记得元气满满 ☀️", "随便聊聊",
+        {"slots": {"time_of_day": "night"}})
+    return out
+
+
+def _greet_intent_morning() -> str:
+    out = reply_bot._enforce_greeting_consistency(
+        "晚安呀，今晚好好休息 🌙", "随便聊聊",
+        {"slots": {"time_of_day": "morning"}})
+    return out
+
+
+def _greet_regex_fallback_night() -> str:
+    return reply_bot._enforce_greeting_consistency(
+        "早安呀～新的一天 ☀️", "夜幕轻垂，星光温柔，好梦，晚安")
+
+
+def _greet_neutral_unchanged() -> str:
+    return reply_bot._enforce_greeting_consistency("早安呀，今天也要开心", "在吗")
+
+
+def _greet_night_wins_over_morning_cues() -> str:
+    return reply_bot._enforce_greeting_consistency(
+        "早安！新的一天加油 ☀️", "夜幕降临，好梦，早安，晚安。")
+
+
+def _greet_intent_overrides_regex() -> str:
+    """意图模型判 morning 时，即使原文有夜间词也按 morning 处理（证明意图优先）。"""
+    return reply_bot._enforce_greeting_consistency(
+        "晚安呀，今晚好好休息 🌙", "夜幕轻垂，星光温柔",
+        {"slots": {"time_of_day": "morning"}})
+
+
+# ---------------------------------------------------------------- 历史 / 去重 / 补偿
+
+def _history_roles() -> str:
+    key = ("verified-prompt", "测试用户")
+    from collections import deque
+    hist = reply_bot.histories.setdefault(key, deque(maxlen=10))
+    hist.clear()
+    hist.append(("旧问题", "旧答案：自定义是机器人"))
+    try:
+        messages = reply_bot.build_messages(key[0], key[1], "赖福彬最近做了什么")
+    finally:
+        hist.clear()
+    return "roles=" + ",".join(m["role"] for m in messages)
+
+
+def _history_no_stale_prefix() -> str:
+    from collections import deque
+    key = ("verified-prompt2", "测试用户")
+    hist = reply_bot.histories.setdefault(key, deque(maxlen=10))
+    hist.clear()
+    hist.append(("旧问题", "旧答案"))
+    try:
+        messages = reply_bot.build_messages(key[0], key[1], "新问题")
+    finally:
+        hist.clear()
+    return messages[-1]["content"]
+
+
+def _msgid_first() -> str:
+    reply_bot._processed_message_ids.clear()
+    return str(reply_bot.mark_message_seen("verified-msg-1"))
+
+
+def _msgid_second() -> str:
+    reply_bot._processed_message_ids.clear()
+    reply_bot.mark_message_seen("verified-msg-2")
+    return str(reply_bot.mark_message_seen("verified-msg-2"))
+
+
+class _StopLoop(Exception):
+    pass
+
+
+def _catchup(messages):
+    sleep_calls = []
+
+    async def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+        if len(sleep_calls) >= 2:
+            raise _StopLoop()
+        return None
+
+    with patch.object(reply_bot.asyncio, "sleep", new=fake_sleep), \
+            patch.object(reply_bot, "_CATCHUP_START_TS", 0), \
+            patch.object(reply_bot, "GROUP_IDS", ["cid-test=="]), \
+            patch.object(reply_bot, "is_group_allowed", MagicMock(return_value=True)), \
+            patch.object(reply_bot, "run_dws_json",
+                         AsyncMock(return_value={"messages": messages})), \
+            patch.object(reply_bot, "fast_path_ok",
+                         MagicMock(return_value=(True, "查询最近做了什么"))), \
+            patch.object(reply_bot, "mark_content_seen", MagicMock(return_value=True)), \
+            patch.object(reply_bot, "enqueue_event", MagicMock()) as enqueue:
+        try:
+            _run(reply_bot.missed_message_catchup_loop(object()))
+        except _StopLoop:
+            pass
+    return enqueue.call_count
+
+
+def _catchup_enqueues_missed() -> str:
+    reply_bot._processed_message_ids.clear()
+    n = _catchup([{"messageId": "verified-msg-3", "sender": "邹京龙", "senderId": "oid",
+                   "text": "@智能小助手2 赖福彬最近做了什么"}])
+    return str(n)
+
+
+def _catchup_skips_duplicate() -> str:
+    reply_bot._processed_message_ids.clear()
+    reply_bot.mark_message_seen("verified-msg-4")
+    n = _catchup([{"messageId": "verified-msg-4", "sender": "邹京龙", "senderId": "oid",
+                   "text": "@智能小助手2 赖福彬最近做了什么"}])
+    return str(n)
+
+
+def _catchup_ignores_non_mention() -> str:
+    reply_bot._processed_message_ids.clear()
+    n = _catchup([{"messageId": "verified-msg-5", "sender": "邹京龙", "senderId": "oid",
+                   "text": "bug"}])
+    return str(n)
+
+
+# ---------------------------------------------------------------- 计算沙箱 / CLI
+
+def _sandbox_globals() -> str:
+    try:
+        code_sandbox.run("print(globals())")
+    except code_sandbox.CalculationError as exc:
+        return f"CalculationError: {exc}"
+    return "未抛出 CalculationError（不符合预期）"
+
+
+def _sandbox_normal() -> str:
+    return str(code_sandbox.run("print(1 + 1)"))
+
+
+def _cli_success() -> str:
+    result = {"ok": True, "web_url": MR_URL, "message": "已创建"}
+    with patch.object(gitlab_merge_cli, "create_merge_request",
+                      AsyncMock(return_value=result)):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = _run(gitlab_merge_cli._run(
+                type("A", (), {"source": "master-release", "target": "uat", "title": None})()))
+    return f"exit={code} stdout={out.getvalue().strip()}"
+
+
+def _cli_error() -> str:
+    with patch.object(gitlab_merge_cli, "create_merge_request",
+                      AsyncMock(return_value={"ok": False, "error": "no token"})):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = _run(gitlab_merge_cli._run(
+                type("A", (), {"source": "master-release", "target": "uat", "title": None})()))
+    return f"exit={code} stderr={err.getvalue().strip()}"
+
+
+# ---------------------------------------------------------------- 真实只读集成
+
+def _real_gitlab_mr_query() -> str:
+    data, err = _run(gitlab_tools._api_request(
+        "GET", "/merge_requests/1717", error_prefix="无法查询合并请求"))
+    if err:
+        return f"ERROR {err}"
+    if not isinstance(data, dict):
+        return f"返回类型异常: {type(data).__name__}"
+    return (f"iid={data.get('iid')} state={data.get('state')} "
+            f"source={data.get('source_branch')} target={data.get('target_branch')} "
+            f"url={data.get('web_url')}")
+
+
+def _real_group_roster() -> str:
+    full = _run(chat_tools.resolve_full_cid(GROUP_ID))
+    _info, users, bots, ok = _run(chat_tools._group_roster(full))
+    names = [str(u.get("name") or "") for u in (users or [])]
+    bot_names = [str(b.get("name") or "") for b in (bots or [])]
+    return f"ok={ok} humans={names} bots={bot_names}"
+
+
+def _real_dws_message_count() -> str:
+    data = _run(chat_tools.run_dws_json(
+        ["chat", "+chat-messages", "--group", GROUP_ID, "--direction", "older",
+         "--limit", "200", "--page-all", "--max-items", "200", "-f", "json"], timeout=60))
+    if not isinstance(data, dict) or data.get("error"):
+        return f"ERROR {data}"
+    msgs = data.get("messages") or []
+    return f"count={len(msgs)} first={msgs[0].get('createTime') if msgs else None}"
+
+
+def _real_llm_intent_speaker_stats() -> str:
+    intent = _run(reply_bot.classify_intent_llm(
+        "今天谁发言最多", "测试用户", "verified-oid",
+        deadline=time.time() + 60))
+    return (f"source={intent.get('source')} intent={intent.get('intent')} "
+            f"conf={intent.get('confidence')} goal={intent.get('goal')}")
+
+
+def _real_llm_intent_night_greeting() -> str:
+    intent = _run(reply_bot.classify_intent_llm(
+        "夜幕轻垂，星光温柔。愿你在这静谧的夜中安好。好梦，早安，晚安。",
+        "测试用户", "verified-oid", deadline=time.time() + 60))
+    slots = intent.get("slots") or {}
+    return (f"source={intent.get('source')} intent={intent.get('intent')} "
+            f"time_of_day={slots.get('time_of_day')} conf={intent.get('confidence')}")
+
+
+# ---------------------------------------------------------------- 用例清单
+
+def _plan_from_intent_ok() -> str:
+    decision = {"goal": "统计发言", "plan": [
+        {"step": 1, "action": "probe_data", "purpose": "拉全量消息",
+         "input": {"tool": "search_chat", "days": 1}}]}
+    plan = reply_bot._plan_from_intent(decision, None)
+    if not plan:
+        return "None"
+    return (f"need_tools={plan['need_tools']} "
+            f"tools={[s['tool'] for s in plan['steps']]} "
+            f"args={plan['steps'][0]['args']}")
+
+
+def _plan_from_intent_rejects_write() -> str:
+    decision = {"plan": [{"action": "commit", "input": {"tool": "send_group_message"}}]}
+    return str(reply_bot._plan_from_intent(decision, None))
+
+
+def _plan_from_intent_rejects_unknown() -> str:
+    decision = {"plan": [{"action": "probe_data", "input": {"tool": "no_such_tool"}}]}
+    return str(reply_bot._plan_from_intent(decision, None))
+
+
+def _plan_from_intent_rejects_not_allowed() -> str:
+    decision = {"plan": [{"action": "probe_data", "input": {"tool": "search_chat"}}]}
+    return str(reply_bot._plan_from_intent(decision, {"memory_search"}))
+
+
+def _run_plan_with_intent_decision() -> str:
+    """回归：_run_plan 必须能拿到 intent_decision（曾因缺参数导致 NameError）。"""
+    plan = {"need_tools": True, "goal": "g",
+            "steps": [{"tool": "search_chat", "args": {}, "purpose": "p"}]}
+    captured: dict = {}
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        captured.update(ctx or {})
+        return ("obs", {"ok": 1})
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        obs = _run(reply_bot._run_plan(
+            plan, "cid", "张三", "oid", time.monotonic() + 30, "问题",
+            intent_decision={"intent": "speaker_stats"}))
+    return (f"obs={len(obs)} "
+            f"ctx_intent={(captured.get('intent_decision') or {}).get('intent')}")
+
+
+def _norm_evidence_filters_fabricated() -> str:
+    obj = {"intent": "speaker_stats", "confidence": 0.95,
+           "evidence": [{"quote": "今天谁发言最多", "supports": "排名"},
+                        {"quote": "这句话根本不在输入里", "supports": "编造"}],
+           "next_action": "commit"}
+    r = agent_intent._normalize_intent_result(
+        obj, {"intent": "general", "slots": {}}, "今天谁发言最多", "")
+    return (f"evidence={len(r['evidence'])} conf={r['confidence']} "
+            f"next={r['next_action']}")
+
+
+def _norm_confidence_cap_no_evidence() -> str:
+    obj = {"intent": "general", "confidence": 0.95, "evidence": [],
+           "next_action": "commit"}
+    r = agent_intent._normalize_intent_result(
+        obj, {"intent": "general", "slots": {}}, "随便问问", "")
+    return f"conf={r['confidence']} next={r['next_action']}"
+
+
+def _norm_low_conf_downgrade() -> str:
+    obj = {"intent": "contact_info", "confidence": 0.4,
+           "evidence": [{"quote": "他们的联系方式", "supports": "x"}],
+           "next_action": "commit"}
+    r = agent_intent._normalize_intent_result(
+        obj, {"intent": "general", "slots": {}}, "他们的联系方式", "")
+    return (f"next={r['next_action']} need_clarify={r['need_clarify']} "
+            f"q={r['clarify_question']}")
+
+
+def _norm_invalid_next_action() -> str:
+    obj = {"intent": "general", "confidence": 0.8,
+           "evidence": [{"quote": "你好", "supports": "x"}],
+           "next_action": "乱写"}
+    r = agent_intent._normalize_intent_result(
+        obj, {"intent": "general", "slots": {}}, "你好", "")
+    return f"next={r['next_action']}"
+
+
+def _norm_full_fields() -> str:
+    obj = {"intent": "multi_task", "confidence": 0.9,
+           "reasoning": "三个独立诉求",
+           "evidence": [{"quote": "请回答以上问题", "supports": "x"}],
+           "sub_intents": [{"intent": "knowledge", "order": 1, "depends_on": None}],
+           "competing_intents": [{"intent": "general", "why_rejected": "多诉求"}],
+           "plan": [{"step": 1, "action": "probe_data", "purpose": "p",
+                     "input": {"tool": "search_chat"}}],
+           "ambiguity": {"type": "multi_intent", "detail": "3 个诉求"},
+           "next_action": "commit"}
+    r = agent_intent._normalize_intent_result(
+        obj, {"intent": "general", "slots": {}}, "请回答以上问题", "")
+    return (f"reasoning={bool(r['reasoning'])} sub={len(r['sub_intents'])} "
+            f"competing={len(r['competing_intents'])} plan={len(r['plan'])} "
+            f"amb={r['ambiguity']['type']}")
+
+
+def _prompt_structure() -> str:
+    p = agent_intent.INTENT_SYSTEM_PROMPT
+    keys = ("自主规划", "行动", "输入边界", "置信度标定", "硬约束",
+            "next_action", "evidence", "competing_intents", "plan", "reasoning")
+    missing = [k for k in keys if k not in p]
+    return "MISSING=" + ",".join(missing) if missing else "ALL_PRESENT"
+
+
+def _real_llm_intent_has_evidence() -> str:
+    intent = _run(reply_bot.classify_intent_llm(
+        "今天谁发言最多", "测试用户", "verified-oid", deadline=time.time() + 60))
+    ev = intent.get("evidence") or []
+    return (f"source={intent.get('source')} intent={intent.get('intent')} "
+            f"evidence={len(ev)} next={intent.get('next_action')} "
+            f"competing={len(intent.get('competing_intents') or [])} "
+            f"conf={intent.get('confidence')}")
+
+
+def _route_accept() -> str:
+    r = semantic_router.route("今天谁发言最多")
+    return (f"accepted={r['accepted']} intent={r['intent']} score={r['score']} "
+            f"margin={r['margin']} reason={r['reason']}")
+
+
+def _route_scope_guard() -> str:
+    r = semantic_router.route("全集团谁发言最多")
+    return f"accepted={r['accepted']} reason={r['reason']} intent={r['intent']}"
+
+
+def _route_org_scope_all() -> str:
+    qs = ("全集团谁发言最多", "全公司谁发言最多", "集团里谁说话最多", "全集团谁最活跃")
+    results = [semantic_router.route(q) for q in qs]
+    accepted = sum(1 for r in results if r["accepted"])
+    by_scope = sum(1 for r in results if r["reason"] == "scope_conflict")
+    return f"accepted={accepted} scope_conflict={by_scope} total={len(qs)}"
+
+
+def _route_write_reject() -> str:
+    r = semantic_router.route("test构建")
+    return f"accepted={r['accepted']} reason={r['reason']}"
+
+
+def _route_ambiguous_abstain() -> str:
+    r = semantic_router.route("今天谁没发言最多")
+    return f"accepted={r['accepted']} reason={r['reason']}"
+
+
+def _route_unknown() -> str:
+    r = semantic_router.route("你好啊")
+    return f"accepted={r['accepted']} reason={r['reason']}"
+
+
+def _eval_vector_gate() -> str:
+    from evals.run_evals import evaluate, gate
+    rep = evaluate("vector")
+    problems = gate(rep, 0.9, 0.8)
+    min_p = min((m["precision"] for i, m in rep["metrics"].items()
+                 if i in semantic_router.SAFE_ROUTE_INTENTS and (m["tp"] + m["fp"])),
+                default=0.0)
+    return (f"wrong_accept={len(rep['wrong_accept'])} min_precision={min_p} "
+            f"abstain_ok={rep['abstain_ok']} problems={len(problems)}")
+
+
+def _calib_llm_no_evidence() -> str:
+    r = confidence.calibrate({"source": "llm", "confidence": 0.95, "evidence": [],
+                              "competing_intents": [], "ambiguity": {"type": "none"},
+                              "next_action": "commit"})
+    return f"score={r['score']} band={r['band']} clarify={r['should_clarify']}"
+
+
+def _calib_vector_uses_similarity() -> str:
+    r = confidence.calibrate({"source": "vector", "confidence": 0.82,
+                              "evidence": [], "competing_intents": [],
+                              "ambiguity": {"type": "none"}, "next_action": "commit"})
+    return f"score={r['score']} band={r['band']}"
+
+
+def _calib_route_disagree() -> str:
+    r = confidence.calibrate({"source": "llm", "confidence": 0.9,
+                              "evidence": [{"quote": "x", "supports": "y"}],
+                              "competing_intents": [],
+                              "ambiguity": {"type": "none"},
+                              "next_action": "commit"}, route_agreement="disagree")
+    return f"score={r['score']} band={r['band']}"
+
+
+def _calib_two_candidates() -> str:
+    r = confidence.calibrate({"source": "llm", "confidence": 0.8,
+                              "evidence": [{"quote": "x", "supports": "y"}],
+                              "competing_intents": [{"intent": "speaker_stats"},
+                                                    {"intent": "unspoken"}],
+                              "ambiguity": {"type": "none"},
+                              "next_action": "commit"})
+    return (f"score={r['score']} clarify={r['should_clarify']} "
+            f"candidates={r['candidates']}")
+
+
+def _handoff_cap() -> str:
+    reply_bot.reset_route_handoffs("cid", "张三")
+    reply_bot.note_route_handoff("cid", "张三", "t1")
+    reply_bot.note_route_handoff("cid", "张三", "t2")
+    return str(reply_bot.route_handoff_exhausted("cid", "张三"))
+
+
+def _handoff_reset() -> str:
+    reply_bot.reset_route_handoffs("cid", "李四")
+    reply_bot.note_route_handoff("cid", "李四", "t1")
+    reply_bot.reset_route_handoffs("cid", "李四")
+    return str(reply_bot.route_handoff_exhausted("cid", "李四"))
+
+
+def _question_repeat_cap() -> str:
+    for _ in range(reply_bot.ROUTE_MAX_HANDOFF + 1):
+        reply_bot.note_route_question("cid", "王五", "同一个问题")
+    return str(reply_bot.route_question_exhausted("cid", "王五", "同一个问题"))
+
+
+def _route_clarify_registers() -> str:
+    evt = {"conversation_id": "cid-clarify", "sender": "张三",
+           "sender_open_dingtalk_id": "oid-1"}
+    with patch.object(reply_bot, "send_clarify_card", AsyncMock(return_value="biz-1")), \
+            patch.object(reply_bot, "send_reply", AsyncMock()) as send:
+        ok = _run(reply_bot.route_clarify_flow(
+            evt, "今天谁没发言最多", ["speaker_stats", "unspoken"]))
+    pend = reply_bot.pending_clarifies.pop("cid-clarify", {})
+    return (f"ok={ok} options={pend.get('options')} "
+            f"biz={pend.get('biz_id')} replied={send.called}")
+
+
+def _intent_from_route_shape() -> str:
+    vr = semantic_router.route("今天谁发言最多")
+    intent = reply_bot._intent_from_route("今天谁发言最多", vr)
+    return (f"source={intent['source']} intent={intent['intent']} "
+            f"scope={intent['scope']} shape={intent['answer_shape']} "
+            f"next={intent['next_action']} evidence={len(intent['evidence'])}")
+
+
+def _embed_backend() -> str:
+    from agent_core import embeddings
+    return f"backend={embeddings.backend_name()} available={embeddings.available()}"
+
+
+def _embed_paraphrase_recall() -> str:
+    from evals.dataset import PARAPHRASE_CASES
+    hits = 0
+    backends: set[str] = set()
+    for case in PARAPHRASE_CASES:
+        r = semantic_router.route(case["q"])
+        backends.add(str(r.get("backend")))
+        if r["accepted"] and r["intent"] == case["intent"]:
+            hits += 1
+    return f"hits={hits}/{len(PARAPHRASE_CASES)} backends={sorted(backends)}"
+
+
+def _embed_paraphrase_abstain() -> str:
+    from evals.dataset import PARAPHRASE_ABSTAIN_CASES
+    wrong = [c["q"] for c in PARAPHRASE_ABSTAIN_CASES
+             if semantic_router.route(c["q"])["accepted"]]
+    return f"wrong_accept={len(wrong)}/{len(PARAPHRASE_ABSTAIN_CASES)}"
+
+
+def _route_dept_guard() -> str:
+    r = semantic_router.route("研发中心有多少人")
+    return f"accepted={r['accepted']} reason={r['reason']} intent={r['intent']}"
+
+
+def _embed_fallback_safe() -> str:
+    """把 embedding 后端强制关掉，验证降级路径仍然安全。"""
+    from agent_core import embeddings
+    from evals.dataset import GOLD_CASES
+    saved = embeddings.BACKEND
+    try:
+        embeddings.BACKEND = "none"
+        embeddings.reset()
+        semantic_router.reset_cache()
+        wrong = sum(1 for c in GOLD_CASES if c.get("expect_abstain")
+                    and semantic_router.route(c["q"])["accepted"])
+        base = semantic_router.route("今天谁发言最多")
+        para = semantic_router.route("今天谁聊得最嗨")
+        return (f"wrong_accept={wrong} base_accepted={base['accepted']} "
+                f"base_backend={base['backend']} para_accepted={para['accepted']}")
+    finally:
+        embeddings.BACKEND = saved
+        embeddings.reset()
+        semantic_router.reset_cache()
+
+
+def _rate_limit_daily_reset() -> str:
+    """reply_bot 层必须只做短冷却：长冷却会连带封停主模型（实测 7204s）。"""
+    class _Resp:
+        headers = {"x-ratelimit-reset": str(int((time.time() + 7200) * 1000))}
+
+    class _E(Exception):
+        response = _Resp()
+
+    exc = _E("Rate limit exceeded: free-models-per-day. Add 10 credits")
+    wait = reply_bot._rate_limit_wait_seconds(exc)
+    return (f"wait={wait} fixed={wait == reply_bot.MODEL_COOLDOWN} "
+            f"no_primary_block={wait <= 120}")
+
+
+def _gateway_backup_cooldown() -> str:
+    """备用模型每日额度耗尽时独立长冷却，且不得牵连主模型。"""
+    import model_gateway
+
+    model_gateway.reset_cooldown()
+    before = model_gateway.primary_is_cooling()
+
+    class _Resp:
+        headers = {"x-ratelimit-reset": str(int((time.time() + 7200) * 1000))}
+
+    class _E(Exception):
+        response = _Resp()
+
+    model_gateway._cool_backup(_E("Rate limit exceeded: free-models-per-day"))
+    return (f"backup_cooling={model_gateway.backup_is_cooling()} "
+            f"primary_cooling={model_gateway.primary_is_cooling()} "
+            f"before={before}")
+
+
+def _gateway_backup_reset_ignored() -> str:
+    """非每日额度的普通 429 仍按固定短冷却。"""
+    import model_gateway
+
+    model_gateway.reset_cooldown()
+    model_gateway._cool_backup(Exception("429 too many requests"))
+    cool = model_gateway.backup_is_cooling()
+    model_gateway.reset_cooldown()
+    return f"cooling={cool}"
+
+
+def _scope_self_cue_fixed() -> str:
+    """回归：含「我们/帮我」的 org 提问不得被判成 scope=self。"""
+    from agent_core.intent_layer import resolve_intent_decision
+
+    bad = []
+    for q, want in (("我们公司有多少人", "org"),
+                    ("帮我查一下公司有多少人", "org"),
+                    ("我的主管是谁", "self")):
+        vr = semantic_router.route(q)
+        intent = reply_bot._intent_from_route(q, vr) if vr["accepted"] else None
+        dec = resolve_intent_decision(q, intent)
+        if dec.scope != want:
+            bad.append(f"{q}={dec.scope}!={want}")
+        if dec.need_clarify and q.startswith(("我们", "帮我")):
+            bad.append(f"{q} 被强制澄清")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _count_speakers_day_offset() -> str:
+    """回归：统计日期必须按问题原文，「昨天」不得算成今天。"""
+    from chat_tools import _day_offset_from_text
+
+    bad = []
+    for q, want in (("昨天谁发言最多", -1), ("今天谁发言最多", 0),
+                    ("前天谁发言最多", -2), ("谁发言最多", None)):
+        got = _day_offset_from_text(q)
+        if got != want:
+            bad.append(f"{q}={got}!={want}")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _search_chat_cache_isolated() -> str:
+    """回归：search_chat 缓存键必须区分 question 与 intent_decision。"""
+    spec = reply_bot.TOOL_REGISTRY["search_chat"]
+    keys = set()
+    for q, it in (("今天谁发言最多", "speaker_stats"),
+                  ("最近群里聊了什么", "general"),
+                  ("我说了什么", "general")):
+        keys.add(spec["cache"]({"keyword": "", "days": 7},
+                               {"chat_id": "c1", "question": q,
+                                "intent_decision": {"intent": it}})[0])
+    return f"unique={len(keys)}/3"
+
+
+def _route_slots_not_empty() -> str:
+    """回归：只读统计类意图的 slots 不得为空（否则快路径被静默跳过）。"""
+    bad = []
+    for q in ("红包记录", "谁发了红包", "全集团多少人", "今天谁发言最多"):
+        vr = semantic_router.route(q)
+        if not vr["accepted"]:
+            continue
+        intent = reply_bot._intent_from_route(q, vr)
+        if not intent.get("slots"):
+            bad.append(f"{q}/{intent['intent']}")
+    return f"empty={len(bad)} {bad}"
+
+
+def _jenkins_log_owner_only() -> str:
+    """回归：jenkins_log 必须仅所有者可用。"""
+    denied = reply_bot.tool_denied("jenkins_log", {},
+                                   {"sender": "张三", "sender_id": "oid-normal"})
+    return (f"in_owner_only={'jenkins_log' in reply_bot.OWNER_ONLY_TOOLS} "
+            f"denied={bool(denied)}")
+
+
+def _sandbox_format_blocked() -> str:
+    """回归：format 字段里的属性/下标访问必须被拦（绕过 AST 属性校验）。"""
+    from agent_core import code_sandbox
+
+    bad = []
+    for code, should_block in (
+            ("result = '{0.__class__}'.format(1)", True),
+            ("result = '{0.__class__.__mro__[1].__subclasses__}'.format(1)", True),
+            ("result = '{0[__class__]}'.format(1)", True),
+            ("result = sum([1,2,3])", False),
+            ("result = '{0}'.format(1)", False)):
+        try:
+            code_sandbox.run(code, timeout=2)
+            blocked = False
+        except code_sandbox.CalculationError:
+            blocked = True
+        if blocked != should_block:
+            bad.append(f"{code[:40]}={blocked}")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _guard_normalization() -> str:
+    """回归：门禁不得被零宽字符/空格/全角绕过。"""
+    from agent_core.semantic_router import guard_reason
+
+    bad = []
+    for q in ("全集团谁发言最多", "全\u200b集团谁发言最多",
+              "全 集 团谁发言最多", "全集团谁发言最多"):
+        if guard_reason(q, "speaker_stats") != "scope_conflict":
+            bad.append(repr(q))
+    return f"bypassed={len(bad)} {bad}"
+
+
+def _embedding_recovers() -> str:
+    """回归：embedding 标记不可用后必须能在重试间隔后恢复。"""
+    from agent_core import embeddings
+
+    saved = embeddings.BACKEND
+    try:
+        embeddings.reset()
+        embeddings._mark_failed("回归测试模拟故障")
+        after_fail = embeddings.backend_name()
+        embeddings._FAILED_AT = time.time() - (embeddings.RETRY_INTERVAL + 10)
+        after_retry = embeddings.backend_name()
+        return f"after_fail={after_fail} after_retry={after_retry}"
+    finally:
+        embeddings.BACKEND = saved
+        embeddings.reset()
+
+
+def _product_link_gate() -> str:
+    """回归：product_link 不得抢答「怎么实现」类问题。"""
+    bad = []
+    for q, want in (("这个原型图怎么实现", False), ("蓝湖链接发我", True),
+                    ("设计稿在哪", True), ("今天谁发言最多", False)):
+        got = reply_bot._product_link_worth_answer(
+            q, {"source": "rule-fallback", "intent": "general"})
+        if got != want:
+            bad.append(f"{q}={got}")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _route_not_blocking() -> str:
+    """回归：路由必须走线程池，否则首次加载 embedding 会卡住事件循环。"""
+    src = open("reply_bot.py", encoding="utf-8").read()
+    return f"to_thread={'await asyncio.to_thread(semantic_route, question)' in src}"
+
+
+def _log_store_async() -> str:
+    """回归：日志写入必须入队，不能在事件循环里同步落库。"""
+    import time as _t
+
+    from agent_core import log_store
+
+    t0 = _t.perf_counter()
+    for i in range(200):
+        log_store.append_console(f"回归测试行 {i}")
+    per_item = (_t.perf_counter() - t0) / 200
+    log_store.flush(timeout=10)
+    return f"per_item_us={per_item * 1e6:.1f} async={per_item < 200e-6}"
+
+
+def _timeout_no_duplicate() -> str:
+    """回归：超时兜底不得在已发出回复后再发一条。"""
+    import message_delivery
+
+    message_delivery._SCOPE_SENT.clear()
+    empty = message_delivery.scope_has_sent("t-empty")
+    message_delivery._SCOPE_SENT["t-sent"] = 1
+    sent = message_delivery.scope_has_sent("t-sent")
+    message_delivery.forget_scope("t-sent")
+    cleaned = "t-sent" not in message_delivery._SCOPE_SENT
+    src = open("reply_bot.py", encoding="utf-8").read()
+    return (f"empty={empty} sent={sent} cleaned={cleaned} "
+            f"worker_guard={'scope_has_sent(tid)' in src}")
+
+
+def _rate_limit_ordinary() -> str:
+    """普通限流仍按 MODEL_COOLDOWN，不被误判成每日额度。"""
+    wait = reply_bot._rate_limit_wait_seconds(Exception("429 RateLimitError"))
+    return f"wait={wait} expected={reply_bot.MODEL_COOLDOWN}"
+
+
+def _redpacket_gate_live() -> str:
+    """回归：向量层命中 speaker_stats 时，redpacket 快路径必须被门禁拦下。"""
+    vr = semantic_router.route("今天谁发言最多")
+    intent = reply_bot._intent_from_route("今天谁发言最多", vr)
+    gate = reply_bot._model_allows_fast_path(
+        "redpacket", intent, intent.get("scope") or "")
+    return f"gate={gate} source={intent['source']} intent={intent['intent']}"
+
+
+def _fast_path_vector_blocks_wrong() -> str:
+    """向量层命中的意图不能放行任何白名单不匹配的快路径。"""
+    vr = semantic_router.route("今天谁发言最多")
+    intent = reply_bot._intent_from_route("今天谁发言最多", vr)
+    scope = intent.get("scope") or ""
+    blocked = sorted(name for name in
+                     ("redpacket", "whole_org", "top_leader", "group_owner", "unspoken")
+                     if not reply_bot._model_allows_fast_path(name, intent, scope))
+    return f"blocked={blocked}"
+
+
+def _fast_path_matrix() -> str:
+    """快路径门禁矩阵：vector 与 llm 同等受白名单约束，规则兜底保持 fail-open。"""
+    cases = [
+        ("vector", "speaker_stats", "redpacket", "group", False),
+        ("vector", "speaker_stats", "whole_org", "group", False),
+        ("vector", "speaker_stats", "top_leader", "group", False),
+        ("vector", "redpacket", "redpacket", "group", True),
+        ("vector", "whole_org", "whole_org", "org", True),
+        ("vector", "redpacket", "redpacket", "org", False),
+        ("llm", "speaker_stats", "redpacket", "group", False),
+        ("llm", "redpacket", "redpacket", "group", True),
+        ("rule-fallback", "speaker_stats", "redpacket", "group", True),
+        ("", "speaker_stats", "redpacket", "group", True),
+    ]
+    bad = []
+    for src, it, name, scope, want in cases:
+        got = reply_bot._model_allows_fast_path(
+            name, {"source": src, "intent": it}, scope)
+        if got != want:
+            bad.append(f"{src or '-'}/{it}/{name}/{scope}={got}!={want}")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _trusted_source_matrix() -> str:
+    """三处来源判定必须统一（fast_path / semantic / agent_intent）。"""
+    from agent_core.intent_source import is_trusted_source
+    from agent_core.semantic import resolve_semantic
+    import agent_intent
+
+    want = {"llm": True, "llm-fallback": True, "vector": True, "vector-x": True,
+            "rule-fallback": False, "rate-limit": False, "rule-prior": False,
+            "": False, None: False}
+    bad = []
+    for src, expect in want.items():
+        if is_trusted_source(src) != expect:
+            bad.append(f"is_trusted_source({src!r})={is_trusted_source(src)}!={expect}")
+        sem = resolve_semantic("今天谁发言最多", {"source": src, "intent": "speaker_stats",
+                                                "confidence": 0.9} if src else None)
+        if expect and sem.intent != "speaker_stats":
+            bad.append(f"resolve_semantic({src!r})={sem.intent}!=speaker_stats")
+        if not expect and sem.source != "rule-prior":
+            bad.append(f"resolve_semantic({src!r}).source={sem.source}!=rule-prior")
+    # 人员事实判定：vector 意图必须与 llm 同等生效
+    for src in ("llm", "vector"):
+        if agent_intent._is_person_fact_question(
+                "今天谁发言最多", {"source": src, "intent": "speaker_stats"}):
+            bad.append(f"_is_person_fact_question({src}/speaker_stats)=True")
+    if not agent_intent._is_person_fact_question(
+            "我主管是谁", {"source": "vector", "intent": "leader"}):
+        bad.append("_is_person_fact_question(vector/leader)=False")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def build_cases() -> list[Case]:
+    C = Case
+    return [
+        C("mr_cmd_standard", "标准合并命令识别",
+          "gitlab:mr:master-release:uat",
+          lambda: analyze_content("合并 master-release 到 uat").command,
+          match="eq", repro="python -c \"from agent_core.content_semantics import analyze_content; print(analyze_content('合并 master-release 到 uat').command)\""),
+        C("mr_cmd_variants", "7 种说法都识别成同一命令",
+          "ALL_OK", _mr_variants_actual, match="eq",
+          repro="见 tests/run_verified.py 中 _mr_variants_actual 的 7 条输入"),
+        C("mr_cmd_reject_ambiguous", "4 条易误判语句必须返回空命令",
+          "ALL_EMPTY", _mr_ambiguous_actual, match="eq",
+          repro="见 _mr_ambiguous_actual 的 4 条输入"),
+        C("mr_create_success", "新建 MR：走 POST 且带正确标题/不 squash/不删源分支",
+          "ok=True created=True", _mr_create_success,
+          repro="见 _mr_create_success（模拟 GitLab 返回）"),
+        C("mr_create_title_from_commit", "未指定标题时用源分支最新提交标题",
+          "title=fix(wms): 修 bug", _mr_create_success),
+        C("mr_create_no_squash", "创建 MR 时不开启 squash",
+          "squash=False", _mr_create_success),
+        C("mr_create_keep_source_branch", "创建 MR 时不删除源分支",
+          "remove_source=False", _mr_create_success),
+        C("mr_reuse_existing", "已有开放 MR 时复用且不发 POST",
+          "duplicate=True", _mr_reuse_existing),
+        C("mr_reuse_no_post", "复用路径不得调用 POST",
+          "post_called=False", _mr_reuse_existing),
+        C("mr_no_diff", "两分支无差异时返回 no_changes 且不报错",
+          "no_changes=True", _mr_no_diff),
+        C("mr_403_scope_hint", "403 时必须提示 token 需要 api 权限",
+          "api 权限", _mr_403),
+        C("mr_invalid_branch", "非法分支名（含空格）必须被拒",
+          "分支名不合法", _mr_invalid_branch),
+        C("mr_same_branch", "源目分支相同时必须被拒",
+          "相同", _mr_same_branch),
+        C("mr_already_exists_recheck", "POST 报 already exists 时回查并复用",
+          "duplicate=True", _mr_already_exists_recheck),
+        C("mr_title_override", "显式传入标题时覆盖提交标题",
+          "title=自定义标题", _mr_title_override, match="eq"),
+
+        C("stats_intent_priority", "意图=speaker_stats 时必须走全量统计",
+          "count_called=True", _stats_intent_routes),
+        C("stats_regex_fallback", "意图缺失时正则兜底仍走全量统计",
+          "count_called=True", _stats_regex_fallback),
+        C("stats_model_general_uses_rag", "意图=general 时不再用正则硬抢（信任模型）",
+          "rag_called=True", _stats_model_general_uses_rag),
+        C("stats_exclude_bots", "统计必须排除机器人发言",
+          "biubiubiu", _stats_excludes_bots_and_yesterday, match="not_contains"),
+        C("stats_exclude_bot_alias", "机器人别名 biubiu 也要排除",
+          "biubiu 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
+        C("stats_exclude_yesterday", "昨天的消息不计入今天",
+          "叶智强 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
+        C("stats_count_correct", "计数结果必须与输入一致",
+          "邹京龙 2 条", _stats_excludes_bots_and_yesterday),
+        C("stats_top_speaker", "必须给出发言最多的人",
+          "发言最多】邹京龙（2 条）", _stats_excludes_bots_and_yesterday),
+        C("stats_prompt_registered", "意图提示词/白名单/工具映射已登记 speaker_stats 与 time_of_day",
+          "speaker_stats=True time_of_day=True speaker_stats_allowed=True speaker_stats_tools=True",
+          _intent_prompt_contains_new_intents, match="eq"),
+
+        C("greet_intent_night", "意图=night 时必须把早安改掉",
+          "早安", _greet_intent_night, match="not_contains"),
+        C("greet_intent_night_result", "夜间改写后的问候词",
+          "晚上好呀", _greet_intent_night),
+        C("greet_intent_morning", "意图=morning 时必须把晚安改掉",
+          "晚安", _greet_intent_morning, match="not_contains"),
+        C("greet_intent_morning_result", "早间改写后的问候词",
+          "早上好呀", _greet_intent_morning),
+        C("greet_regex_fallback", "意图缺失时正则兜底仍能纠错",
+          "晚上好", _greet_regex_fallback_night),
+        C("greet_neutral_unchanged", "无时段线索时不得改写",
+          "早安呀，今天也要开心", _greet_neutral_unchanged, match="eq"),
+        C("greet_night_wins", "早晚词同时出现时以夜间为准",
+          "晚上好", _greet_night_wins_over_morning_cues),
+        C("greet_intent_overrides_regex", "意图与正则冲突时以意图为准",
+          "早上好呀", _greet_intent_overrides_regex),
+
+        C("history_roles", "历史只能以 user 角色注入",
+          "roles=system,user", _history_roles, match="eq"),
+        C("history_no_stale_prefix", "历史里不得再出现会被照抄的固定前缀",
+          "（历史回答，仅供参考，非事实来源）", _history_no_stale_prefix, match="not_contains"),
+        C("msgid_first_true", "messageId 首次出现返回 True",
+          "True", _msgid_first, match="eq"),
+        C("msgid_second_false", "messageId 重复出现返回 False",
+          "False", _msgid_second, match="eq"),
+        C("catchup_enqueues_missed", "漏投的 @ 消息必须被补投一次",
+          "1", _catchup_enqueues_missed, match="eq"),
+        C("catchup_skips_duplicate", "已处理的 messageId 不得重复补投",
+          "0", _catchup_skips_duplicate, match="eq"),
+        C("catchup_ignores_non_mention", "非 @ 消息不补投",
+          "0", _catchup_ignores_non_mention, match="eq"),
+
+        C("sandbox_globals_actionable", "globals 报错必须给出可执行提示",
+          "不能访问外部变量", _sandbox_globals),
+        C("sandbox_normal_calc", "正常计算必须可用",
+          "2", _sandbox_normal),
+
+        C("cli_success", "CLI 成功时输出 MR 链接且退出码 0",
+          "exit=0", _cli_success),
+        C("cli_success_url", "CLI 成功时必须打印链接",
+          MR_URL, _cli_success),
+        C("cli_error", "CLI 失败时退出码为 1",
+          "exit=1", _cli_error),
+
+        C("real_gitlab_mr_query", "真实 GitLab 只读查询 MR 1717",
+          "iid=1717", _real_gitlab_mr_query, kind=KIND_READONLY,
+          repro="需要 .env 中 GITLAB_TOKEN 具备 read_api 权限"),
+        C("real_group_roster", "真实群成员与机器人名单",
+          "ok=True", _real_group_roster, kind=KIND_READONLY,
+          repro="需要 dws CLI 已登录且有该群权限"),
+        C("real_dws_message_count", "真实群消息拉取条数",
+          "count=", _real_dws_message_count, kind=KIND_READONLY,
+          repro="需要 dws CLI 已登录且有该群权限"),
+        C("real_dws_message_nonempty", "真实群消息不得为空",
+          "count=0", _real_dws_message_count, match="not_contains", kind=KIND_READONLY),
+        C("real_stats_tool", "真实群发言统计端到端",
+          "【发言最多】", _stats_real_dws, kind=KIND_READONLY,
+          repro="需要 dws CLI 已登录；当天若真无人发言会如实 FAIL"),
+        C("real_llm_intent_speaker_stats", "真实意图模型把「谁发言最多」判成 speaker_stats",
+          "intent=speaker_stats", _real_llm_intent_speaker_stats, kind=KIND_READONLY,
+          repro="依赖外部模型额度；429/超时会如实记为 FAIL/ERROR"),
+        C("real_llm_intent_night_greeting", "真实意图模型把夜幕祝福判成 night",
+          "time_of_day=night", _real_llm_intent_night_greeting, kind=KIND_READONLY,
+          repro="依赖外部模型额度；429/超时会如实记为 FAIL/ERROR"),
+
+        C("prompt_structure", "新提示词必须包含推理/行动/规划/依据/硬约束各段",
+          "ALL_PRESENT", _prompt_structure, match="eq"),
+        C("intent_plan_ok", "意图阶段计划可转成执行计划且参数正确",
+          "need_tools=True tools=['search_chat'] args={'days': 1}",
+          _plan_from_intent_ok, match="eq"),
+        C("intent_plan_reject_write", "写操作工具必须被拒绝（防越权）",
+          "None", _plan_from_intent_rejects_write, match="eq"),
+        C("intent_plan_reject_unknown", "不存在的工具名必须整体放弃",
+          "None", _plan_from_intent_rejects_unknown, match="eq"),
+        C("intent_plan_reject_not_allowed", "不在本次允许清单内的工具必须放弃",
+          "None", _plan_from_intent_rejects_not_allowed, match="eq"),
+        C("run_plan_intent_decision", "回归：_run_plan 必须能拿到 intent_decision",
+          "obs=1 ctx_intent=speaker_stats", _run_plan_with_intent_decision, match="eq",
+          repro="曾因 _run_plan 缺 intent_decision 参数导致 NameError"),
+        C("norm_evidence_filters_fabricated", "编造的 quote 必须被丢弃",
+          "evidence=1", _norm_evidence_filters_fabricated),
+        C("norm_evidence_keeps_valid", "真实 quote 必须保留",
+          "conf=0.95", _norm_evidence_filters_fabricated),
+        C("norm_confidence_cap", "无依据时置信度上限 0.5",
+          "conf=0.5", _norm_confidence_cap_no_evidence),
+        C("norm_low_conf_downgrade", "置信度<0.5 不得直接 commit",
+          "next=ask_clarify", _norm_low_conf_downgrade),
+        C("norm_low_conf_need_clarify", "低置信必须置 need_clarify",
+          "need_clarify=True", _norm_low_conf_downgrade),
+        C("norm_invalid_next_action", "非法 next_action 必须被归一",
+          "next=commit", _norm_invalid_next_action, match="eq"),
+        C("norm_full_fields", "reasoning/sub_intents/competing/plan/ambiguity 全部解析",
+          "reasoning=True sub=1 competing=1 plan=1 amb=multi_intent",
+          _norm_full_fields, match="eq"),
+        C("real_llm_intent_evidence", "真实意图模型必须给出可核验依据与下一步动作",
+          "evidence=1", _real_llm_intent_has_evidence, kind=KIND_READONLY,
+          repro="依赖外部模型额度；无依据会被置信度上限规则压到 0.5 并如实 FAIL"),
+        C("real_llm_intent_next_action", "真实意图模型必须给出合法 next_action",
+          "next=commit", _real_llm_intent_has_evidence, kind=KIND_READONLY),
+
+        C("route_vector_accept", "向量层命中高频确定意图",
+          "accepted=True intent=speaker_stats", _route_accept),
+        C("route_vector_scope_guard", "范围冲突必须被拦下",
+          "accepted=False", _route_scope_guard),
+        C("route_org_scope_all_rejected", "4 条组织范围样本必须全部弃权",
+          "accepted=0", _route_org_scope_all),
+        C("route_org_scope_guard_live", "范围门禁必须真的生效（不能是死代码）",
+          "scope_conflict=", _route_org_scope_all),
+        C("route_vector_write_reject", "写操作绝不能被向量层放行",
+          "accepted=False", _route_write_reject),
+        C("route_vector_ambiguous", "歧义句必须弃权",
+          "accepted=False", _route_ambiguous_abstain),
+        C("route_vector_unknown", "无关闲聊必须弃权",
+          "accepted=False", _route_unknown),
+        C("eval_vector_no_wrong_accept", "评测：错误放行必须为 0",
+          "wrong_accept=0", _eval_vector_gate),
+        C("eval_vector_precision", "评测：白名单意图最低精确率 ≥ 0.9",
+          "min_precision=1.0", _eval_vector_gate),
+        C("eval_vector_gate_pass", "评测：门槛必须通过",
+          "problems=0", _eval_vector_gate),
+        C("calib_llm_no_evidence_cap", "无依据时置信度必须被压到 ≤0.5",
+          "score=0.5", _calib_llm_no_evidence),
+        C("calib_vector_uses_similarity", "向量层置信度直接取相似度",
+          "score=0.82 band=mid", _calib_vector_uses_similarity, match="eq"),
+        C("calib_route_disagree_cap", "向量层与模型不一致时必须压到 ≤0.6",
+          "score=0.6", _calib_route_disagree),
+        C("calib_two_candidates_clarify", "两个竞争意图且不够自信时必须澄清",
+          "clarify=True", _calib_two_candidates),
+        C("calib_candidates_listed", "澄清候选必须被列出",
+          "candidates=['speaker_stats', 'unspoken']", _calib_two_candidates),
+        C("handoff_cap_reached", "回退次数达上限后必须停止",
+          "True", _handoff_cap, match="eq"),
+        C("handoff_reset_clears", "新一轮必须重置回退计数",
+          "False", _handoff_reset, match="eq"),
+        C("question_repeat_cap", "同一问题反复路由必须被拦",
+          "True", _question_repeat_cap, match="eq"),
+        C("route_clarify_registers", "路由澄清必须挂起并带两个选项",
+          "ok=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 replied=True",
+          _route_clarify_registers, match="eq"),
+        C("route_clarify_sends", "路由澄清必须实际发出消息",
+          "replied=True", _route_clarify_registers),
+        C("intent_from_route_shape", "向量命中结果必须与模型意图同构",
+          "source=vector intent=speaker_stats scope=group shape=list "
+          "next=commit evidence=0", _intent_from_route_shape, match="eq"),
+        C("route_dept_scope_guard", "部门范围冲突必须被拦下（whole_org 口径不同）",
+          "accepted=False", _route_dept_guard),
+        C("route_dept_scope_reason", "部门范围冲突必须给出 dept_conflict 原因",
+          "reason=dept_conflict", _route_dept_guard),
+        C("embed_backend_active", "embedding 后端必须真实生效（不能是死代码）",
+          "available=True", _embed_backend),
+        C("embed_paraphrase_recall", "改写集必须被 embedding 覆盖（n-gram 做不到）",
+          "hits=16/16", _embed_paraphrase_recall),
+        C("embed_paraphrase_uses_embedding", "改写集必须真的走了 embedding 后端（local/api）",
+          "'local'", _embed_paraphrase_recall),
+        C("embed_paraphrase_no_wrong_accept", "改写对抗集错误放行必须为 0",
+          "wrong_accept=0/5", _embed_paraphrase_abstain, match="eq"),
+        C("embed_fallback_no_wrong_accept", "embedding 不可用时错误放行仍须为 0",
+          "wrong_accept=0", _embed_fallback_safe),
+        C("embed_fallback_ngram", "embedding 不可用时必须自动回退 n-gram",
+          "base_backend=ngram", _embed_fallback_safe),
+        C("embed_fallback_still_routes", "embedding 不可用时高频问法仍须命中",
+          "base_accepted=True", _embed_fallback_safe),
+        C("embed_fallback_loses_paraphrase", "回退后改写句不再命中（如实反映代价）",
+          "para_accepted=False", _embed_fallback_safe),
+        C("rate_limit_daily_reset_wait", "reply_bot 层只做短冷却，长冷却会封停主模型",
+          "fixed=True no_primary_block=True", _rate_limit_daily_reset),
+        C("gateway_backup_cooldown_isolated", "备用额度耗尽必须独立冷却且不牵连主模型",
+          "backup_cooling=True primary_cooling=False before=False",
+          _gateway_backup_cooldown, match="eq"),
+        C("gateway_backup_ordinary_short", "普通 429 备用模型仍走短冷却",
+          "cooling=True", _gateway_backup_reset_ignored),
+        C("rate_limit_ordinary_cooldown", "普通 429 仍按固定冷却，不受影响",
+          "wait=60 expected=60", _rate_limit_ordinary, match="eq"),
+        C("redpacket_gate_blocks_speaker_stats",
+          "回归：问「谁发言最多」绝不能走红包快路径",
+          "gate=False source=vector intent=speaker_stats", _redpacket_gate_live,
+          match="eq"),
+        C("fast_path_vector_blocks_wrong",
+          "向量层意图不得放行白名单不匹配的快路径",
+          "blocked=['group_owner', 'redpacket', 'top_leader', 'unspoken', 'whole_org']",
+          _fast_path_vector_blocks_wrong, match="eq"),
+        C("fast_path_matrix_consistent", "快路径门禁矩阵必须全部符合预期",
+          "mismatch=0 []", _fast_path_matrix, match="eq"),
+        C("trusted_source_unified", "三处来源判定必须统一，vector 与 llm 同等可信",
+          "mismatch=0 []", _trusted_source_matrix, match="eq"),
+        C("scope_self_cue_fixed", "回归：含「我们/帮我」的 org 提问不得判成 self",
+          "mismatch=0 []", _scope_self_cue_fixed, match="eq"),
+        C("count_speakers_day_offset", "回归：统计日期必须按问题原文",
+          "mismatch=0 []", _count_speakers_day_offset, match="eq"),
+        C("search_chat_cache_isolated", "回归：缓存键必须区分 question 与 intent",
+          "unique=3/3", _search_chat_cache_isolated, match="eq"),
+        C("route_slots_not_empty", "回归：统计类意图 slots 不得为空",
+          "empty=0 []", _route_slots_not_empty, match="eq"),
+        C("jenkins_log_owner_only", "回归：jenkins_log 必须仅所有者可用",
+          "in_owner_only=True denied=True", _jenkins_log_owner_only, match="eq"),
+        C("sandbox_format_blocked", "回归：format 属性访问必须被拦",
+          "mismatch=0 []", _sandbox_format_blocked, match="eq"),
+        C("guard_normalization", "回归：门禁不得被零宽/空格/全角绕过",
+          "bypassed=0 []", _guard_normalization, match="eq"),
+        C("embedding_recovers", "回归：embedding 失败后必须可恢复",
+          "after_fail=none", _embedding_recovers),
+        C("embedding_recovers_after_retry", "回归：重试间隔后必须恢复",
+          "after_retry=local", _embedding_recovers),
+        C("product_link_gate", "回归：product_link 不得抢答「怎么实现」",
+          "mismatch=0 []", _product_link_gate, match="eq"),
+        C("route_not_blocking", "回归：路由必须走线程池，不阻塞事件循环",
+          "to_thread=True", _route_not_blocking, match="eq"),
+        C("log_store_async", "回归：日志写入必须入队",
+          "async=True", _log_store_async),
+        C("timeout_no_duplicate", "回归：超时兜底不得重复回复",
+          "empty=False sent=True cleaned=True worker_guard=True",
+          _timeout_no_duplicate, match="eq"),
+
+        C("notrun_real_mr_create", "真实创建 MR（有写副作用）",
+          "未执行", None, kind=KIND_WRITE,
+          skip_reason="会在 GitLab 真实创建 MR，属于写操作，本次不执行，未验证"),
+        C("notrun_real_group_send", "真实向群里发消息（有副作用）",
+          "未执行", None, kind=KIND_WRITE,
+          skip_reason="会向真实群发送消息打扰他人，本次不执行，未验证"),
+        C("notrun_real_jenkins_build", "真实触发 Jenkins 构建（有副作用）",
+          "未执行", None, kind=KIND_WRITE,
+          skip_reason="会触发真实构建流水线，本次不执行，未验证"),
+        C("notrun_real_card_callback", "真实卡片交互回调（有副作用）",
+          "未执行", None, kind=KIND_WRITE,
+          skip_reason="需要真人在钉钉点击卡片，本次不执行，未验证"),
+    ]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="证据化测试运行器")
+    parser.add_argument("--kinds", default="", help="逗号分隔：unit,integration-readonly,integration-write")
+    parser.add_argument("--report", default="", help="把 Markdown 报告写入该路径")
+    parser.add_argument("--quiet", action="store_true", help="只打印失败项与汇总")
+    args = parser.parse_args()
+
+    kinds = {k.strip() for k in args.kinds.split(",") if k.strip()} or None
+    cases = build_cases()
+    results = run_cases(cases, kinds)
+    report = render_report(results)
+
+    if args.report:
+        with open(args.report, "w", encoding="utf-8") as fh:
+            fh.write(report)
+        print(f"[REPORT] 已写入 {args.report}")
+
+    if args.quiet:
+        for r in results:
+            if r.status in ("FAIL", "ERROR", STATUS_NOT_RUN):
+                print(f"[{r.status}] {r.case.name}: 预期={r.case.expected} 实际={r.actual}"
+                      + (f" 错误={r.error}" if r.error else ""))
+    else:
+        print(report)
+
+    blocking = has_blocking_failure(results)
+    print(f"\n[SUMMARY] 共 {len(results)} 个用例，"
+          f"FAIL/ERROR={'有' if blocking else '无'}；NOT_RUN 不计入通过。")
+    return 1 if blocking else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

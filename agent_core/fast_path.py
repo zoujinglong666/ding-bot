@@ -2,6 +2,8 @@
 """快路径门禁：只消费结构化语义，不解释用户原文。"""
 from __future__ import annotations
 
+from agent_core.intent_source import is_trusted_source
+
 FAST_PATH_MODEL_INTENTS: dict[str, set[str]] = {
     "product_link": {"document_qa", "knowledge", "action", "general"},
     "group_owner": {"role_members", "person_profile", "general", "knowledge", "group_members"},
@@ -40,7 +42,10 @@ def model_allows_fast_path(
         return False
     if not intent_decision:
         return True
-    if not str(intent_decision.get("source") or "").startswith("llm"):
+    # 可信来源（意图模型 / 向量路由层）必须过白名单；
+    # 否则「今天谁发言最多」会被 redpacket 等快路径当成非模型结果无条件放行而答错。
+    # 其余来源（rule-fallback / rate-limit 等）仍 fail-open，交由各自 handler 自行判断。
+    if not is_trusted_source(intent_decision.get("source")):
         return True
     allowed = FAST_PATH_MODEL_INTENTS.get(name)
     if not allowed:

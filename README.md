@@ -25,6 +25,45 @@ python -X utf8 -u reply_bot.py
 
 运行后可通过 `health.json` 查看心跳；日志统一写入 SQLite 数据库 `agent_logs.sqlite`，不再生成文本文件日志。
 
+事件流偶发漏投时，机器人每 30 秒回看最近 120 秒的群历史，自动补投被漏掉的 `@机器人` 消息；事件流与补偿共用 `messageId` 去重，不会重复回复。可通过 `MISSED_MSG_CATCHUP_SECONDS` / `MISSED_MSG_LOOKBACK_SECONDS` 调整。
+
+## 测试流程（证据化）
+
+`tests/run_verified.py` 是主入口：每个用例显式声明**预期值**，运行后记录**实际值**，逐条对比并输出 Markdown 报告。
+
+```bash
+python -X utf8 tests/run_verified.py --report tests/verified_report.md
+python -X utf8 tests/run_verified.py --kinds unit --quiet
+```
+
+规则：
+
+- 存在 FAIL / ERROR 时退出码为 1，不允许「跑不起来也算过」。
+- 有副作用的用例（真实创建 MR、真实发群消息、真实触发构建、卡片回调）显式登记为 `NOT_RUN`，**不计入通过**，报告里单列「未验证项」。
+- 用例分三类：`unit`（模拟外部 IO）、`integration-readonly`（真实只读调用 DWS/GitLab/意图模型）、`integration-write`（默认不执行）。
+- 失败项必须带场景、预期、实际、错误、复现步骤和 traceback。
+
+原有 `python -m unittest discover -s tests` 仍然保留，用于快速回归。
+
+## GitLab 合并请求
+
+管理员在群里发送以下命令即可创建 MR，机器人会把链接回发到当前群（重复发送会复用已打开的 MR，不会重复创建）：
+
+```text
+合并 master-release 到 uat
+帮我把 master-release 合并到 uat
+MR master-release -> uat
+```
+
+也可以直接在终端执行，输出 MR 链接：
+
+```bash
+python -X utf8 gitlab_merge_cli.py
+python -X utf8 gitlab_merge_cli.py master-release uat
+```
+
+前提：`GITLAB_TOKEN` 具备 `api` 权限（`read_api` 只能检索，无法创建 MR）；`GITLAB_PROJECT` 指向目标仓库。可选 `GITLAB_MR_SOURCE_BRANCH` / `GITLAB_MR_TARGET_BRANCH` 覆盖默认分支。
+
 ## 日志查询
 
 ```sql
@@ -53,7 +92,7 @@ SELECT ts, tool, ok, reason FROM write_audits ORDER BY id DESC LIMIT 100;
 - `agent_intent.py`：意图识别与结构化槽位
 - `agent_planning.py`：工具规划
 - `pipeline_service.py`：GitLab 提交轮询、提交播报、Jenkins 构建
-- `gitlab_tools.py` / `commit_review.py`：代码检索与提交审查
+- `gitlab_tools.py` / `gitlab_merge_cli.py` / `commit_review.py`：代码检索、合并请求创建与提交审查
 - `media_tools.py` / `message_delivery.py`：图片生成与 webhook 投递
 
 ## 双模型与限流

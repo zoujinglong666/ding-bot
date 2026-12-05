@@ -12,7 +12,12 @@ SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
 
 _GROUP_CUES = re.compile(r"(本群|当前群|群里|群内|群成员|这个群|咱们群|本群成员)")
 _ORG_CUES = re.compile(r"(全集团|全公司|全员|整个集团|整个公司|集团全体)")
-_SELF_CUES = re.compile(r"(我的|本人|我自己|我)")
+# 只认「明确指向提问者本人」的措辞。
+# 裸「我」会把「我们公司有多少人」「帮我查一下公司多少人」判成 scope=self，
+# 覆盖模型/向量层给出的 org，导致路由正确却被强制澄清（实测复现）。
+# 「我们/帮我/我帮」等是动作或群体主语，不指向本人，一律不算 self。
+_SELF_CUES = re.compile(r"(我的|本人|我自己|我本人|我自己本人)")
+_SELF_NEGATIVE = re.compile(r"(我们|帮我|我帮|给我|我看看|我查|我想|我要|我先)")
 _DEPT_CUES = re.compile(r"(部门|中心|事业部|研发|财务|人力资源|运营|供应链|采购|产品中心|数据信息)")
 _EXTERNAL_CUES = re.compile(r"(网上|联网|百度|谷歌|搜索|天气|股价|新闻)")
 
@@ -93,6 +98,15 @@ def intent_layer_enabled() -> bool:
     return os.getenv("INTENT_LAYER_ENABLED", "1") != "0"
 
 
+def _self_cue_hit(text: str) -> bool:
+    """是否明确指向提问者本人（排除「我们/帮我」这类群体或动作主语）。"""
+    q = text or ""
+    if not _SELF_CUES.search(q):
+        return False
+    # 去掉群体/动作主语后再判断，避免「我们公司」「帮我查」被当成 self
+    return bool(_SELF_CUES.search(_SELF_NEGATIVE.sub("", q)))
+
+
 def _goal_scope(goal: str) -> str:
     if _GROUP_CUES.search(goal):
         return "group"
@@ -106,21 +120,25 @@ def _goal_scope(goal: str) -> str:
 
 
 def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) -> str:
-    """问题原文优先，goal 次之，模型 scope 兜底。"""
+    """问题原文范围词优先；无范围词时用模型 scope，最后按意图常量兜底。
+
+    修复前的两个问题：
+    1. 裸「我」把「我们公司有多少人」判成 self，覆盖模型/向量层的 org，
+       路由正确却被强制澄清（实测复现）。
+    2. 无范围词时回退 goal，而「我的主管是谁」的 goal 常写成「查询…的部门」，
+       会误判成 dept。
+    """
     q = question or ""
     if _GROUP_CUES.search(q):
         return "group"
     if _ORG_CUES.search(q):
         return "org"
-    if _SELF_CUES.search(q):
+    if _self_cue_hit(q):
         return "self"
     if _DEPT_CUES.search(q):
         return "dept"
     if _EXTERNAL_CUES.search(q):
         return "external"
-    goal_scope = _goal_scope(goal)
-    if goal_scope:
-        return goal_scope
     if model_scope in SCOPES and model_scope != "unknown":
         return model_scope
     return _INTENT_SCOPE.get(raw_intent, "unknown")

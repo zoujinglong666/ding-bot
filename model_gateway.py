@@ -43,10 +43,15 @@ def _is_rate_limit(exc: BaseException) -> bool:
 
 
 _primary_block_until = 0.0
+_backup_block_until = 0.0
 
 
 def primary_is_cooling() -> bool:
     return time.time() < _primary_block_until
+
+
+def backup_is_cooling() -> bool:
+    return time.time() < _backup_block_until
 
 
 def _cool_primary(seconds: int) -> None:
@@ -55,10 +60,50 @@ def _cool_primary(seconds: int) -> None:
     print(f"[MODEL] 主模型限流，冷却 {seconds}s，期间直接走备用模型")
 
 
+def _reset_wait_seconds(exc: BaseException, default: int) -> int:
+    """从 429 响应头读 X-RateLimit-Reset（秒或毫秒 epoch），等到额度重置。
+
+    免费模型每日额度耗尽时，固定冷却 60s 会让同一天反复发请求拿 429。
+    上限 6h，防止响应头异常导致整天不可用。
+    """
+    text = str(exc or "").lower()
+    if "free-models-per-day" not in text and "daily" not in text:
+        return default
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    reset = None
+    try:
+        reset = headers.get("x-ratelimit-reset") or headers.get("X-RateLimit-Reset")
+    except (AttributeError, TypeError):
+        return default
+    if not reset:
+        return default
+    try:
+        value = float(reset)
+        if value > 1e12:
+            value /= 1000.0
+        wait = int(value - time.time()) + 5
+        if wait > 0:
+            return min(wait, 6 * 3600)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
+
+
+def _cool_backup(exc: BaseException) -> None:
+    """备用模型独立冷却：每日额度耗尽时等到重置，不牵连主模型。"""
+    global _backup_block_until
+    default = int(_cfg("MODEL_COOLDOWN_SECONDS", "60") or 60)
+    wait = _reset_wait_seconds(exc, default)
+    _backup_block_until = time.time() + max(1, wait)
+    print(f"[MODEL] 备用模型限流，冷却 {wait}s（期间只用主模型）")
+
+
 def reset_cooldown() -> None:
     """仅供测试与运维手动复位。"""
-    global _primary_block_until
+    global _primary_block_until, _backup_block_until
     _primary_block_until = 0.0
+    _backup_block_until = 0.0
 
 
 def _pass_through_messages(messages: Any) -> Any:
@@ -118,11 +163,20 @@ class _FailoverCompletions:
                 print(f"[MODEL] 主模型 429，切换备用: {gw.backup_model}")
         if not gw.backup:
             raise RuntimeError("模型不可用：主模型限流且未配置 OPENROUTER_API_KEY")
-        return await gw.backup.chat.completions.create(
-            model=gw.backup_model,
-            messages=_pass_through_messages(messages),
-            **_backup_kwargs(kwargs),
-        )
+        if backup_is_cooling():
+            raise RuntimeError("模型不可用：主模型限流冷却中，备用模型额度已用尽")
+        try:
+            return await gw.backup.chat.completions.create(
+                model=gw.backup_model,
+                messages=_pass_through_messages(messages),
+                **_backup_kwargs(kwargs),
+            )
+        except Exception as exc:
+            if _is_rate_limit(exc):
+                # 备用模型独立冷却。此前 reply_bot 层的长冷却会连带封停主模型，
+                # 让主模型恢复后仍不可用（实测 7204s）。
+                _cool_backup(exc)
+            raise
 
 
 _UNSET = object()

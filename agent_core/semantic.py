@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from agent_core.intent_source import is_trusted_source
 from agent_core.rules import rule_hits
 
 _MODEL_PERSON_INTENTS = {
@@ -46,13 +47,15 @@ class SemanticDecision:
 
     @property
     def is_model(self) -> bool:
-        return self.source.startswith("llm")
+        return is_trusted_source(self.source)
 
     @property
     def is_person_fact(self) -> bool:
+        # 非可信来源（规则先验/兜底）的意图只是猜测，不能当作人员事实判定的依据；
+        # 此前两个分支完全相同，等于把规则猜测当模型结论。
         if self.is_model:
             return self.intent in _MODEL_PERSON_INTENTS
-        return self.intent in _MODEL_PERSON_INTENTS
+        return False
 
 
 def infer_intent_from_rules(hits: list[str]) -> str:
@@ -66,7 +69,7 @@ def infer_intent_from_rules(hits: list[str]) -> str:
 def resolve_semantic(question: str, intent_result: dict | None = None) -> SemanticDecision:
     """同步版：主链路已有意图识别结果时直接转换，不再重复调模型。"""
     hits = rule_hits(question)
-    if intent_result and str(intent_result.get("source") or "").startswith("llm"):
+    if intent_result and is_trusted_source(intent_result.get("source")):
         return SemanticDecision.from_intent_result(intent_result, hits)
     return SemanticDecision(
         intent=infer_intent_from_rules(hits),

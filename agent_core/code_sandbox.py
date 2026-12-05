@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import builtins
 import queue
+import re
 import sys
 import threading
 from typing import Any
@@ -59,6 +60,27 @@ class _StepExceeded(Exception):
     pass
 
 
+_FORMAT_ATTRS = frozenset({"format", "format_map"})
+# format 字符串里的属性/下标访问不经过 AST 的 ast.Attribute 校验，
+# 运行时可取到 __class__/__mro__/__subclasses__（实测可枚举 69 个子类）。
+# 覆盖 '{0.__class__}'、'{0[__class__]}'、'{0.__init__.__globals__}' 等形态。
+_FORMAT_FIELD_RE = re.compile(r"\{[^{}]*(\.|__)[^{}]*\}")
+
+
+def _format_templates(node: ast.Call) -> list[str]:
+    """取 format/format_map 的格式串：接收者常量 + 首个字符串参数。"""
+    out: list[str] = []
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        recv = func.value
+        if isinstance(recv, ast.Constant) and isinstance(recv.value, str):
+            out.append(recv.value)
+    for arg in node.args:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            out.append(arg.value)
+    return out
+
+
 def _validate(tree: ast.AST) -> None:
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -71,6 +93,13 @@ def _validate(tree: ast.AST) -> None:
                     raise CalculationError(
                         f"不允许导入 {root or '空模块'}；"
                         f"仅允许：{', '.join(sorted(ALLOWED_MODULES))}")
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in _FORMAT_ATTRS:
+            for template in _format_templates(node):
+                if _FORMAT_FIELD_RE.search(template):
+                    raise CalculationError(
+                        f"禁止在 format 字段里做属性/下标访问（会绕过沙箱属性校验）："
+                        f"{template[:60]}")
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("__") and node.attr.endswith("__"):
                 raise CalculationError(f"禁止访问特殊属性 {node.attr}")
@@ -171,5 +200,9 @@ def run(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
         if isinstance(value, _StepExceeded):
             raise CalculationError(
                 f"执行步数超过 {MAX_STEPS}，已中止（检查是否有死循环）")
+        if isinstance(value, NameError) and "globals" in str(value):
+            raise CalculationError(
+                "计算代码不能访问外部变量或 globals；"
+                "请把上一步工具结果里的数字/名单原样写进 code 再计算")
         raise value
     return str(value)

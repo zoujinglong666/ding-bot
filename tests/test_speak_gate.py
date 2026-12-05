@@ -175,6 +175,9 @@ class SpeakGateTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["action"], sg.SPEAK)
         self.assertEqual(rows[0]["trigger_kind"], "message")
+        # 日志写入已异步化（避免阻塞事件循环），查库前必须先 flush 落库。
+        from agent_core import log_store
+        self.assertTrue(log_store.flush(timeout=5), "日志队列未在 5s 内落库完成")
         with sqlite3.connect(self.tmp_log) as conn:
             n = conn.execute(
                 "SELECT COUNT(*) FROM journal_events WHERE event='speak_gate.decision'"

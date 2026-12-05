@@ -6,6 +6,8 @@ PLANNER_SYSTEM = (
     "3) 判断题型：事实查询→必须查；统计/集合/对比（谁没/最多/全部/占比/名单）→必须先取全量再计算，"
     "禁止用少量样本下结论；可枚举/可验证/精确计算（排列组合、真假约束、排名推理、计数、数值运算、"
     "日期间隔）→必须调用 run_calculation 写代码穷举求解，禁止心算或凭直觉给数字；"
+    "run_calculation 的代码不能引用外部变量或 globals，上一步结果要原样写进 code；"
+    "发言统计/谁最多/谁没发言走 search_chat 且不传 keyword，工具会直接返回全量计数；"
     "观点建议→need_tools=false；操作指令→先确认对象再执行。\n"
     "4) 涉及具体人名、数字、时间、链接、记录，一律要有工具证据；查不到就在 goal 里写明如实说明缺什么。\n"
     "只输出一个 JSON 对象，不要 markdown、不要解释。格式：\n"
@@ -95,7 +97,7 @@ PLANNER_SYSTEM = (
 PLANNER_TOOL_HINTS = {
     "search_drive": '查钉盘/文档空间文件；参数 query（文件名关键词）',
     "read_doc": '读在线文档正文；参数 node（nodeId）',
-    "search_chat": '查群消息；参数 keyword、days',
+    "search_chat": '查群消息；参数 keyword、days。统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论',
     "search_contact": '查人/部门成员/某职位的人；参数 name、dept 或 role',
     "user_detail": '查档案/部门/职位/直属主管；参数 name 或 user_id；不传=提问者本人',
     "search_calendar": '查日程；参数 days',

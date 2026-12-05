@@ -32,10 +32,14 @@ def find_dws() -> list[str]:
 
 
 class TTLLRUCache:
-    """进程内 LRU + TTL 缓存（上限 500 条，[CACHE] 日志可观测）"""
+    """进程内 LRU + TTL 缓存（上限 500 条，[CACHE] 日志可观测）
+
+    TTL 用 time.monotonic()：墙上时钟被 NTP 回拨或手动改时间时，
+    用 time.time() 会让已过期条目继续存活或让未过期条目提前失效。
+    """
 
     def __init__(self, maxsize: int = 500):
-        self._data: OrderedDict = OrderedDict()  # key -> (过期时间戳, 值)
+        self._data: OrderedDict = OrderedDict()  # key -> (过期单调时间戳, 值)
         self._maxsize = maxsize
         self.hits = 0
         self.misses = 0
@@ -46,7 +50,7 @@ class TTLLRUCache:
             self.misses += 1
             return None
         expire, value = item
-        if expire < time.time():
+        if expire < time.monotonic():
             del self._data[key]
             self.misses += 1
             return None
@@ -55,7 +59,7 @@ class TTLLRUCache:
         return value
 
     def set(self, key, value, ttl: int):
-        self._data[key] = (time.time() + ttl, value)
+        self._data[key] = (time.monotonic() + ttl, value)
         self._data.move_to_end(key)
         while len(self._data) > self._maxsize:
             self._data.popitem(last=False)
@@ -113,10 +117,22 @@ async def run_dws(args: list[str], timeout: int = 60) -> str:
     except Exception:
         await _kill_proc(proc)
         raise
-    out = stdout.decode("utf-8", "replace")
+    out = _decode(stdout)
     if not out.strip():
-        out = stderr.decode("utf-8", "replace")
+        out = _decode(stderr)
     return out
+
+
+def _decode(raw: bytes) -> str:
+    """优先 UTF-8，失败回退 GBK（Windows 中文控制台输出），避免整段变问号。"""
+    if not raw:
+        return ""
+    for enc in ("utf-8", "gbk", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
 
 
 async def run_dws_json(args: list[str], timeout: int = 60) -> dict | None:

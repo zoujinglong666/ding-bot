@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+"""示例相似度路由层（阶段 B + embedding 升级）。
+
+分层决策（实测数据支撑，见 evals/ 与 tests/run_verified.py）：
+1. 字符 n-gram 相似度先行：命中即放行，零模型开销。
+2. n-gram 未命中时用 embedding 相似度补充（fastembed + bge-small-zh-v1.5）。
+   实测在「n-gram 覆盖不到的改写句」上召回从 3/16 提升到 16/16。
+3. 三道安全门禁（非语义猜测，命中即弃权）：
+   - 组织范围冲突：问全集团却只能按本群统计 → 会答错
+   - 部门范围冲突：问某部门人数却按全集团口径回答 → 会答错
+   - 否定+极值歧义：「谁没发言最多」同时像两个意图
+4. 负例门禁：正例相似度减去「该意图的对抗负例」相似度必须留出间隔，
+   否则说明这句话更像负例，不放行。
+
+为什么不用纯 embedding 替换 n-gram：
+    实测纯 embedding 在黄金集上有 5 条错误放行（组织范围冲突 4 条 +「群主是谁」），
+    而 n-gram + 门禁的错误放行为 0。embedding 只作为「补充召回」，
+    决策仍必须通过同一套门禁，因此错误放行保持为 0。
+
+为什么不用对比式打分（pos - neg 直接作为分数）：
+    实测错误放行飙到 14~18 条，且正确数下降，已放弃。
+
+相似度直接作为置信度来源（模型自报置信度不可靠）。
+"""
+from __future__ import annotations
+
+import os
+import re
+import threading
+
+from agent_core import embeddings
+
+_TOKEN_RE = re.compile(r"[\u4e00-\u9fa5A-Za-z0-9]+")
+
+# 只放行「只读 + 槽位简单 + 误判代价低」的意图
+SAFE_ROUTE_INTENTS = frozenset({
+    "speaker_stats", "unspoken", "group_members", "whole_org", "redpacket", "code_qa",
+})
+
+ROUTE_EXAMPLES: dict[str, tuple[str, ...]] = {
+    "speaker_stats": (
+        "今天谁发言最多", "谁说话最多", "发言量排名", "每个人发言几条",
+        "今天发言统计", "谁最活跃", "统计一下大家的发言数", "谁发的消息最多",
+    ),
+    "unspoken": (
+        "今天谁没发言", "谁没说话", "谁在潜水", "谁没冒泡",
+        "有谁没发言", "哪些人一直没说话", "今天谁没冒泡",
+    ),
+    "group_members": (
+        "群里几个人", "本群多少人", "群里有谁", "这个群多少人",
+        "群成员有哪些", "当前群一共多少人", "这个群里都有谁",
+    ),
+    "whole_org": (
+        "全集团多少人", "全公司有多少人", "全员名单", "公司一共多少人",
+        "整个集团有多少人", "全公司人数",
+    ),
+    "redpacket": (
+        "谁发了红包", "红包记录", "今天谁发红包", "红包统计",
+        "群里谁发过红包", "红包名单",
+    ),
+    "code_qa": (
+        "PlusTable 怎么用", "PlusTable 分页参数怎么配", "v-hasPermi 用法",
+        "DataSelect 怎么配置", "公共组件有哪些", "PlusPage 怎么用",
+    ),
+}
+
+# 对抗负例：与正例语义相近但「绝不能放行」的句子。
+# 用于负例门禁：若问题与某意图负例的相似度逼近正例相似度，说明它更像负例。
+ROUTE_NEGATIVES: dict[str, tuple[str, ...]] = {
+    "speaker_stats": ("今天谁没发言", "谁在潜水", "全集团谁发言最多",
+                      "全公司谁发言最多"),
+    "unspoken": ("今天谁发言最多", "谁说话最多"),
+    "group_members": ("全集团多少人", "群主是谁", "全公司有多少人"),
+    "whole_org": ("群里几个人", "本群多少人"),
+    "redpacket": ("今天谁发言最多",),
+    "code_qa": ("今天谁发言最多", "test构建"),
+}
+
+ACCEPT_THRESHOLD = float(os.getenv("ROUTE_ACCEPT_THRESHOLD", "0.5"))
+MARGIN_THRESHOLD = float(os.getenv("ROUTE_MARGIN_THRESHOLD", "0.06"))
+
+# embedding 层阈值：实测在 64 条黄金集 + 21 条改写集上扫描得出，
+# 该组参数下错误放行为 0 且改写集召回 16/16。
+EMBED_ACCEPT_THRESHOLD = float(os.getenv("ROUTE_EMBED_ACCEPT", "0.62"))
+EMBED_MARGIN_THRESHOLD = float(os.getenv("ROUTE_EMBED_MARGIN", "0.01"))
+EMBED_NEG_GAP = float(os.getenv("ROUTE_EMBED_NEG_GAP", "0.01"))
+
+# ---- 安全门禁（不是语义猜测）----
+# 相似度分不清「群里谁发言最多」和「全集团谁发言最多」，但后者若被放行，
+# 工具只会按本群统计，会给出错误答案——这类错误必须由门禁拦掉。
+_ORG_SCOPE_MARKERS = ("全集团", "集团", "全公司", "整个公司", "全员", "全企业", "总部")
+_GROUP_SCOPED_INTENTS = frozenset({
+    "speaker_stats", "unspoken", "group_members", "redpacket",
+})
+# whole_org 是全集团口径；问某部门/团队人数是另一个意图（工具也不同）
+_DEPT_SCOPE_MARKERS = ("研发中心", "研发部", "事业部", "部门", "中心",
+                       "小组", "团队", "组里")
+_NEGATION_MARKERS = ("没", "未", "不", "无")
+_EXTREME_MARKERS = ("最多", "最活跃", "最", "排名", "第一")
+_POLARITY_INTENTS = frozenset({"speaker_stats", "unspoken"})
+
+_VEC_LOCK = threading.Lock()
+_EX_VECS: dict[str, list[tuple[str, tuple[float, ...]]]] | None = None
+_NEG_VECS: dict[str, list[tuple[str, tuple[float, ...]]]] | None = None
+
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]")
+_WHITESPACE_RE = re.compile(r"[\s\u3000]+")
+
+
+def normalize_question(question: str) -> str:
+    """门禁判定前归一化：去零宽/控制字符、去空白、全角转半角。
+
+    门禁是安全边界，不能被「全 集 团」「全集团」这类写法绕过。
+    """
+    q = _ZERO_WIDTH_RE.sub("", str(question or ""))
+    q = _WHITESPACE_RE.sub("", q)
+    # 全角字母数字与常用标点转半角
+    out = []
+    for ch in q:
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            out.append(chr(code - 0xFEE0))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def has_org_scope(question: str) -> bool:
+    q = normalize_question(question)
+    return any(marker in q for marker in _ORG_SCOPE_MARKERS)
+
+
+def guard_reason(question: str, intent: str) -> str:
+    """返回命中的门禁名；未命中返回空串。"""
+    q = normalize_question(question)
+    if intent in _GROUP_SCOPED_INTENTS and any(m in q for m in _ORG_SCOPE_MARKERS):
+        return "scope_conflict"
+    if intent == "whole_org" and any(m in q for m in _DEPT_SCOPE_MARKERS):
+        return "dept_conflict"
+    if intent in _POLARITY_INTENTS and any(n in q for n in _NEGATION_MARKERS) \
+            and any(e in q for e in _EXTREME_MARKERS):
+        return "ambiguous"
+    return ""
+
+
+def _grams(text: str) -> tuple[set[str], set[str]]:
+    """返回 (1-gram, 2-gram) 集合；中文无空格，用字符 n-gram 近似语义。"""
+    uni: set[str] = set()
+    bi: set[str] = set()
+    for token in _TOKEN_RE.findall((text or "").lower()):
+        for ch in token:
+            uni.add(ch)
+        for i in range(len(token) - 1):
+            bi.add(token[i:i + 2])
+    return uni, bi
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def similarity(a: str, b: str) -> float:
+    """0~1 相似度：2-gram 为主（更贴近语义），1-gram 兜底短句。"""
+    ua, ba = _grams(a)
+    ub, bb = _grams(b)
+    return 0.7 * _jaccard(ba, bb) + 0.3 * _jaccard(ua, ub)
+
+
+def _ngram_route(q: str, accept: float, margin_min: float) -> dict:
+    scored: list[tuple[str, float, str]] = []
+    for intent, examples in ROUTE_EXAMPLES.items():
+        best, best_ex = 0.0, ""
+        for ex in examples:
+            s = similarity(q, ex)
+            if s > best:
+                best, best_ex = s, ex
+        if best > 0:
+            scored.append((intent, best, best_ex))
+    if not scored:
+        return {"intent": None, "score": 0.0, "margin": 0.0, "accepted": False,
+                "candidates": [], "matched_example": "", "reason": "no_examples"}
+    scored.sort(key=lambda x: -x[1])
+    top_intent, top_score, top_ex = scored[0]
+    second = scored[1][1] if len(scored) > 1 else 0.0
+    margin = top_score - second
+    candidates = [{"intent": i, "score": round(s, 4)} for i, s, _ in scored[:3]]
+    accepted = (top_intent in SAFE_ROUTE_INTENTS and top_score >= accept
+                and margin >= margin_min)
+    guard = guard_reason(q, top_intent)
+    if not accepted:
+        reason = ("not_whitelisted" if top_intent not in SAFE_ROUTE_INTENTS
+                  else "below_threshold" if top_score < accept else "margin_too_small")
+    elif guard:
+        accepted = False
+        reason = guard
+    else:
+        reason = "accepted"
+    return {"intent": top_intent, "score": round(top_score, 4),
+            "margin": round(margin, 4), "accepted": accepted,
+            "candidates": candidates, "matched_example": top_ex, "reason": reason}
+
+
+def _example_vectors():
+    """惰性计算并缓存示例向量；embedding 不可用时返回 (None, None)。"""
+    global _EX_VECS, _NEG_VECS
+    with _VEC_LOCK:
+        if not embeddings.available():
+            return None, None
+        if _EX_VECS is not None and _NEG_VECS is not None:
+            return _EX_VECS, _NEG_VECS
+        ex: dict[str, list[tuple[str, tuple[float, ...]]]] = {}
+        for intent, examples in ROUTE_EXAMPLES.items():
+            vecs = embeddings.embed(list(examples))
+            if vecs is None:
+                return None, None
+            ex[intent] = list(zip(examples, vecs))
+        neg: dict[str, list[tuple[str, tuple[float, ...]]]] = {}
+        for intent, examples in ROUTE_NEGATIVES.items():
+            vecs = embeddings.embed(list(examples))
+            if vecs is None:
+                return None, None
+            neg[intent] = list(zip(examples, vecs))
+        _EX_VECS, _NEG_VECS = ex, neg
+        return _EX_VECS, _NEG_VECS
+
+
+def _embed_route(q: str) -> dict | None:
+    """embedding 层判定；不可用时返回 None（由调用方回退 n-gram 结果）。"""
+    ex_vecs, neg_vecs = _example_vectors()
+    if not ex_vecs:
+        return None
+    qv = embeddings.embed([q])
+    if not qv:
+        return None
+    query = qv[0]
+
+    pos: dict[str, float] = {}
+    matched: dict[str, str] = {}
+    for intent, pairs in ex_vecs.items():
+        best, best_ex = 0.0, ""
+        for text, vec in pairs:
+            s = embeddings.cosine(query, vec)
+            if s > best:
+                best, best_ex = s, text
+        pos[intent] = best
+        matched[intent] = best_ex
+    if not pos:
+        return None
+
+    top = max(pos, key=pos.get)
+    order = sorted(pos.values(), reverse=True)
+    top_score = order[0]
+    second = order[1] if len(order) > 1 else 0.0
+    margin = top_score - second
+    neg_best = max((embeddings.cosine(query, vec)
+                    for _, vec in (neg_vecs or {}).get(top, [])), default=0.0)
+    neg_gap = top_score - neg_best
+    candidates = [{"intent": i, "score": round(s, 4)}
+                  for i, s in sorted(pos.items(), key=lambda kv: -kv[1])[:3]]
+
+    result = {"intent": top, "score": round(top_score, 4),
+              "margin": round(margin, 4), "neg_margin": round(neg_gap, 4),
+              "candidates": candidates, "matched_example": matched.get(top, ""),
+              "backend": embeddings.backend_name()}
+    guard = guard_reason(q, top)
+    if guard:
+        return {**result, "accepted": False, "reason": guard}
+    if top not in SAFE_ROUTE_INTENTS:
+        return {**result, "accepted": False, "reason": "not_whitelisted"}
+    if top_score < EMBED_ACCEPT_THRESHOLD:
+        return {**result, "accepted": False, "reason": "below_threshold"}
+    if margin < EMBED_MARGIN_THRESHOLD:
+        return {**result, "accepted": False, "reason": "margin_too_small"}
+    if neg_gap < EMBED_NEG_GAP:
+        return {**result, "accepted": False, "reason": "negative_too_close"}
+    return {**result, "accepted": True, "reason": "accepted"}
+
+
+def route(question: str, *, accept_threshold: float | None = None,
+          margin_threshold: float | None = None,
+          use_embedding: bool = True) -> dict:
+    """返回 {intent, score, margin, accepted, candidates, matched_example,
+    reason, backend, neg_margin}。
+
+    accepted=True 表示可以跳过意图大模型直接采用该意图。
+    backend: ngram / embedding / none（embedding 未启用或不可用时为 ngram）。
+    """
+    q = (question or "").strip()
+    empty = {"intent": None, "score": 0.0, "margin": 0.0, "accepted": False,
+             "candidates": [], "matched_example": "", "reason": "empty",
+             "backend": "none", "neg_margin": 0.0}
+    if not q:
+        return empty
+    accept = ACCEPT_THRESHOLD if accept_threshold is None else accept_threshold
+    margin_min = MARGIN_THRESHOLD if margin_threshold is None else margin_threshold
+
+    ng = _ngram_route(q, accept, margin_min)
+    if ng["accepted"]:
+        return {**ng, "backend": "ngram", "neg_margin": 0.0}
+    if not use_embedding:
+        return {**ng, "backend": "ngram", "neg_margin": 0.0}
+    er = _embed_route(q)
+    if er is None:
+        return {**ng, "backend": "ngram", "neg_margin": 0.0}
+    return er
+
+
+def warmup() -> None:
+    """后台预热 embedding（模型加载约 16s，避免阻塞首条消息）。"""
+    embeddings.warmup_async()
+
+
+def reset_cache() -> None:
+    """清空示例向量缓存（后端切换或测试时使用）。"""
+    global _EX_VECS, _NEG_VECS
+    with _VEC_LOCK:
+        _EX_VECS = None
+        _NEG_VECS = None

@@ -3,6 +3,8 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timedelta
+
 from agent_intent import (
     MENTION, MENTION_RE, ROBOT_NAME, _asks_about_self, _name_query, _parse_json_obj,
     _search_tokens,
@@ -107,7 +109,9 @@ async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
         rows.append((mid, ts or "未知", sender, cited, _msg_link(m)))
     if not rows:
         return [], False
-    rows.sort(key=lambda x: x[1])
+    # 时间戳缺失的消息用「未知」占位，但排序时必须当作最旧：
+    # 字符串排序里「未知」(U+672A) 排在数字时间戳之后，会被当成最新消息。
+    rows.sort(key=lambda x: "" if x[1] == "未知" else x[1])
     scored = score_messages(q or keyword, tokens, rows)
     head = scored[:LLM_TOP_N]
     tail = scored[LLM_TOP_N:]
@@ -120,11 +124,113 @@ async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
     return (ranked + tail)[:max(1, min(int(limit or 30), 60))], False
 
 
+_COUNTING_QUERY_RE = re.compile(
+    r"(谁.{0,12}(最多|最少|几条|多少次|几次|没发言|都没发言)|"
+    r"发言.{0,10}(最多|最少|统计|数量|次数|排名|排行)|"
+    r"统计.{0,10}(发言|消息|条数)|发言量|谁没发言|都没发言|全员发言)", re.I)
+_FALLBACK_BOT_NAMES = {
+    "AI小钉", "biubiubiu", "biubiu", "biu++", "前端监控小能手", "智能小助手",
+    "智能小助手2", "自定义",
+}
+
+# 统计类问题的日期偏移：slot/原文里出现「昨天」等措辞时必须按该日统计，
+# 不能一律按「今天」。只识别明确措辞，识别不到就按今天（与旧行为一致）。
+_DAY_OFFSET_RULES = (
+    ("前天", -2), ("昨天", -1), ("昨日", -1), ("今天", 0), ("今日", 0),
+    ("当天", 0), ("本周", 0), ("最近", 0),
+)
+_DAY_LABELS = {-2: "前天", -1: "昨天", 0: "今天"}
+
+
+def _day_offset_from_text(text: str) -> int | None:
+    """从文本里识别明确日期措辞，返回相对今天的偏移；识别不到返回 None。"""
+    q = str(text or "")
+    for word, offset in _DAY_OFFSET_RULES:
+        if word in q:
+            return offset
+    return None
+
+
+async def _tool_count_speakers(ctx: dict) -> str:
+    """统计类问题专用：按自然日拉全量消息，直接给出计数结论，不经过关键词重排。
+
+    统计日期必须消费 intent_decision.slots.time：此前硬编码「今天」，
+    「昨天谁发言最多」被路由放行后会得到今天的统计（实测复现答错）。
+    """
+    cid = str(ctx.get("chat_id") or "")
+    if not cid:
+        return "无法获取当前群 ID，发言统计暂不可用"
+    full_cid = await resolve_full_cid(cid)
+    now = datetime.now().astimezone()
+    today = now.date()
+    decision = ctx.get("intent_decision") or {}
+    slot_time = str((decision.get("slots") or {}).get("time") or "").strip()
+    question = str(ctx.get("question") or "")
+    # 以用户原文为准：向量路由层填的 slots.time 是硬编码「今天」，
+    # 若优先用 slot，「昨天谁发言最多」会得到今天的统计。
+    day_offset = _day_offset_from_text(question)
+    if day_offset is None:
+        day_offset = _day_offset_from_text(slot_time) or 0
+    target = today + timedelta(days=day_offset)
+    start = datetime.combine(target, datetime.min.time(), tzinfo=now.tzinfo)
+    end = start + timedelta(days=1)
+    data = await run_dws_json(
+        ["chat", "+chat-messages", "--group", full_cid,
+         "--start", start.isoformat(timespec="seconds"),
+         "--end", end.isoformat(timespec="seconds"),
+         "--no-reactions", "--page-all", "--max-items", "2000", "-f", "json"],
+        timeout=60)
+    if not isinstance(data, dict) or data.get("error"):
+        return "群消息拉取失败（接口异常或权限不足），请稍后再试，不要猜人数或条数"
+    msgs = data.get("messages") or []
+    _, users, bots, _ = await _group_roster(full_cid)
+    bot_names = set(_FALLBACK_BOT_NAMES) | {
+        str(_pick(b, "name", "botName", "nick") or "").strip() for b in (bots or [])
+    }
+    counts: dict[str, int] = {}
+    for msg in msgs:
+        if not isinstance(msg, dict):
+            continue
+        sender = str(_pick(msg, "senderName", "senderNick", "sender", "senderId") or "").strip()
+        ts = str(_pick(msg, "createdAt", "createTime", "sendTime", "time") or "")[:10]
+        if not sender or sender in bot_names or ts != target.isoformat():
+            continue
+        counts[sender] = counts.get(sender, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    total = sum(counts.values())
+    human_names = [
+        str(_pick(u, "name", "nick", "userName") or "").strip()
+        for u in (users or [])
+    ]
+    silent = [n for n in human_names if n and not any(n in s or s in n for s in counts)]
+    label = _DAY_LABELS.get(day_offset, target.isoformat())
+    end_label = f"{now:%H:%M}" if day_offset == 0 else "24:00"
+    lines = [f"【统计口径】{target.isoformat()}（{label}）00:00—{end_label}，"
+             f"本群人类成员发言共 {total} 条；机器人消息已排除。"]
+    if ranked:
+        lines.append("【发言人计数】" + "、".join(f"{n} {c} 条" for n, c in ranked))
+        top_name, top_count = ranked[0]
+        lines.append(f"【发言最多】{top_name}（{top_count} 条）。")
+    else:
+        lines.append(f"【发言最多】{label}没有人类成员发言。")
+    if silent:
+        lines.append("【未发言成员】" + "、".join(silent))
+    lines.append("请直接按上述统计回答；不要沿用上一次答案，也不要说只有一条，除非计数表就是这么写的。")
+    return "\n".join(lines)
+
+
 async def _tool_search_chat(args: dict, ctx: dict) -> str:
     """F8 群聊检索（RAG-lite：实时拉取 + 关键词/2-gram + LLM 重排，当次内存使用、不落盘）"""
     cid = str(ctx.get("chat_id") or "")
     if not cid:
         return "无法获取当前群 ID，群消息检索暂不可用"
+    # 语义优先：意图模型判成 speaker_stats 就走全量统计；正则只在模型结果缺失时兜底。
+    decision = ctx.get("intent_decision") or {}
+    intent_name = str(decision.get("intent") or "").strip()
+    if intent_name == "speaker_stats":
+        return await _tool_count_speakers(ctx)
+    if not intent_name and _COUNTING_QUERY_RE.search(str(ctx.get("question") or "")):
+        return await _tool_count_speakers(ctx)
     days = max(1, min(int(args.get("days") or 7), 30))
     kw = (args.get("keyword") or "").strip()
     tokens = _search_tokens(kw)
