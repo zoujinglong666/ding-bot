@@ -12,10 +12,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from group_config import OTHER_BOT_NAME
-
-_OTHER_BOT = re.escape(OTHER_BOT_NAME)
-
 
 @dataclass(frozen=True)
 class Rule:
@@ -62,21 +58,21 @@ def describe() -> list[dict]:
 _FACT_GATE_EXEMPT = (
     r"(笑傲江湖|江湖|角色扮演|cosplay|假如|假设|如果.{0,20}(是|变成|来到)).{0,40}"
     r"(谁强|谁厉害|谁牛|分别是谁|分别是什么角色|角色)|"
-    f"(你们两个|你俩|你和{_OTHER_BOT}).{{0,20}}(谁强|谁厉害|谁牛|分别是谁)|"
+    r"(你们两个|你俩|你和(?:另一个|对方)机器人).{0,20}(谁强|谁厉害|谁牛|分别是谁)|"
     r"(最多|最常|高频|频繁).{0,10}(提及|提到|点名|@).{0,10}"
     r"(人|外人|外部|非群成员|同事)")
 register("fact_gate_exempt", _FACT_GATE_EXEMPT, "exempt",
          "非人员事实问法不进入人员门禁（模型可用时以模型意图为准）", re.I)
 
 register("roleplay_compare",
-         f"(你们两个|你俩|你和{_OTHER_BOT}|{_OTHER_BOT}和你).{{0,24}}"
+         r"(你们两个|你俩|你和(?:另一个|对方)机器人|(?:另一个|对方)机器人和你).{0,24}"
          r"(谁强|谁厉害|谁牛|谁更强|分别是谁|分别是什么角色)|"
          r"(笑傲江湖|江湖).{0,24}(分别|谁强|谁厉害|角色)|"
          r"(五代十国|十国).{0,24}(谁强|谁厉害|谁牛|分别是谁|分别是哪个国家)",
          "prior", "趣味角色扮演比较", re.I)
 
 register("other_bot_model",
-         f"({_OTHER_BOT}|另一个机器人|对方机器人).{{0,24}}"
+         r"((?:另一个|对方)机器人).{0,24}"
          r"(什么模型|用的什么模型|模型是什么|模型版本)",
          "prior", "他人内部模型信息固定话术", re.I)
 

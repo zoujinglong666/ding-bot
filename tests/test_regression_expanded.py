@@ -353,8 +353,8 @@ class InboundGatewayTest(unittest.TestCase):
         self.assertIn("大家好", question)
 
     def test_skip_sender_is_filtered(self):
-        ok, _ = self._gateway(skip=["biubiubiu"]).fast_path_ok(
-            {"event_id": "4", "sender": "biubiubiu", "content": "@智能小助手 你好"})
+        ok, _ = self._gateway(skip=["abcabcabc"]).fast_path_ok(
+            {"event_id": "4", "sender": "abcabcabc", "content": "@智能小助手 你好"})
         self.assertFalse(ok)
 
     def test_duplicate_event_is_filtered(self):
@@ -395,12 +395,12 @@ class SpeakerCountTest(unittest.TestCase):
             {"sender": "邹京龙", "createTime": f"{today} 10:00:00"},
             {"sender": "邹京龙", "createTime": f"{today} 11:00:00"},
             {"sender": "赖福彬", "createTime": f"{today} 12:00:00"},
-            {"sender": "biubiubiu", "createTime": f"{today} 13:00:00"},
-            {"sender": "biubiu", "createTime": f"{today} 14:00:00"},
+            {"sender": "abcabcabc", "createTime": f"{today} 13:00:00"},
+            {"sender": "abcabc", "createTime": f"{today} 14:00:00"},
             {"sender": "叶智强", "createTime": f"{yesterday} 13:00:00"},
         ]
         roster = ({}, [{"name": "邹京龙"}, {"name": "赖福彬"}, {"name": "叶智强"}],
-                  [{"name": "biubiubiu"}], True)
+                  [{"name": "abcabcabc"}], True)
         with patch.object(chat_tools, "resolve_full_cid",
                           AsyncMock(return_value="cid-full")), \
                 patch.object(chat_tools, "run_dws_json",
@@ -410,8 +410,8 @@ class SpeakerCountTest(unittest.TestCase):
         self.assertIn("邹京龙 2 条", out)
         self.assertIn("赖福彬 1 条", out)
         self.assertIn("发言最多】邹京龙（2 条）", out)
-        self.assertNotIn("biubiubiu", out)
-        self.assertNotIn("biubiu ", out)
+        self.assertNotIn("abcabcabc", out)
+        self.assertNotIn("abcabc ", out)
         self.assertIn("叶智强", out)
 
 

@@ -83,10 +83,10 @@ class ProactiveTest(unittest.TestCase):
     def test_mentions_others_only(self):
         """只 @ 了别人（含其他机器人）的消息必须被识别，避免误应答。"""
         others = [
-            "@biubiubiu 在吗在吗",
+            "@abcabcabc 在吗在吗",
             "@张三 你好",
             "@Felix 来一下",
-            "@biubiubiu @赖福彬 在吗",
+            "@abcabcabc @赖福彬 在吗",
         ]
         for msg in others:
             self.assertTrue(rb.mentions_others_only(msg), msg)

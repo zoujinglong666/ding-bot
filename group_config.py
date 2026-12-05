@@ -9,10 +9,6 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_GROUPS_FILE = ROOT / "groups.json"
 MAX_GROUPS = 8
 DEFAULT_ROBOT_NAME = "智能小助手"
-# 群里另一个机器人：角色扮演比较 / 他人模型固定话术 / 入站跳过名单共用。
-# 默认值保持原行为，可由 DELEGATE_BOT_NAME 覆盖，代码里不再散落同一个名字。
-DEFAULT_OTHER_BOT_NAME = "biubiubiu"
-OTHER_BOT_NAME = os.getenv("DELEGATE_BOT_NAME", "").strip() or DEFAULT_OTHER_BOT_NAME
 
 
 def _normalize_webhook(value: str) -> str:

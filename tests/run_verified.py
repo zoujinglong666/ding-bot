@@ -182,13 +182,13 @@ def _stats_excludes_bots_and_yesterday() -> str:
         {"sender": "邹京龙", "createTime": f"{today} 10:00:00"},
         {"sender": "邹京龙", "createTime": f"{today} 11:00:00"},
         {"sender": "赖福彬", "createTime": f"{today} 12:00:00"},
-        {"sender": "biubiubiu", "createTime": f"{today} 13:00:00"},
-        {"sender": "biubiu", "createTime": f"{today} 14:00:00"},
-        {"sender": "AI小钉", "createTime": f"{today} 15:00:00"},
+        {"sender": "abcabcabc", "createTime": f"{today} 13:00:00"},
+        {"sender": "abcabc", "createTime": f"{today} 14:00:00"},
+        {"sender": "另一个机器人", "createTime": f"{today} 15:00:00"},
         {"sender": "叶智强", "createTime": f"{yesterday} 13:00:00"},
     ]
     roster = ({}, [{"name": "邹京龙"}, {"name": "赖福彬"}, {"name": "叶智强"}],
-              [{"name": "biubiubiu"}], True)
+              [{"name": "abcabcabc"}, {"name": "另一个机器人"}], True)
     with patch.object(chat_tools, "resolve_full_cid", AsyncMock(return_value="cid-full")), \
             patch.object(chat_tools, "run_dws_json",
                          AsyncMock(return_value={"messages": messages})), \
@@ -394,7 +394,7 @@ def _real_group_roster() -> str:
     _info, users, bots, ok = _run(chat_tools._group_roster(full))
     names = [str(u.get("name") or "") for u in (users or [])]
     bot_names = [str(b.get("name") or "") for b in (bots or [])]
-    return f"ok={ok} humans={names} bots={bot_names}"
+    return f"ok={ok} humans={len(names)} bots={len(bot_names)}"
 
 
 def _real_dws_message_count() -> str:
@@ -926,7 +926,7 @@ def _bot_identity_auto() -> str:
     )
 
     src = open("chat_tools.py", encoding="utf-8").read()
-    hardcoded = "_FALLBACK_BOT_NAMES" in src or "biubiubiu" in src
+    hardcoded = "_FALLBACK_BOT_NAMES" in src
     names = bot_names_from_roster(
         [{"name": "新机器人A"}, {"botName": "CI小助手"}],
         [{"name": "张三"}, {"name": "隐藏机器人", "isBot": True}])
@@ -1072,9 +1072,9 @@ def build_cases() -> list[Case]:
         C("stats_model_general_uses_rag", "意图=general 时不再用正则硬抢（信任模型）",
           "rag_called=True", _stats_model_general_uses_rag),
         C("stats_exclude_bots", "统计必须排除机器人发言",
-          "biubiubiu", _stats_excludes_bots_and_yesterday, match="not_contains"),
-        C("stats_exclude_bot_alias", "机器人别名 biubiu 也要排除",
-          "biubiu 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
+          "abcabcabc", _stats_excludes_bots_and_yesterday, match="not_contains"),
+        C("stats_exclude_bot_alias", "机器人别名 abcabc 也要排除",
+          "abcabc 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
         C("stats_exclude_yesterday", "昨天的消息不计入今天",
           "叶智强 1 条", _stats_excludes_bots_and_yesterday, match="not_contains"),
         C("stats_count_correct", "计数结果必须与输入一致",
@@ -1132,7 +1132,7 @@ def build_cases() -> list[Case]:
         C("real_gitlab_mr_query", "真实 GitLab 只读查询 MR 1717",
           "iid=1717", _real_gitlab_mr_query, kind=KIND_READONLY,
           repro="需要 .env 中 GITLAB_TOKEN 具备 read_api 权限"),
-        C("real_group_roster", "真实群成员与机器人名单",
+        C("real_group_roster", "真实群成员与机器人数量",
           "ok=True", _real_group_roster, kind=KIND_READONLY,
           repro="需要 dws CLI 已登录且有该群权限"),
         C("real_dws_message_count", "真实群消息拉取条数",

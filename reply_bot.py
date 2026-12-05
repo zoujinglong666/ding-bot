@@ -32,7 +32,7 @@ from memory_store import MemoryStore
 
 load_dotenv(override=True)
 
-from group_config import CONFIG_SOURCE, GROUP_CONFIGS, OTHER_BOT_NAME
+from group_config import CONFIG_SOURCE, GROUP_CONFIGS
 from agent_core import log_store
 from agent_core.constraints import RUNTIME_CONSTRAINTS
 from agent_core.common.text import clean_sender
@@ -343,7 +343,7 @@ _skip_logged: set[str] = set()
 
 def _inbound_gateway() -> InboundGateway:
     skip_senders = [s.strip() for s in
-                    os.getenv("BOT_SENDER_SKIP", OTHER_BOT_NAME).split(",") if s.strip()]
+                    os.getenv("BOT_SENDER_SKIP", "").split(",") if s.strip()]
     return InboundGateway(
         GROUP_IDS, ROBOT_NAME, same_group, mark_seen, _quoted_context,
         extract_question, clean_text, _is_redpacket_msg,
@@ -4735,7 +4735,7 @@ _ROLEPLAY_ANSWER_SYSTEM = (
     "你在群聊里陪用户玩角色扮演类比。用户会问“你和某个机器人谁强，"
     "如果放在某个小说/游戏/历史设定里分别是什么角色/国家，为什么”。"
     "请先从问题里读出用户指定的设定，再严格按这个设定做轻松类比；"
-    f"两个对象固定是 {OTHER_BOT_NAME} 和“我”（{ROBOT_NAME}）。"
+    f"两个对象固定是“另一个机器人”和“我”（{ROBOT_NAME}）。"
     "回答 4-7 行中文：先给两者在该设定中的类比对象，各给一句理由；"
     "再说没有绝对胜负、不同场景各有优势；最后一句说明纯属角色扮演，"
     "不对应真实身份、模型能力排名或现实国家实力。"
@@ -4744,7 +4744,7 @@ _ROLEPLAY_ANSWER_SYSTEM = (
 
 _ROLEPLAY_GENERIC_FALLBACK = (
     "这个设定挺好玩。先不过度编造具体角色或国家："
-    f"快节奏、临场应变的活儿 {OTHER_BOT_NAME} 更在行；证据、上下文和回执我更稳。"
+    "快节奏、临场应变的活儿对方机器人更在行；证据、上下文和回执我更稳。"
     "谁强要看场景，纯属角色扮演，不对应真实身份或能力排名。"
 )
 
@@ -4798,8 +4798,8 @@ async def answer_roleplay_compare(question: str, deadline: float | None = None) 
 
 _OTHER_BOT_MODEL_RE = get_rule("other_bot_model")
 _OTHER_BOT_MODEL_ANSWER = (
-    f"{OTHER_BOT_NAME} 的具体模型配置属于它自己的内部信息，我这边查不到，也不替它编。"
-    f"想了解可以直接 @{OTHER_BOT_NAME} 问它本人。")
+    "另一个机器人的具体模型配置属于它自己的内部信息，我这边查不到，也不替它编。"
+    "想了解可以直接问它本人。")
 
 
 def maybe_answer_other_bot_model(question: str) -> str | None:
@@ -5873,7 +5873,7 @@ async def _check_relevance_and_trigger(evt: dict) -> None:
     if len(content) > 400:
         content = content[:400]
     # 机制级防误应答：只 @ 了别人（没 @ 我）的消息一律不主动接话，
-    # 避免 relevance 模型把「@biubiubiu 在吗」误判成在喊我。
+    # 避免 relevance 模型把「@其他机器人 在吗」误判成在喊我。
     if mentions_others_only(content):
         return
     if not mark_content_seen(f"rel:{chat_id}", str(evt.get("sender") or ""), content):
