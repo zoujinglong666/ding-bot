@@ -919,6 +919,34 @@ def _timeout_no_duplicate() -> str:
             f"worker_guard={'scope_has_sent(tid)' in src}")
 
 
+def _bot_identity_auto() -> str:
+    """回归：机器人必须自动识别（DWS 分桶 + 元数据 + 别名），不得硬编码名字。"""
+    from agent_core.bot_identity import (
+        bot_names_from_roster, is_bot_message, is_bot_sender,
+    )
+
+    src = open("chat_tools.py", encoding="utf-8").read()
+    hardcoded = "_FALLBACK_BOT_NAMES" in src or "biubiubiu" in src
+    names = bot_names_from_roster(
+        [{"name": "新机器人A"}, {"botName": "CI小助手"}],
+        [{"name": "张三"}, {"name": "隐藏机器人", "isBot": True}])
+    meta_ok = (is_bot_message({"senderName": "陌生bot", "senderType": "bot"})
+               and not is_bot_message({"senderName": "张三"}))
+    alias_ok = (is_bot_sender("abcabc", {"abcabcabc", "张三"})
+                and not is_bot_sender("张三", {"abcabcabc"}))
+    auto_ok = ("新机器人A" in names and "CI小助手" in names
+               and "隐藏机器人" in names and "张三" not in names)
+    return (f"hardcoded={hardcoded} roster_ok={auto_ok} meta_ok={meta_ok} "
+            f"alias_ok={alias_ok} count={len(names)}")
+
+
+def _bot_stats_excludes_bots() -> str:
+    """回归：发言统计必须双通道排除机器人（名单 + 消息元数据）。"""
+    co_names = chat_tools._tool_count_speakers.__code__.co_names
+    return (f"roster={'bot_names_from_roster' in co_names} "
+            f"meta={'is_bot_message' in co_names}")
+
+
 def _rate_limit_ordinary() -> str:
     """普通限流仍按 MODEL_COOLDOWN，不被误判成每日额度。"""
     wait = reply_bot._rate_limit_wait_seconds(Exception("429 RateLimitError"))
@@ -1269,6 +1297,10 @@ def build_cases() -> list[Case]:
         C("timeout_no_duplicate", "回归：超时兜底不得重复回复",
           "empty=False sent=True cleaned=True worker_guard=True",
           _timeout_no_duplicate, match="eq"),
+        C("bot_identity_auto", "回归：机器人必须自动识别，不得硬编码名字",
+          "hardcoded=False roster_ok=True meta_ok=True alias_ok=True", _bot_identity_auto),
+        C("bot_stats_excludes_bots", "回归：发言统计双通道排除机器人",
+          "roster=True meta=True", _bot_stats_excludes_bots, match="eq"),
 
         C("notrun_real_mr_create", "真实创建 MR（有写副作用）",
           "未执行", None, kind=KIND_WRITE,

@@ -9,6 +9,9 @@ from agent_intent import (
     MENTION, MENTION_RE, ROBOT_NAME, _asks_about_self, _name_query, _parse_json_obj,
     _search_tokens,
 )
+from agent_core.bot_identity import (
+    bot_names_from_roster, is_bot_message, is_bot_sender,
+)
 from agent_core.rag_lite import (
     LLM_TOP_N, RankedMessage, llm_rerank, score_messages,
 )
@@ -128,10 +131,8 @@ _COUNTING_QUERY_RE = re.compile(
     r"(谁.{0,12}(最多|最少|几条|多少次|几次|没发言|都没发言)|"
     r"发言.{0,10}(最多|最少|统计|数量|次数|排名|排行)|"
     r"统计.{0,10}(发言|消息|条数)|发言量|谁没发言|都没发言|全员发言)", re.I)
-_FALLBACK_BOT_NAMES = {
-    "AI小钉", "biubiubiu", "biubiu", "biu++", "前端监控小能手", "智能小助手",
-    "智能小助手2", "自定义",
-}
+# 机器人识别统一走 agent_core.bot_identity：从 DWS 群成员分桶 + 消息元数据
+# 自动识别，不再在代码里写死 bot 名字。
 
 # 统计类问题的日期偏移：slot/原文里出现「昨天」等措辞时必须按该日统计，
 # 不能一律按「今天」。只识别明确措辞，识别不到就按今天（与旧行为一致）。
@@ -184,16 +185,15 @@ async def _tool_count_speakers(ctx: dict) -> str:
         return "群消息拉取失败（接口异常或权限不足），请稍后再试，不要猜人数或条数"
     msgs = data.get("messages") or []
     _, users, bots, _ = await _group_roster(full_cid)
-    bot_names = set(_FALLBACK_BOT_NAMES) | {
-        str(_pick(b, "name", "botName", "nick") or "").strip() for b in (bots or [])
-    }
+    bot_names = bot_names_from_roster(bots, users)
     counts: dict[str, int] = {}
     for msg in msgs:
         if not isinstance(msg, dict):
             continue
         sender = str(_pick(msg, "senderName", "senderNick", "sender", "senderId") or "").strip()
         ts = str(_pick(msg, "createdAt", "createTime", "sendTime", "time") or "")[:10]
-        if not sender or sender in bot_names or ts != target.isoformat():
+        if (not sender or is_bot_sender(sender, bot_names)
+                or is_bot_message(msg) or ts != target.isoformat()):
             continue
         counts[sender] = counts.get(sender, 0) + 1
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
