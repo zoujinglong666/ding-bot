@@ -19,6 +19,7 @@ import sys
 from dotenv import load_dotenv
 
 from memory_store import KINDS, STATUS_CN, MemoryStore
+from agent_core.dreaming import dream
 
 load_dotenv()
 
@@ -122,6 +123,31 @@ def main(argv=None) -> int:
     p_add.add_argument("--by", default="admin")
     p_add.add_argument("--ns", default="")
 
+    p_dream = sub.add_parser("dream", help="离线巩固：校验/去重/反思/衰减")
+    p_dream.add_argument("--ns", default="")
+    p_dream.add_argument("--dry-run", action="store_true")
+    p_dream.add_argument("--max-events", type=int, default=500)
+
+    p_ep = sub.add_parser("episodes", help="查看情景记忆")
+    p_ep.add_argument("--ns", default="")
+    p_ep.add_argument("--query", default="")
+    p_ep.add_argument("-n", "--limit", type=int, default=10)
+
+    p_proc = sub.add_parser("procedures", help="查看程序性记忆")
+    p_proc.add_argument("--ns", default="")
+    p_proc.add_argument("--query", default="")
+    p_proc.add_argument("-n", "--limit", type=int, default=10)
+
+    p_forget = sub.add_parser("forget", help="软删除记忆（保留审计）")
+    p_forget.add_argument("kind", choices=["atom", "episode", "procedure"])
+    p_forget.add_argument("id")
+    p_forget.add_argument("--by", default="admin")
+    p_forget.add_argument("--reason", default="")
+
+    p_verify = sub.add_parser("verify-procedure", help="验证程序性规则")
+    p_verify.add_argument("pid")
+    p_verify.add_argument("--by", default="admin")
+
     args = parser.parse_args(argv)
     store = MemoryStore(args.db)
 
@@ -151,6 +177,29 @@ def main(argv=None) -> int:
         cid, created = store.save_candidate(
             ns, args.kind, args.topic, args.content, args.scope, args.source, args.by)
         print(f"候选 {cid} " + ("已创建，等待审核" if created else "已存在（未重复创建）"))
+    elif args.cmd == "dream":
+        report = dream(store, _ns(args), dry_run=args.dry_run,
+                       max_events=args.max_events)
+        print("dreaming 报告：")
+        for key, value in report.items():
+            print(f"  {key}: {value}")
+    elif args.cmd == "episodes":
+        rows = store.recall_episodes(_ns(args), args.query, limit=args.limit)
+        for r in rows:
+            print(f"[{r['created_at']}] ({r['kind']}) {r['summary']} "
+                  f"trace={r['source_ref'] or '-'}")
+    elif args.cmd == "procedures":
+        rows = store.recall_procedures(_ns(args), args.query, limit=args.limit)
+        for r in rows:
+            print(f"[{r['confidence']}] {r['trigger']}：{r['rule']}")
+    elif args.cmd == "forget":
+        ok, msg = store.forget(args.kind, args.id, args.by, args.reason)
+        print(("OK  " if ok else "FAIL ") + msg)
+        return 0 if ok else 1
+    elif args.cmd == "verify-procedure":
+        ok, msg = store.verify_procedure(args.pid, args.by)
+        print(("OK  " if ok else "FAIL ") + msg)
+        return 0 if ok else 1
     return 0
 
 

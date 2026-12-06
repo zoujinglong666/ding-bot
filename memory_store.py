@@ -8,6 +8,8 @@
 
 零第三方依赖：标准库 sqlite3 + JSON。
 """
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -16,6 +18,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+
+JsonDict = dict[str, object]
 
 KINDS = ("Fact", "Preference", "Decision", "Task")
 
@@ -43,7 +47,14 @@ CREATE TABLE IF NOT EXISTS atoms(
     updated_at REAL NOT NULL,
     evidence_refs TEXT NOT NULL DEFAULT '[]',
     confidence TEXT NOT NULL DEFAULT 'asserted',
-    assertion_type TEXT NOT NULL DEFAULT 'user_statement'
+    assertion_type TEXT NOT NULL DEFAULT 'user_statement',
+    source_kind TEXT NOT NULL DEFAULT 'user_statement',
+    salience REAL NOT NULL DEFAULT 0.5,
+    access_count INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at REAL NOT NULL DEFAULT 0,
+    verified_at REAL NOT NULL DEFAULT 0,
+    dream_state TEXT NOT NULL DEFAULT 'none',
+    valid_until REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_atoms_ns ON atoms(namespace, status, kind);
 
@@ -63,7 +74,10 @@ CREATE TABLE IF NOT EXISTS candidates(
     reason TEXT NOT NULL DEFAULT '',
     evidence_refs TEXT NOT NULL DEFAULT '[]',
     confidence TEXT NOT NULL DEFAULT 'asserted',
-    assertion_type TEXT NOT NULL DEFAULT 'user_statement'
+    assertion_type TEXT NOT NULL DEFAULT 'user_statement',
+    source_kind TEXT NOT NULL DEFAULT 'user_statement',
+    salience REAL NOT NULL DEFAULT 0.5,
+    valid_until REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_candidates_ns ON candidates(namespace, status);
 
@@ -79,6 +93,41 @@ CREATE TABLE IF NOT EXISTS journal(
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_journal_ns ON journal(namespace, created_at);
+
+-- 情景记忆：原始 transcript 中有价值的事件，由 dreaming 从 journal 抽取。
+CREATE TABLE IF NOT EXISTS episodes(
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'event',
+    summary TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    evidence_refs TEXT NOT NULL DEFAULT '[]',
+    salience REAL NOT NULL DEFAULT 0.5,
+    source_ref TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    access_count INTEGER NOT NULL DEFAULT 0,
+    last_accessed_at REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_episodes_ns ON episodes(namespace, status, kind, created_at);
+
+-- 程序性记忆：从反复出现的 failure/correction 中反思出的操作规则。
+CREATE TABLE IF NOT EXISTS procedures(
+    id TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    evidence_refs TEXT NOT NULL DEFAULT '[]',
+    source_kind TEXT NOT NULL DEFAULT 'dream_provisional',
+    confidence TEXT NOT NULL DEFAULT 'provisional',
+    status TEXT NOT NULL DEFAULT 'active',
+    salience REAL NOT NULL DEFAULT 0.6,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    verified_at REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_procedures_ns ON procedures(namespace, status, trigger);
 """
 
 
@@ -109,6 +158,22 @@ def _bigrams(text: str) -> set[str]:
     return grams
 
 
+_CONFIDENCE_WEIGHT = {"grounded": 1.0, "asserted": 0.6, "unverified": 0.2}
+
+
+def _confidence_weight(confidence: str) -> float:
+    return _CONFIDENCE_WEIGHT.get(str(confidence or "").lower(), 0.4)
+
+
+def _recency_score(ts: float, half_life_days: float = 30.0) -> float:
+    """半衰期式近因：30 天前的记忆权重减半，避免旧记忆长期霸榜。"""
+    try:
+        age_days = max(0.0, (_now() - float(ts or 0)) / 86400.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return 0.5 ** (age_days / max(1.0, half_life_days))
+
+
 def _field(row: sqlite3.Row, name: str, default: str) -> str:
     """兼容存量库：列存在才读，否则返回默认值。"""
     try:
@@ -126,7 +191,7 @@ def _evidence_list(row: sqlite3.Row) -> list[str]:
         return []
 
 
-def _row_atom(row: sqlite3.Row) -> dict:
+def _row_atom(row: sqlite3.Row) -> JsonDict:
     return {
         "id": row["id"],
         "namespace": row["namespace"],
@@ -139,9 +204,17 @@ def _row_atom(row: sqlite3.Row) -> dict:
         "superseded_by": row["superseded_by"],
         "created_by": row["created_by"],
         "updated_at": _iso(row["updated_at"]),
+        "updated_at_ts": float(row["updated_at"] or 0),
         "evidence_refs": _evidence_list(row),
         "confidence": _field(row, "confidence", "asserted"),
         "assertion_type": _field(row, "assertion_type", "user_statement"),
+        "source_kind": _field(row, "source_kind", "user_statement"),
+        "salience": float(_field(row, "salience", "0.5") or 0.5),
+        "access_count": int(float(_field(row, "access_count", "0") or 0)),
+        "last_accessed_at": float(_field(row, "last_accessed_at", "0") or 0),
+        "verified_at": float(_field(row, "verified_at", "0") or 0),
+        "dream_state": _field(row, "dream_state", "none"),
+        "valid_until": float(_field(row, "valid_until", "0") or 0),
     }
 
 
@@ -165,13 +238,23 @@ class MemoryStore:
             self._conn.commit()
 
     def _migrate_grounding_columns(self) -> None:
-        for table in ("atoms", "candidates"):
+        common = (
+            ("evidence_refs", "TEXT NOT NULL DEFAULT '[]'"),
+            ("confidence", "TEXT NOT NULL DEFAULT 'asserted'"),
+            ("assertion_type", "TEXT NOT NULL DEFAULT 'user_statement'"),
+            ("source_kind", "TEXT NOT NULL DEFAULT 'user_statement'"),
+            ("salience", "REAL NOT NULL DEFAULT 0.5"),
+            ("valid_until", "REAL NOT NULL DEFAULT 0"),
+        )
+        atom_only = (
+            ("access_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_accessed_at", "REAL NOT NULL DEFAULT 0"),
+            ("verified_at", "REAL NOT NULL DEFAULT 0"),
+            ("dream_state", "TEXT NOT NULL DEFAULT 'none'"),
+        )
+        for table, columns in (("atoms", common + atom_only), ("candidates", common)):
             cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
-            for col, ddl in (
-                ("evidence_refs", "TEXT NOT NULL DEFAULT '[]'"),
-                ("confidence", "TEXT NOT NULL DEFAULT 'asserted'"),
-                ("assertion_type", "TEXT NOT NULL DEFAULT 'user_statement'"),
-            ):
+            for col, ddl in columns:
                 if col not in cols:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
@@ -190,9 +273,9 @@ class MemoryStore:
              json.dumps(after, ensure_ascii=False) if after else "",
              actor, reason, _now()))
 
-    def journal(self, namespace: str | None = None, limit: int = 20) -> list[dict]:
+    def journal(self, namespace: str | None = None, limit: int = 20) -> list[JsonDict]:
         sql = "SELECT * FROM journal"
-        args: list = []
+        args: list[object] = []
         if namespace:
             sql += " WHERE namespace=?"
             args.append(namespace)
@@ -211,7 +294,10 @@ class MemoryStore:
                        scope: str = "", source: str = "", actor: str = "",
                        evidence_refs: list[str] | None = None,
                        confidence: str = "asserted",
-                       assertion_type: str = "user_statement") -> tuple[str, bool]:
+                       assertion_type: str = "user_statement",
+                       source_kind: str = "user_statement",
+                       salience: float = 0.5,
+                       valid_until: float = 0) -> tuple[str, bool]:
         """写入候选；返回 (候选ID, 是否新建)。相同内容不重复入队。"""
         kind = kind if kind in KINDS else "Fact"
         topic = _norm(topic)[:60] or _norm(content)[:20]
@@ -230,11 +316,12 @@ class MemoryStore:
             cid = uuid.uuid4().hex[:12]
             self._conn.execute(
                 "INSERT INTO candidates(id, namespace, kind, topic, content, scope, source,"
-                " status, created_by, created_at, evidence_refs, confidence, assertion_type)"
-                " VALUES(?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, ?)",
+                " status, created_by, created_at, evidence_refs, confidence, assertion_type,"
+                " source_kind, salience, valid_until)"
+                " VALUES(?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
                 (cid, ns, kind, topic, content, scope, source, actor, _now(),
                  json.dumps(list(evidence_refs or []), ensure_ascii=False),
-                 confidence, assertion_type))
+                 confidence, assertion_type, source_kind, float(salience), float(valid_until)))
             self._journal(ns, cid, "candidate_create", after={
                 "kind": kind, "topic": topic, "content": content, "scope": scope,
             }, actor=actor)
@@ -242,7 +329,7 @@ class MemoryStore:
         return cid, True
 
     def candidates(self, namespace: str | None = None,
-                   status: str = "pending", limit: int = 20) -> list[dict]:
+                   status: str = "pending", limit: int = 20) -> list[JsonDict]:
         sql = "SELECT * FROM candidates"
         where, args = [], []
         if namespace:
@@ -301,13 +388,17 @@ class MemoryStore:
                               actor=actor, reason=reason or "新旧结论冲突，旧结论标记为已替代")
             self._conn.execute(
                 "INSERT INTO atoms(id, namespace, kind, topic, content, scope, source, status,"
-                " created_by, created_at, updated_at, evidence_refs, confidence, assertion_type)"
-                " VALUES(?,?,?,?,?,?,?, 'active', ?, ?, ?, ?, ?, ?)",
+                " created_by, created_at, updated_at, evidence_refs, confidence, assertion_type,"
+                " source_kind, salience, valid_until)"
+                " VALUES(?,?,?,?,?,?,?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (new_id, ns, kind, topic, cand["content"], cand["scope"], cand["source"],
                  cand["created_by"], _now(), _now(),
                  cand["evidence_refs"] if "evidence_refs" in cand.keys() else "[]",
                  cand["confidence"] if "confidence" in cand.keys() else "asserted",
-                 cand["assertion_type"] if "assertion_type" in cand.keys() else "user_statement"))
+                 cand["assertion_type"] if "assertion_type" in cand.keys() else "user_statement",
+                 _field(cand, "source_kind", "user_statement"),
+                 float(_field(cand, "salience", "0.5") or 0.5),
+                 float(_field(cand, "valid_until", "0") or 0)))
             self._conn.execute(
                 "UPDATE candidates SET status='approved', reviewed_by=?, reviewed_at=?, reason=?"
                 " WHERE id=?", (actor, _now(), reason, cid))
@@ -335,12 +426,18 @@ class MemoryStore:
 
     # ---------- 召回 ----------
     def recall(self, namespace: str, query: str = "", limit: int = 5,
-               kind: str | None = None) -> list[dict]:
-        """召回已生效 Atom：有 query 时按 2-gram 相关度排序，否则按更新时间倒序"""
+               kind: str | None = None) -> list[JsonDict]:
+        """召回已生效 Atom。
+
+        排序融合 2-gram 相关度、显著性、置信度、半衰期近因与使用次数；
+        `dream_state='stale'` 的条目降权但不隐藏，便于模型看到冲突提示。
+        """
         if not namespace:
             return []
-        sql = "SELECT * FROM atoms WHERE namespace=? AND status='active'"
-        args: list = [namespace]
+        now = _now()
+        sql = ("SELECT * FROM atoms WHERE namespace=? AND status='active'"
+               " AND (valid_until=0 OR valid_until>?)")
+        args: list[object] = [namespace, now]
         if kind in KINDS:
             sql += " AND kind=?"
             args.append(kind)
@@ -349,20 +446,40 @@ class MemoryStore:
             rows = self._conn.execute(sql, args).fetchall()
         atoms = [_row_atom(r) for r in rows]
         q = _norm(query)
-        if q:
-            q_grams = _bigrams(q)
-            scored = []
-            for a in atoms:
-                grams = _bigrams(a["topic"] + " " + a["content"] + " " + a["scope"])
-                overlap = len(q_grams & grams)
-                if overlap:
-                    scored.append((overlap, a["updated_at"], a))
-            scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-            atoms = [x[2] for x in scored]
-        return atoms[:max(1, min(int(limit), 20))]
+        q_grams = _bigrams(q)
+        scored: list[tuple[float, JsonDict]] = []
+        for a in atoms:
+            overlap = len(q_grams & _bigrams(
+                str(a.get("topic") or "") + " " + str(a.get("content") or "")
+                + " " + str(a.get("scope") or ""))) if q else 0
+            recency = _recency_score(float(str(a.get("updated_at_ts") or 0)))
+            score = (
+                overlap * 1.0
+                + float(str(a.get("salience") or 0.5)) * 0.5
+                + _confidence_weight(str(a.get("confidence") or "")) * 0.4
+                + recency * 0.3
+                + min(int(float(str(a.get("access_count") or 0))), 10) * 0.02
+            )
+            if a.get("dream_state") == "stale":
+                score *= 0.4
+            if q and not overlap and a.get("dream_state") != "validated":
+                continue
+            scored.append((score, a))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        picked = [a for _, a in scored[:max(1, min(int(limit), 20))]]
+        if picked:
+            with self._lock:
+                for a in picked:
+                    a["access_count"] = int(float(str(a.get("access_count") or "0"))) + 1
+                    a["last_accessed_at"] = now
+                    self._conn.execute(
+                        "UPDATE atoms SET access_count=?, last_accessed_at=? WHERE id=?",
+                        (a["access_count"], now, a["id"]))
+                self._conn.commit()
+        return picked
 
     def atoms(self, namespace: str | None = None, status: str = "active",
-              limit: int = 50) -> list[dict]:
+              limit: int = 50) -> list[JsonDict]:
         sql = "SELECT * FROM atoms"
         where, args = [], []
         if namespace:
@@ -375,6 +492,271 @@ class MemoryStore:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY updated_at DESC LIMIT ?"
         args.append(max(1, min(int(limit), 200)))
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [_row_atom(r) for r in rows]
+
+    # ---------- 情景记忆（episodic） ----------
+    def save_episode(self, namespace: str, kind: str, summary: str,
+                     detail: JsonDict | None = None,
+                     evidence_refs: list[str] | None = None,
+                     salience: float = 0.5, actor: str = "",
+                     source_ref: str = "") -> str:
+        """保存一条值得未来回看的情节；dreaming 负责从 journal 抽取。"""
+        ns = _norm(namespace)
+        summary = _norm(summary)[:500]
+        if not ns or not summary:
+            raise ValueError("namespace 和 summary 不能为空")
+        eid = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO episodes(id, namespace, actor, kind, summary, detail,"
+                " evidence_refs, salience, source_ref, status, created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,'active',?)",
+                (eid, ns, _norm(actor)[:80], _norm(kind)[:32] or "event", summary,
+                 json.dumps(detail or {}, ensure_ascii=False),
+                 json.dumps(list(evidence_refs or []), ensure_ascii=False),
+                 float(salience), _norm(source_ref)[:120], _now()))
+            self._journal(ns, eid, "episode_save",
+                          after={"kind": kind, "summary": summary}, actor=actor,
+                          reason="dreaming 从 transcript 抽取的显著事件")
+            self._conn.commit()
+        return eid
+
+    def recall_episodes(self, namespace: str, query: str = "",
+                        kinds: list[str] | None = None, actor: str = "",
+                        since: float = 0, limit: int = 5) -> list[JsonDict]:
+        if not namespace:
+            return []
+        sql = "SELECT * FROM episodes WHERE namespace=? AND status='active'"
+        args: list[object] = [namespace]
+        if since:
+            sql += " AND created_at>=?"
+            args.append(float(since))
+        if actor:
+            sql += " AND actor=?"
+            args.append(actor)
+        if kinds:
+            marks = ",".join("?" for _ in kinds)
+            sql += f" AND kind IN ({marks})"
+            args.extend(str(k) for k in kinds)
+        sql += " ORDER BY created_at DESC LIMIT 100"
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        q_grams = _bigrams(_norm(query))
+        scored: list[tuple[float, JsonDict]] = []
+        for r in rows:
+            ep: JsonDict = {
+                "id": r["id"], "namespace": r["namespace"], "actor": r["actor"],
+                "kind": r["kind"], "summary": r["summary"], "detail": r["detail"],
+                "evidence_refs": _evidence_list(r),
+                "salience": float(r["salience"] or 0.5),
+                "source_ref": r["source_ref"], "created_at": _iso(r["created_at"]),
+            }
+            overlap = len(q_grams & _bigrams(str(ep.get("summary") or ""))) if q_grams else 0
+            score = (overlap + float(str(ep.get("salience") or 0))
+                     + _recency_score(float(str(r["created_at"] or 0))) * 0.3)
+            scored.append((score, ep))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        picked = [ep for _, ep in scored[:max(1, min(int(limit), 20))]]
+        if picked:
+            with self._lock:
+                for ep in picked:
+                    self._conn.execute(
+                        "UPDATE episodes SET access_count=access_count+1, last_accessed_at=? "
+                        "WHERE id=?", (_now(), ep["id"]))
+                self._conn.commit()
+        return picked
+
+    # ---------- 程序性记忆（procedural） ----------
+    def save_procedure(self, namespace: str, trigger: str, rule: str,
+                       evidence_refs: list[str] | None = None,
+                       source_kind: str = "dream_provisional",
+                       salience: float = 0.6, actor: str = "") -> str:
+        ns, trigger, rule = _norm(namespace), _norm(trigger)[:120], _norm(rule)[:500]
+        if not ns or not trigger or not rule:
+            raise ValueError("namespace/trigger/rule 不能为空")
+        pid = uuid.uuid4().hex[:12]
+        confidence = "verified" if source_kind == "admin" else "provisional"
+        with self._lock:
+            dup = self._conn.execute(
+                "SELECT id FROM procedures WHERE namespace=? AND trigger=? AND rule=?"
+                " AND status='active' LIMIT 1", (ns, trigger, rule)).fetchone()
+            if dup:
+                return dup["id"]
+            self._conn.execute(
+                "INSERT INTO procedures(id, namespace, trigger, rule, evidence_refs,"
+                " source_kind, confidence, status, salience, created_at)"
+                " VALUES(?,?,?,?,?,?,?,'active',?,?)",
+                (pid, ns, trigger, rule,
+                 json.dumps(list(evidence_refs or []), ensure_ascii=False),
+                 source_kind, confidence, float(salience), _now()))
+            self._journal(ns, pid, "procedure_save",
+                          after={"trigger": trigger, "rule": rule}, actor=actor,
+                          reason=source_kind)
+            self._conn.commit()
+        return pid
+
+    def recall_procedures(self, namespace: str, query: str = "",
+                          limit: int = 3) -> list[JsonDict]:
+        if not namespace:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM procedures WHERE namespace=? AND status='active'"
+                " ORDER BY verified_at DESC, salience DESC, created_at DESC LIMIT 50",
+                (namespace,)).fetchall()
+        q_grams = _bigrams(_norm(query))
+        scored: list[tuple[float, JsonDict]] = []
+        for r in rows:
+            item: JsonDict = {
+                "id": r["id"], "trigger": r["trigger"], "rule": r["rule"],
+                "confidence": r["confidence"], "source_kind": r["source_kind"],
+                "evidence_refs": _evidence_list(r),
+            }
+            overlap = len(q_grams & _bigrams(r["trigger"] + " " + r["rule"]))
+            weight = 1.2 if r["confidence"] == "verified" else 0.6
+            scored.append((overlap + weight + float(str(r["salience"] or 0)), item))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        picked = [item for _, item in scored[:max(1, min(int(limit), 10))]]
+        if picked:
+            with self._lock:
+                for item in picked:
+                    self._conn.execute(
+                        "UPDATE procedures SET use_count=use_count+1 WHERE id=?",
+                        (item["id"],))
+                self._conn.commit()
+        return picked
+
+    def verify_procedure(self, pid: str, actor: str = "") -> tuple[bool, str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM procedures WHERE id=?", (pid,)).fetchone()
+            if not row:
+                return False, f"程序性记忆 {pid} 不存在"
+            self._conn.execute(
+                "UPDATE procedures SET confidence='verified', source_kind='admin',"
+                " verified_at=?, status='active' WHERE id=?", (_now(), pid))
+            self._journal(row["namespace"], pid, "procedure_verify",
+                          actor=actor, reason="管理员确认规则有效")
+            self._conn.commit()
+        return True, f"程序性记忆 {pid} 已验证"
+
+    # ---------- 巩固 / 遗忘 ----------
+    def set_atom_state(self, atom_id: str, dream_state: str,
+                       actor: str = "dream", reason: str = "") -> bool:
+        if dream_state not in {"none", "needs_review", "validated", "stale"}:
+            return False
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM atoms WHERE id=?", (atom_id,)).fetchone()
+            if not row:
+                return False
+            self._conn.execute(
+                "UPDATE atoms SET dream_state=? WHERE id=?", (dream_state, atom_id))
+            self._journal(row["namespace"], atom_id, "dream_state",
+                          before={"dream_state": row["dream_state"]},
+                          after={"dream_state": dream_state},
+                          actor=actor, reason=reason)
+            self._conn.commit()
+        return True
+
+    def set_valid_until(self, atom_id: str, valid_until: float,
+                        actor: str = "dream", reason: str = "") -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM atoms WHERE id=?", (atom_id,)).fetchone()
+            if not row:
+                return False
+            self._conn.execute(
+                "UPDATE atoms SET valid_until=? WHERE id=?", (float(valid_until), atom_id))
+            self._journal(row["namespace"], atom_id, "dream_expiry",
+                          after={"valid_until": valid_until}, actor=actor, reason=reason)
+            self._conn.commit()
+        return True
+
+    def dedupe_atoms(self, namespace: str = "", actor: str = "dream") -> int:
+        """同一 namespace+kind+topic 只保留最新生效条目，旧条目标记 superseded。"""
+        sql = ("SELECT namespace, kind, topic, COUNT(*) c FROM atoms "
+               "WHERE status='active'")
+        args: list[object] = []
+        if namespace:
+            sql += " AND namespace=?"
+            args.append(namespace)
+        sql += " GROUP BY namespace, kind, topic HAVING c>1"
+        with self._lock:
+            groups = self._conn.execute(sql, args).fetchall()
+            merged = 0
+            for g in groups:
+                rows = self._conn.execute(
+                    "SELECT * FROM atoms WHERE namespace=? AND kind=? AND topic=?"
+                    " AND status='active' ORDER BY updated_at DESC, created_at DESC",
+                    (g["namespace"], g["kind"], g["topic"])).fetchall()
+                keep = rows[0]
+                for old in rows[1:]:
+                    self._conn.execute(
+                        "UPDATE atoms SET status='superseded', superseded_by=?, updated_at=? "
+                        "WHERE id=?", (keep["id"], _now(), old["id"]))
+                    self._journal(g["namespace"], old["id"], "dedupe",
+                                  before=_row_atom(old),
+                                  after={"superseded_by": keep["id"]},
+                                  actor=actor, reason="dreaming 合并重复记忆")
+                    merged += 1
+            if merged:
+                self._conn.commit()
+        return merged
+
+    def forget(self, kind: str, item_id: str, actor: str = "",
+               reason: str = "") -> tuple[bool, str]:
+        """软删除：保留审计与证据，不物理抹除事实源。"""
+        table = {"atom": "atoms", "episode": "episodes", "procedure": "procedures"}.get(
+            str(kind or "").lower())
+        if not table:
+            return False, "kind 只能是 atom/episode/procedure"
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT namespace, status FROM {table} WHERE id=?", (item_id,)).fetchone()
+            if not row:
+                return False, f"{kind} {item_id} 不存在"
+            if row["status"] == "forgotten":
+                return True, f"{kind} {item_id} 已处于遗忘状态"
+            self._conn.execute(f"UPDATE {table} SET status='forgotten' WHERE id=?",
+                               (item_id,))
+            self._journal(row["namespace"], item_id, "forget",
+                          before={"status": row["status"]},
+                          after={"status": "forgotten"}, actor=actor,
+                          reason=reason or "用户/管理员请求遗忘")
+            self._conn.commit()
+        return True, f"{kind} {item_id} 已软删除（审计保留）"
+
+    def dream_watermark(self, namespace: str = "", journal_id: int = 0) -> int:
+        """读取/更新 dreaming 处理到的 journal_events 水位。"""
+        ns = _norm(namespace)
+        if journal_id <= 0:
+            rows = self.journal(ns or None, limit=200)
+            for row in rows:
+                if row["action"] != "dream_watermark":
+                    continue
+                try:
+                    return int(json.loads(str(row.get("after") or "{}")).get("journal_id") or 0)
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    return 0
+            return 0
+        self._journal(ns, "-", "dream_watermark",
+                      after={"journal_id": int(journal_id)}, actor="dream",
+                      reason="dreaming 已处理的 transcript 水位")
+        with self._lock:
+            self._conn.commit()
+        return int(journal_id)
+
+    def dream_atoms(self, namespace: str = "", limit: int = 500) -> list[JsonDict]:
+        sql = "SELECT * FROM atoms WHERE status='active'"
+        args: list[object] = []
+        if namespace:
+            sql += " AND namespace=?"
+            args.append(namespace)
+        sql += " ORDER BY updated_at DESC LIMIT ?"
+        args.append(max(1, min(int(limit), 1000)))
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         return [_row_atom(r) for r in rows]

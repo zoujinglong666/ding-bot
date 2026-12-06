@@ -45,6 +45,40 @@ python -X utf8 tests/run_verified.py --kinds unit --quiet
 
 原有 `python -m unittest discover -s tests` 仍然保留，用于快速回归。
 
+### 质量门禁（CI）
+
+`.github/workflows/ci.yml` 把以下检查设为合并门禁，任一项失败即退出 1：
+
+```bash
+python -X utf8 evals/task_dataset.py --check          # 50 条任务集结构与 dev/holdout 切分
+python -X utf8 evals/prompt_baseline.py --check       # 提示词 hash 漂移
+python -X utf8 tests/run_verified.py --quiet          # 证据化测试（FAIL/ERROR 阻断）
+python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金集 + 改写集
+```
+
+`evals/task_cases.json` 当前是 50 条脱敏结构模板（`metadata.real=false`），**不能用于灰度验收结论**；替换为生产脱敏日志后把 `real` 置为 `true`。提示词有意修改后需执行 `python -X utf8 evals/prompt_baseline.py --update` 更新基线。`tests/test_proactive_self_filter.py` 防止机器人自身回复被主动链路当成委派任务，造成同一问题回复两次；`tests/test_message_sanitizer.py` 防止 `<tool_call>` / `[TOOL]` 内部标记泄漏到群里引发机器人互聊。多机器人共存时必须把其他机器人名字写进 `.env` 的 `BOT_SENDER_SKIP`。
+
+## 分层记忆与离线巩固（dreaming）
+
+参考 Anthropic《The Components of Agent Memory》，长期记忆拆成三层，并由 `agent_core/memory_router.py` 统一收口：
+
+- **语义记忆**：`memory.sqlite` 的 `atoms`，管理员审核后生效，带来源、置信度、显著性、访问次数与半衰期近因排序。
+- **情景记忆**：`episodes` 表，由 dreaming 从 `journal_events`（transcript）抽取失败、慢请求、反馈、写操作等显著事件。
+- **程序性记忆**：`procedures` 表，从重复失败中反思出的操作规则；`provisional` 规则需管理员验证后才视为可信。
+
+顶层 prompt 只注入少量高价值条目（最多 20 条 / 25KB），下层按需检索；召回会累计访问次数并写 `memory.recall` 审计。
+
+```bash
+python memory_cli.py dream --dry-run          # 预览巩固报告，不写库
+python memory_cli.py dream                    # 执行巩固：校验/去重/反思/衰减
+python memory_cli.py episodes --ns cidXXX==   # 查看情景记忆
+python memory_cli.py procedures --ns cidXXX== # 查看操作规则
+python memory_cli.py verify-procedure <id>    # 管理员验证 provisional 规则
+python memory_cli.py forget atom <id> --by admin --reason "用户请求遗忘"
+```
+
+`.env` 设置 `DREAM_TIME=03:30` 后，`push_bot.py` 每天定时执行离线巩固；留空则只手动执行。`DREAM_DECAY_DAYS`（默认 30）控制陈旧记忆进入观察期的时间。
+
 ## GitLab 合并请求
 
 管理员在群里发送以下命令即可创建 MR，机器人会把链接回发到当前群（重复发送会复用已打开的 MR，不会重复创建）：

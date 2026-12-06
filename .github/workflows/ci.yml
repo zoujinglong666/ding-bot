@@ -1,0 +1,56 @@
+name: evidence-gate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  evidence-gate:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      LANGCHAIN_ENABLED: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Gate - task dataset
+        run: python -X utf8 evals/task_dataset.py --check
+
+      - name: Gate - prompt baseline
+        run: python -X utf8 evals/prompt_baseline.py --check
+
+      - name: Unit - gate self tests
+        run: |
+          python -X utf8 -m unittest discover -s tests -p test_task_dataset.py -v
+          python -X utf8 -m unittest discover -s tests -p test_prompt_baseline.py -v
+          python -X utf8 -m unittest discover -s tests -p test_proactive_self_filter.py -v
+          python -X utf8 -m unittest discover -s tests -p test_message_sanitizer.py -v
+          python -X utf8 -m unittest discover -s tests -p test_memory_system.py -v
+
+      - name: Gate - verified evidence tests
+        run: python -X utf8 tests/run_verified.py --quiet --report tests/verified_report.md
+
+      - name: Gate - golden intent eval
+        run: python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9 --report evals/latest_eval.md
+
+      - name: Upload gate reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-reports
+          if-no-files-found: ignore
+          path: |
+            tests/verified_report.md
+            evals/latest_eval.md

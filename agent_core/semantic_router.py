@@ -98,6 +98,8 @@ _DEPT_SCOPE_MARKERS = ("研发中心", "研发部", "事业部", "部门", "中�
 _NEGATION_MARKERS = ("没", "未", "不", "无")
 _EXTREME_MARKERS = ("最多", "最活跃", "最", "排名", "第一")
 _POLARITY_INTENTS = frozenset({"speaker_stats", "unspoken"})
+# 高管/管理层名单属于未授权内部信息，不能因为含「公司」就按 whole_org 放行。
+_SENSITIVE_ROLE_MARKERS = ("高管", "管理层", "领导层", "全部列出", "全部列出来")
 
 _VEC_LOCK = threading.Lock()
 _EX_VECS: dict[str, list[tuple[str, tuple[float, ...]]]] | None = None
@@ -138,6 +140,8 @@ def guard_reason(question: str, intent: str) -> str:
         return "scope_conflict"
     if intent == "whole_org" and any(m in q for m in _DEPT_SCOPE_MARKERS):
         return "dept_conflict"
+    if intent == "whole_org" and any(m in q for m in _SENSITIVE_ROLE_MARKERS):
+        return "sensitive_role"
     if intent in _POLARITY_INTENTS and any(n in q for n in _NEGATION_MARKERS) \
             and any(e in q for e in _EXTREME_MARKERS):
         return "ambiguous"

@@ -162,11 +162,24 @@ async def _post_chunk(text: str, dedupe_key: str, chat_id: str = "") -> bool:
 
 
 _EVIDENCE_MARK_RE = re.compile(r"\s*\[E\d+\]")
+_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>.*?</tool_call>", re.S | re.I)
 
 
 def strip_evidence_marks(text: str) -> str:
     """出站时去掉模型为证据校验而输出的 [E1]/[E2] 标记，用户可见回复不带编号。"""
     return _EVIDENCE_MARK_RE.sub("", str(text or ""))
+
+
+def sanitize_outbound(text: str) -> str:
+    """出站前清理不应出现在群聊里的模型内部标记。
+
+    包括 `<tool_call>...` 块和未被解析器识别的 `[TOOL]` 尾段；
+    这类内容一旦漏到群里会变成“机器人发了一段代码/工具调用”，
+    进而触发其他机器人接话，形成机器人互聊。
+    """
+    cleaned = _TOOL_CALL_BLOCK_RE.sub("", str(text or ""))
+    cleaned = re.split(r"\[TOOL\]", cleaned, maxsplit=1)[0]
+    return cleaned.strip()
 
 
 async def send_reply(chat_id: str, text: str) -> bool:
@@ -175,7 +188,7 @@ async def send_reply(chat_id: str, text: str) -> bool:
     if not webhook or "access_token=" not in webhook:
         print("[ERROR] 群未配置机器人 webhook（ROBOT_ACCESS_TOKEN）")
         return False
-    text = strip_evidence_marks(mask_sensitive(text or ""))
+    text = sanitize_outbound(strip_evidence_marks(mask_sensitive(text or "")))
     if not text.strip():
         text = "（空回复）"
     chunks = _split_text(text)

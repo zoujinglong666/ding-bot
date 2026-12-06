@@ -61,6 +61,7 @@ from agent_core.journal import emit as journal_emit, new_id as journal_new_id
 from agent_core.journal import reset_context as journal_reset_context
 from agent_core.journal import set_context as journal_set_context
 from agent_core.memory_guard import check_memory_write, detect_memory_conflicts
+from agent_core.memory_router import MemoryRouter
 from agent_core.outbox import OUTBOX, make_key
 from agent_core.policy_gate import POLICY_GATE
 from agent_core.routing.dispatch import IntentDispatcher
@@ -713,6 +714,7 @@ V2_MULTI_IMAGE_ENABLED = os.getenv("V2_MULTI_IMAGE_ENABLED", "1") != "0"
 v2_task_store = TaskStore()
 # ==================== 群级长期记忆（P1/P2） ====================
 _MEMORY_STORE = None
+_MEMORY_ROUTER = None
 
 
 def get_memory() -> MemoryStore:
@@ -727,32 +729,42 @@ def get_memory() -> MemoryStore:
     return _MEMORY_STORE
 
 
+def get_memory_router() -> MemoryRouter:
+    global _MEMORY_ROUTER
+    if _MEMORY_ROUTER is None:
+        _MEMORY_ROUTER = MemoryRouter(get_memory())
+    return _MEMORY_ROUTER
+
+
 def memory_prompt_block(chat_id: str, question: str) -> str:
-    """自动召回：事实/偏好与决定/任务分层注入，避免把规则当事实。"""
+    """分层召回：语义事实 / 情景经历 / 程序规则分别注入，避免把规则当事实。"""
     if not chat_id:
         return ""
     try:
-        rows = get_memory().recall(chat_id, _ask_text(question), limit=5)
+        layers = get_memory_router().recall_layers(
+            chat_id, _ask_text(question), limit=5)
     except Exception as e:
         print(f"[MEMORY] 召回失败: {e}")
         return ""
-    if not rows:
-        return ""
-    fact_lines, rule_lines = [], []
-    for r in rows:
-        # 幻觉传递防护：注入时带来源与时间，便于模型判断证据强度，
-        # 而不是把长期记忆当成无条件可信的"既有结论"。
+    fact_lines, rule_lines, episode_lines, procedure_lines = [], [], [], []
+    for r in layers.get("atoms") or []:
         src = str(r.get("source") or "").strip()
         ts = str(r.get("updated_at") or "").strip()[:16]
-        meta = "；".join(x for x in (f"来源：{src}" if src else "", f"更新：{ts}" if ts else "") if x)
-        line = f"- [{r['kind']}] {r['content']}" + (f"（{meta}）" if meta else "")
+        meta = [x for x in (f"来源：{src}" if src else "",
+                            f"更新：{ts}" if ts else "",
+                            "巩固标记：待复核" if r.get("dream_state") == "needs_review" else "",
+                            "巩固标记：陈旧" if r.get("dream_state") == "stale" else "") if x]
+        line = f"- [{r['kind']}] {r['content']}" + (f"（{'；'.join(meta)}）" if meta else "")
         if r.get("scope"):
             line += f"（适用范围：{r['scope']}）"
-        kind = str(r.get("kind") or "Fact")
-        if kind in {"Fact", "Preference"}:
+        if str(r.get("kind") or "Fact") in {"Fact", "Preference"}:
             fact_lines.append(line)
         else:
             rule_lines.append(line)
+    for ep in layers.get("episodes") or []:
+        procedure_lines.append(f"- [经历/{ep['kind']}] {ep['summary']}")
+    for proc in layers.get("procedures") or []:
+        procedure_lines.append(f"- [规则/{proc['confidence']}] {proc['trigger']}：{proc['rule']}")
     blocks = []
     if fact_lines:
         blocks.append("【本群长期记忆中的历史陈述（仅供背景参考，不是本轮已核验事实）："
@@ -763,9 +775,13 @@ def memory_prompt_block(chat_id: str, question: str) -> str:
     if rule_lines:
         blocks.append("【本群已确认决定/任务约束（仅作为行为约束，不作为人员、部门或组织事实；"
                       "不得据此判断某人的身份/归属）】\n" + "\n".join(rule_lines[:5]))
+    if procedure_lines:
+        blocks.append("【从过往经历中总结的操作规则与相关经历（待验证规则只能作为提示，"
+                      "不得覆盖本轮工具证据；必要时向用户说明不确定性）】\n"
+                      + "\n".join(procedure_lines[:5]))
     if not blocks:
         return ""
-    print(f"[MEMORY] 注入 {len(fact_lines) + len(rule_lines)} 条长期记忆")
+    print(f"[MEMORY] 注入 {len(fact_lines) + len(rule_lines) + len(procedure_lines)} 条分层记忆")
     return "\n" + "\n\n".join(blocks) + "\n"
 
 
@@ -1329,27 +1345,30 @@ async def _tool_memory_save(args: dict, ctx: dict) -> str:
 
 
 async def _tool_memory_search(args: dict, ctx: dict) -> str:
-    """检索本群已审核生效的长期记忆"""
+    """检索本群分层记忆：语义事实、情景经历与操作规则"""
     ns = str(ctx.get("chat_id") or "")
     query = str(args.get("query") or "").strip()
-    kind = str(args.get("kind") or "").strip().capitalize()
     try:
         limit = max(1, min(int(args.get("limit") or 5), 10))
     except (TypeError, ValueError):
         limit = 5
     try:
-        rows = get_memory().recall(ns, query, limit, kind if kind in MEMORY_KINDS else None)
+        layers = get_memory_router().recall_layers(ns, query, limit)
     except Exception as e:
         return f"长期记忆检索失败：{e}"
-    if not rows:
-        return "本群暂无相关长期记忆。"
     lines = []
-    for r in rows:
+    for r in layers.get("atoms") or []:
         line = f"- [{r['kind']}] {r['topic']}：{r['content']}"
         if r.get("scope"):
             line += f"（适用范围：{r['scope']}；更新于 {r['updated_at']}）"
         lines.append(line)
-    return "本群长期记忆（已审核生效）：\n" + "\n".join(lines)
+    for ep in layers.get("episodes") or []:
+        lines.append(f"- [经历/{ep['kind']}] {ep['summary']}")
+    for proc in layers.get("procedures") or []:
+        lines.append(f"- [规则/{proc['confidence']}] {proc['trigger']}：{proc['rule']}")
+    if not lines:
+        return "本群暂无相关长期记忆。"
+    return "本群记忆（语义记忆已审核生效；经历与规则仅供参考）：\n" + "\n".join(lines)
 
 
 async def _tool_run_calculation(args: dict, ctx: dict) -> str:
@@ -5856,6 +5875,24 @@ def mentions_others_only(text: str) -> bool:
     return not any(tok.strip().lower() in aliases for tok in tokens)
 
 
+def _is_bot_sender(name: object) -> bool:
+    """机器人自己/其他机器人发的消息不得进入主动接话链路。
+
+    接入网关的 fast_path_ok 会跳过机器人 sender，但跳过后的普通消息仍会走
+    relevance 判定；若这里不再过滤，机器人自己的回复会被当成「别人在找我」
+    并二次投递，形成同一问题回答两次。
+    """
+    text = str(name or "").strip().lower()
+    if not text:
+        return False
+    names = {str(ROBOT_NAME or "").strip().lower()}
+    names.update(str(a).strip().lower() for a in ROBOT_NAME_ALIASES if str(a).strip())
+    names.update(s.strip().lower() for s in
+                 os.getenv("BOT_SENDER_SKIP", "").split(",") if s.strip())
+    names.discard("")
+    return any(n in text for n in names)
+
+
 async def _check_relevance_and_trigger(evt: dict) -> None:
     """对未被 @ 的普通群消息做语义判断：涉及我才发主动触发事件。
 
@@ -5866,6 +5903,8 @@ async def _check_relevance_and_trigger(evt: dict) -> None:
         return
     chat_id = str(evt.get("conversation_id") or "")
     if not chat_id or chat_id not in GROUP_IDS:
+        return
+    if _is_bot_sender(evt.get("sender")):
         return
     content = clean_text(str(evt.get("content") or ""))
     if not content.strip() or IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content):
@@ -6078,6 +6117,9 @@ async def proactive_loop() -> None:
         try:
             kind = str(trigger.get("kind") or "")
             is_conversation = kind == TRIGGER_RELEVANCE
+            # 二次防线：即使上游漏放，机器人自己/其他机器人的发言也不触发接话。
+            if is_conversation and _is_bot_sender(trigger.get("actor")):
+                continue
             state = affect_store.snapshot(
                 chat_id, actors=[str(trigger.get("actor") or "")] if trigger.get("actor") else [])
             ctx = speak_gate_mod.GateContext(

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "algorithm": "sha256",
+  "items": {
+    "agent_intent.py:<module>:INTENT_SYSTEM_PROMPT": {
+      "sha256": "37c92ed462d3e1b18db70f66b2420f922c714e8b2fb01f058762751624ef4f05",
+      "chars": 10677
+    },
+    "agent_planning.py:<module>:PLANNER_SYSTEM": {
+      "sha256": "e29a4b87f8414b9dba622ffb4deaac192455eb08c8e8714d0f387da78eed04a8",
+      "chars": 4501
+    },
+    "bot.py:<module>:SYSTEM_PROMPT": {
+      "sha256": "5270203c798316664d44a065b12f65ce11d00e8d694f1b406b291075f96acc55",
+      "chars": 63
+    },
+    "push_bot.py:run_task:real_prompt": {
+      "sha256": "30b09140c0cd89a37d54de5f40c561035e5273f6aa4358579c836d09d381805b",
+      "chars": 60
+    },
+    "reply_bot.py:<module>:_BATCH_AVATAR_SYSTEM": {
+      "sha256": "4931f81fbf7ffad02edcba618820dd09d6db43b547f3bf2cda10b0a838aa4e4e",
+      "chars": 183
+    },
+    "reply_bot.py:<module>:_ROLEPLAY_ANSWER_SYSTEM": {
+      "sha256": "e9444aa4e1bbd2fefc7b7b0a9746d11b1a3e69f92be7b6c1f0637ac700861e04",
+      "chars": 249
+    },
+    "reply_bot.py:_gen_clarify_options:prompt": {
+      "sha256": "58b83be6bf36b58eac2a2cdf46eea94809d24d1b987fdaf06734edb4d7bb605e",
+      "chars": 129
+    },
+    "reply_bot.py:answer_with_tools:strict_prompt": {
+      "sha256": "21d23f4582212d4c6eda8a6cb81c098baadda807f68f1600f4083e3dbddcbc79",
+      "chars": 102
+    }
+  }
+}

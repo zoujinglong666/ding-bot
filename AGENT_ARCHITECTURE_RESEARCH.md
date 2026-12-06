@@ -19,7 +19,7 @@
 | Agent Gateway | 已完成归一化层 | `agent_core/gateway.py`；群聊/单聊/触发器统一 `RunRequest` |
 | Context Manager | 已完成投影骨架 | `agent_core/context_builder.py`；按来源与优先级构建上下文 |
 | Skill Registry | 已升级 | `agent_core/skills.py`；名称级披露、命中后加载 |
-| Memory Router | 已完成骨架 | `agent_core/memory_router.py`；recall/write/forget 统一入口 |
+| Memory Router | 已接入主链 | `agent_core/memory_router.py`；recall_layers/write/forget/compile_context，含分层审计 |
 | Event Bus | 已完成骨架 | `agent_core/event_bus.py`；发布订阅并写入 Journal |
 
 说明：本轮是“平台化骨架 + 主链接入”，不改变既有业务工具的实现细节；后续可按模块独立演进。
@@ -294,23 +294,22 @@ Level 3: 脚本、模板、资源文件，按需读取
 
 ### 4.8 Memory
 
-**优先级：P3**
+**优先级：P2（2026-12-06 已按 Anthropic《The Components of Agent Memory》完成 v1 改造）**
 
 当前实现：
 
-- `memory_store.py`
-- `histories.json`
-- `_recent_context`
+- `memory_store.py`：atoms（语义）+ episodes（情景）+ procedures（程序）三层持久化
+- `agent_core/memory_router.py`：recall/write/forget/compile_context 统一入口
+- `agent_core/dreaming.py`：离线校验、去重、反思、衰减
+- `histories.json` / `session.py` / `context.py`：working memory
 
-建议：
+已落地：
 
-- recall / write / forget 分开
-- summary 不污染原始 journal
-- memory processor 可插拔
-- 每轮 recall 只跑一次
-- 长期记忆带来源和置信度
-
-当前不建议大改。
+- recall / write / forget 分开，并写 `memory.recall` / `memory.forget` 审计
+- journal 作为 ground truth，summary 不污染原始 transcript
+- 长期记忆带来源、置信度、显著性、访问次数、dream_state 与有效期
+- 每轮只召回一次，顶层最多注入 20 条 / 25KB
+- 未来扩展点：LLM 反思（当前 dreaming 为确定性实现，零额外 token）
 
 ---
 

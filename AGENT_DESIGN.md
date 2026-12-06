@@ -388,10 +388,13 @@ V2 要补的三个核心能力：
 | P10 | 429 限流统一吐稍后再试 | 无分级降级 | 部分 | 缓存、确定性 handler、模板三级降级 | 限流回放用例 |
 | P11 | 多图编排缺失 | 批量图片任务未实现 | 已修 | 批量图片任务 policy | 多图任务用例 |
 | P12 | 他人内部信息回答生硬 | 缺少标准边界话术 | 已修 | 固定引导话术 | 固定话术用例 |
-| P13 | 端到端标注案例不足 | 评测体系偏功能回归 | 部分 | 五类各 10 共 50 条 | `evals/v1_baseline.py` |
+| P13 | 端到端标注案例不足 | 评测体系偏功能回归 | 部分 | 五类各 10 共 50 条（结构模板已补，真实日志待替换） | `evals/run_evals.py` / `evals/task_cases.json` |
 | P14 | 「我们部门的产品经理」返回部门全员 | 部门接口无职位字段时过滤被跳过 | 已修 | 职位搜索结果与部门成员取交集 | `test_role_answer_never_returns_all_dept_members_as_role` |
 | P15 | 澄清回复「1」被当图片张数 | mention 未剥离 | 已修 | 先剥 mention 再解析选项 | `tests/test_m2c.py` |
 | P16 | `$1[0].name` 占位符泄漏 | 正则只支持 `$1.name` | 已修 | 统一 `_REF_RE` 支持数组下标 | `test_ref_with_array_index_resolves` |
+| P17 | 同一问题回复两次（机器人自己的回复触发二次检索） | 网关 `fast_path_ok` 跳过机器人 sender，但跳过后仍进入 relevance；自己的“查不到”回复被当成委派检索 | 已修 | `_is_bot_sender` 入口过滤 + proactive_loop 二次防线 + CI 回归 | `tests/test_proactive_self_filter.py` |
+| P18 | 群里两个机器人互相接话，用户反馈「没打开连发三条」 | `BOT_SENDER_SKIP` 只配了 `biubiubiu`，实际发言的另一路是 `biu++`，未命中跳过名单 | 已修 | `BOT_SENDER_SKIP` 补齐 `biu++`，并复用 `_is_bot_sender` 统一过滤 | `BOT_SENDER_SKIP` 配置 + 回归日志 |
+| P19 | `<tool_call><function=chat_search>` 被原样发到群里 | 模型输出旧格式工具调用，解析器只认 `[TOOL]`，出站层无兜底清理 | 已修 | `message_delivery.sanitize_outbound()` 统一剥离 `<tool_call>` 与 `[TOOL]` 尾段 | `tests/test_message_sanitizer.py` |
 
 ## 14. V2 目标架构
 
@@ -598,8 +601,8 @@ pending -> sent -> confirmed
 | `chat_analytics_tools.py` | 群聊被提及人确定性统计 | 已修 |
 | `v2_task_state.py` | 跨轮任务状态、投递锁 | 已修 |
 | `v2_build_flow.py` | 构建排障闭环、四条终态 | 已修 |
-| `evals/v1_baseline.py` | 基线回放与报告 | 已修 |
-| `evals/v1_cases.json` | 标注案例 | 待补至 50 条真实脱敏案例 |
+| `evals/run_evals.py` | 基线回放与报告 | 已修 |
+| `evals/task_cases.json` | 50 条任务集（五类各 10，dev 40 / holdout 10） | 脱敏结构模板已补，`metadata.real=false`，待替换为真实日志 |
 | `agent_core/` | TaskSpec、policies、executor、render、state | 已建基础能力 |
 | `outbox.sqlite` / state 模块 | 写操作持久化与对账 | 已修 |
 | 本文档 | 单一权威设计与开发文档 | 已完成融合 |
@@ -645,7 +648,7 @@ pending -> sent -> confirmed
 
 **待办**
 
-- [ ] 灰度发布：小范围用户试用，替换 50 条真实脱敏案例
+- [ ] 灰度发布：小范围用户试用，把 50 条脱敏结构模板替换为真实脱敏日志（结构校验已就绪）
 - [ ] 灰度后按发布门槛做最终判定
 - [ ] 真实模型逐链 p95 A/B 与影子模式差异审计
 
@@ -822,7 +825,7 @@ pydantic>=2.0
 | 检查项 | 结果 | 说明 |
 |---|---|---|
 | `LANGCHAIN_ENABLED=false` 全量回归 | 通过 | `225 passed, 21 skipped`；关闭并打开链/图白名单再跑仍通过 |
-| 标注基线 | 通过 | 确定性 `21/21`、标注回放 `50/50`；真实脱敏案例为 0，发布门槛未达成 |
+| 标注基线 | 通过 | 确定性 `21/21`、标注回放 `50/50`；50 条脱敏结构模板已补（`real=false`），真实案例待替换 |
 | 黄金集 | 通过 | `python evals/run_evals.py`：`21/21 passed` |
 | 按链开启单元验证 | 通过（mock） | 覆盖开关、参数透传、链失败回落、route 采纳链结果 |
 | LangGraph 入口 | 通过（离线回放） | `v2_build` 走图，图失败回落原流程 |
@@ -831,7 +834,7 @@ pydantic>=2.0
 | trace 回调 | 通过（单元） | 记录链名、调用次数与 token |
 | p95 延迟增幅 ≤ 10% | 待灰度实测 | 结构上一次调用换一次调用 |
 | 影子模式差异审计 | 未实现 | 如需差异回放再补 |
-| 提示词哈希测试 | 未实现 | 文件化与哈希基线列为后续 |
+| 提示词哈希测试 | 通过 | `evals/prompt_baseline.py` 固化 8 条静态提示词 hash，CI 漂移即阻断 |
 | 一键回滚 | 通过 | `LANGCHAIN_ENABLED=false` 全量测试通过 |
 
 ### 24.10 结论
@@ -839,3 +842,31 @@ pydantic>=2.0
 这次改造的本质不是把项目改成 LangChain 项目，而是把**模型调用、提示词、解析、工具、检索**这五类重复工程能力收敛成可复用链组件。
 
 Harness 层——权限、证据、回执、幂等、隐私、任务状态——必须继续由确定性代码掌握。LangChain 负责让模型调用更一致、更容易观测和替换；LangGraph 只在 V2 构建排障、ReAct 循环这类有状态、有条件分支的流程中按需启用；业务正确性与安全边界不外包给框架。
+
+---
+
+## 25. 分层记忆与 dreaming（参考 Anthropic《The Components of Agent Memory》）
+
+核心结论：**memory 是对未来需要的预测，不是对当前对话的摘要**。因此只把环境不会直接告诉模型、且未来大概率需要的信息写入记忆；原始 transcript 作为 ground truth，离线回看纠正错误。
+
+| 层 | 实现 | 职责 |
+|---|---|---|
+| Working | `session.py` / `histories.json` / `context.py` | 当前会话轮次、开放问题、工具结果裁剪；跨会话不保留 |
+| Episodic | `memory_store.episodes` | dreaming 从 `journal_events` 抽取失败、慢请求、反馈、写操作等显著事件 |
+| Semantic | `memory_store.atoms` | 管理员审核后的事实/偏好/决定/任务；带来源、置信度、显著性、有效期 |
+| Procedural | `memory_store.procedures` | 重复失败反思出的操作规则；`provisional` 需管理员验证 |
+| 顶层索引 | `MemoryRouter.compile_context()` | 每轮只注入少量高价值条目，最多 20 条 / 25KB，下层按需检索 |
+
+改造点：
+
+1. `MemoryRouter` 成为唯一记忆 API：`recall_layers/write/forget/compile_context`，并写 `memory.recall` / `memory.forget` 审计。
+2. `MemoryStore` 增加 `source_kind/salience/access_count/last_accessed_at/verified_at/dream_state/valid_until`；召回融合 2-gram、显著性、置信度、半衰期近因与使用次数。
+3. `agent_core/dreaming.py` 离线执行四类维护：
+   - **校验**：对照 transcript 把无证据支撑的模型推断标记 `needs_review`；
+   - **去重**：同 `namespace+kind+topic` 重复 Atom 合并，旧条目 `superseded` 并留审计；
+   - **反思**：同类失败 ≥2 次生成 `provisional` 程序性规则；
+   - **衰减**：超过 `DREAM_DECAY_DAYS` 且从未被访问的断言类记忆标 `stale` 并设观察期有效期。
+4. 遗忘采用软删除（`status='forgotten'`），保留证据与审计，不物理抹除事实源。
+5. 未做 LLM 做梦调用：当前 dreaming 是确定性实现，可零额外 token 运行；LLM 反思是后续扩展点。
+
+验证：`tests/test_memory_system.py` 覆盖元数据召回、情景/程序记忆、去重、遗忘、路由审计与 dreaming 报告；CI 已纳入该测试。

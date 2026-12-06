@@ -18,6 +18,8 @@ from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
 from agent_core.triggers import TRIGGER_CLOCK, emit_trigger
+from agent_core.dreaming import dream
+from memory_store import MemoryStore
 import model_gateway
 
 # override=True：.env 优先于系统环境变量
@@ -377,6 +379,8 @@ async def test_push(task_name: str | None = None):
 # 决策健康度日报：可选定时推送（HEALTH_REPORT_TIME=HH:MM 开启，留空则只在手动执行时出报告）
 HEALTH_REPORT_TIME = os.getenv("HEALTH_REPORT_TIME", "").strip()
 HEALTH_REPORT_HOURS = float(os.getenv("HEALTH_REPORT_HOURS", "24"))
+# 离线记忆巩固：默认手动执行；设置 DREAM_TIME=03:30 后随定时进程每天运行。
+DREAM_TIME = os.getenv("DREAM_TIME", "").strip()
 
 
 async def push_health_report(hours: float | None = None) -> bool:
@@ -396,6 +400,21 @@ async def push_health_report(hours: float | None = None) -> bool:
         return False
     async with aiohttp.ClientSession() as session:
         return await push(session, "主动决策健康度", text)
+
+
+def run_dream() -> None:
+    """离线巩固长期记忆；失败不影响定时推送主循环。"""
+    db = os.getenv(
+        "MEMORY_DB_PATH",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.sqlite"))
+    store = MemoryStore(db)
+    try:
+        report = dream(store, os.getenv("MEMORY_NAMESPACE", "").strip())
+        print(f"[DREAM] 离线巩固完成: {report}")
+    except Exception as e:
+        print(f"[DREAM] 离线巩固失败: {e}")
+    finally:
+        store.close()
 
 
 def main():
@@ -436,6 +455,10 @@ def main():
             lambda: asyncio.run(push_health_report()))
         print(f"[PLAN] 每日 {HEALTH_REPORT_TIME} 推送「主动决策健康度」"
               f"（统计近 {HEALTH_REPORT_HOURS:g} 小时）")
+
+    if DREAM_TIME:
+        schedule.every().day.at(DREAM_TIME).do(run_dream)
+        print(f"[PLAN] 每日 {DREAM_TIME} 执行离线记忆巩固（dreaming）")
 
     print(f"定时推送已启动，共 {len(tasks)} 个任务"
           + ("（含健康度日报）" if HEALTH_REPORT_TIME else "") + "，等待调度...")
