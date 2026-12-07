@@ -58,11 +58,11 @@ def _load_events(since_id: int, namespace: str, limit: int) -> list[dict]:
         return []
     conn = sqlite3.connect(f"file:{LOG_DB}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    placeholders = ",".join("?" for _ in _SALIENT_EVENTS)
     try:
         rows = conn.execute(
             "SELECT id, ts, event, trace_id, payload FROM journal_events "
-            "WHERE id>? AND event IN (%s) ORDER BY id ASC LIMIT ?"
-            % ",".join("?" for _ in _SALIENT_EVENTS),
+            f"WHERE id>? AND event IN ({placeholders}) ORDER BY id ASC LIMIT ?",
             [since_id, *_SALIENT_EVENTS, max(1, min(int(limit), 5000))],
         ).fetchall()
     finally:

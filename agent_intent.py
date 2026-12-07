@@ -1,4 +1,3 @@
-import json
 import os
 import re
 
@@ -201,9 +200,7 @@ def _planner_needed(question: str) -> bool:
         return False
     if CHITCHAT_RE.match(q):
         return False
-    if CREATIVE_RE.search(q):
-        return False
-    return True
+    return not CREATIVE_RE.search(q)
 
 
 # 职位查询：「行政主管是谁 / 谁是HRBP / 有哪些前端工程师」是查岗位，不是查人名
@@ -801,9 +798,7 @@ def _answer_covers_subquestion(answer: str, sq: dict) -> bool:
         if len(bullets) >= 2:
             return True
         tail = ans.split("：", 1)[-1]
-        if tail.count("、") >= 2 and re.search(r"[\u4e00-\u9fa5]{2,}", tail):
-            return True
-        return False
+        return bool(tail.count("、") >= 2 and re.search(r"[\u4e00-\u9fa5]{2,}", tail))
     return True  # text 类型不强制校验
 
 
@@ -1026,9 +1021,7 @@ def _is_person_fact_question(question: str, decision: dict | None = None) -> boo
         return True
     if re.search(r"(工号|职位|直属主管|汇报线|档案)\s*(?:是|为|多少)", q):
         return True
-    if re.search(r"[\u4e00-\u9fa5A-Za-z·]{2,10}\s*的\s*(?:部门|职位|主管|上级|领导|角色|工号|联系方式)", q):
-        return True
-    return False
+    return bool(re.search(r"[\u4e00-\u9fa5A-Za-z·]{2,10}\s*的\s*(?:部门|职位|主管|上级|领导|角色|工号|联系方式)", q))
 
 
 def _norm_text(s: str) -> str:

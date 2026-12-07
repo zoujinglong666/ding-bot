@@ -13,7 +13,7 @@ import os
 import sqlite3
 import threading
 from datetime import datetime
-from typing import Callable
+from collections.abc import Callable
 
 DB_PATH = os.getenv("V2_OUTBOX_DB", os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outbox.sqlite"))

@@ -60,7 +60,7 @@ _MODEL = None
 _ACTIVE: str | None = None
 _FAILED = False
 _FAILED_AT = 0.0
-_CACHE: "OrderedDict[str, tuple[float, ...]]" = OrderedDict()
+_CACHE: OrderedDict[str, tuple[float, ...]] = OrderedDict()
 
 
 def _mark_failed(reason: str) -> str:

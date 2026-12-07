@@ -310,10 +310,7 @@ def _dept_path(depts) -> str:
         return ""
     names = []
     for d in depts:
-        if isinstance(d, dict):
-            n = _pick(d, "deptName", "name", "deptPath", "path")
-        else:
-            n = d
+        n = _pick(d, "deptName", "name", "deptPath", "path") if isinstance(d, dict) else d
         n = str(n or "").strip()
         if n and n not in names:
             names.append(n)
@@ -572,8 +569,13 @@ async def _lookup_profile_by_name(name: str, deadline: float | None = None) -> d
     return prof if isinstance(prof, dict) else {}
 
 
-def _format_contact_lines(people: list[dict], profiles: dict[str, dict]) -> list[str]:
-    """只输出通讯录真实返回的字段；手机号/邮箱为空就不写，绝不编造"""
+def _format_contact_lines(people: list[dict], profiles: dict[str, dict],
+                          include_private: bool = True) -> list[str]:
+    """只输出通讯录真实返回的字段；手机号/邮箱为空就不写，绝不编造。
+
+    include_private=False 时只给姓名/职位/部门，供非 owner 管理员在群内查看，
+    邮箱/工号/userId 等敏感字段不外发。
+    """
     lines = []
     for p in people[:20]:
         name = str(_pick(p, "name", "userName", "nick"))
@@ -592,11 +594,11 @@ def _format_contact_lines(people: list[dict], profiles: dict[str, dict]) -> list
             bits.append(f"职位: {title}")
         if dept:
             bits.append(f"部门: {dept}")
-        if job:
+        if include_private and job:
             bits.append(f"工号: {job}")
-        if email:
+        if include_private and email:
             bits.append(f"邮箱: {email}")
-        if uid:
+        if include_private and uid:
             bits.append(f"userId: {uid}")
         lines.append("- " + " | ".join(bits))
     return lines

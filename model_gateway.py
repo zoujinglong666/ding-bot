@@ -160,7 +160,7 @@ def assistant_message(response: Any) -> dict:
 
 
 class _FailoverCompletions:
-    def __init__(self, gateway: "DualModelClient"):
+    def __init__(self, gateway: DualModelClient):
         self._gateway = gateway
 
     async def create(self, *, model: str | None = None,

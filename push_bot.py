@@ -125,17 +125,16 @@ async def rehost(session: aiohttp.ClientSession, body: bytes) -> str | None:
         form = aiohttp.FormData()
         form.add_field("image", base64.b64encode(body).decode())
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
-                async with s.post(
-                    f"https://api.imgbb.com/1/upload?key={imgbb_key}",
-                    data=form,
-                    headers={"User-Agent": "Mozilla/5.0"},
-                ) as resp:
-                    result = await resp.json()
-                    url = (result.get("data") or {}).get("url")
-                    if url:
-                        return url
-                    print(f"[WARN] imgbb 上传失败: {str(result)[:150]}")
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s, s.post(
+                f"https://api.imgbb.com/1/upload?key={imgbb_key}",
+                data=form,
+                headers={"User-Agent": "Mozilla/5.0"},
+            ) as resp:
+                result = await resp.json()
+                url = (result.get("data") or {}).get("url")
+                if url:
+                    return url
+                print(f"[WARN] imgbb 上传失败: {str(result)[:150]}")
         except Exception as e:
             print(f"[ERROR] imgbb 异常: {e}")
     # 2. litterbox 兜底（匿名但 IP 被限频时会 403，且国内加载不稳定）
@@ -144,12 +143,13 @@ async def rehost(session: aiohttp.ClientSession, body: bytes) -> str | None:
     form.add_field("time", "72h")
     form.add_field("fileToUpload", body, filename="img.jpg", content_type="image/jpeg")
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as direct:
-            async with direct.post(LITTERBOX_API, data=form) as resp:
-                url = (await resp.text()).strip()
-                if url.startswith("http"):
-                    return url
-                print(f"[WARN] litterbox 上传失败: {url[:100]}")
+        async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=60)) as direct, \
+                direct.post(LITTERBOX_API, data=form) as resp:
+            url = (await resp.text()).strip()
+            if url.startswith("http"):
+                return url
+            print(f"[WARN] litterbox 上传失败: {url[:100]}")
     except Exception as e:
         print(f"[ERROR] 图床上传异常: {e}")
     return None
@@ -293,9 +293,10 @@ async def fetch_toutiao_hot(top_n: int = 15) -> list[str]:
     """抓取头条热榜前 top_n 条，返回 '标题(热度)' 列表"""
     import json as jsonlib
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), headers=headers) as session:
-        async with session.get(TOUTIAO_HOT) as resp:
-            data = jsonlib.loads(await resp.text())
+    async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=30), headers=headers) as session, \
+            session.get(TOUTIAO_HOT) as resp:
+        data = jsonlib.loads(await resp.text())
     items = data.get("data", [])[:top_n]
     lines = []
     for i, it in enumerate(items, 1):

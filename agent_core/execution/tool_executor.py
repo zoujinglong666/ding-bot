@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 
 @dataclass(frozen=True)
@@ -21,7 +21,7 @@ async def execute_tool(
     try:
         output = await asyncio.wait_for(runner(), timeout=timeout)
         return ToolExecution(str(output or ""), True)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return ToolExecution(
             f"工具执行超时（>{timeout}s），请如实告知用户本次查询失败", False, "timeout")
     except asyncio.CancelledError:

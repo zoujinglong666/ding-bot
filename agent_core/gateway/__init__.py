@@ -17,7 +17,7 @@ class RunRequest:
     trace_id: str = ""
 
     @classmethod
-    def from_dingtalk_event(cls, evt: dict[str, object], question: str = "") -> "RunRequest":
+    def from_dingtalk_event(cls, evt: dict[str, object], question: str = "") -> RunRequest:
         return cls(
             source="dingtalk_group",
             payload={"event": dict(evt or {}), "question": question},
@@ -31,7 +31,7 @@ class RunRequest:
 
     @classmethod
     def from_dm(cls, sender: str, sender_id: str, chat_id: str,
-                question: str) -> "RunRequest":
+                question: str) -> RunRequest:
         return cls(
             source="dingtalk_dm",
             payload={"question": question},
@@ -42,5 +42,5 @@ class RunRequest:
 
     @classmethod
     def from_trigger(cls, source: str, payload: dict[str, object] | None = None,
-                     session_id: str = "") -> "RunRequest":
+                     session_id: str = "") -> RunRequest:
         return cls(source=source, payload=dict(payload or {}), session_id=session_id)

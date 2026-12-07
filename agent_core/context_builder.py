@@ -17,7 +17,7 @@ class ContextBuilder:
     def __init__(self):
         self._blocks: list[ContextBlock] = []
 
-    def add(self, name: str, content: str, source: str = "", priority: int = 0) -> "ContextBuilder":
+    def add(self, name: str, content: str, source: str = "", priority: int = 0) -> ContextBuilder:
         if content:
             self._blocks.append(ContextBlock(name, content, source, priority))
         return self

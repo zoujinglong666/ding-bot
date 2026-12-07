@@ -13,7 +13,7 @@ import ipaddress
 import re
 import socket
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
@@ -63,6 +63,39 @@ def _private_ip(ip: str) -> bool:
     return not addr.is_global
 
 
+_REDIRECT_STATUS = {301, 302, 303, 307, 308}
+
+
+class _PublicResolver(aiohttp.abc.AbstractResolver):
+    """DNS 解析时即校验地址，防 DNS rebinding。
+
+    只在解析阶段校验 URL 不够：aiohttp 连接时会重新解析，攻击者可让第一次
+    解析返回公网、真正连接时返回 127.0.0.1。这里把校验放进 resolver，并让
+    aiohttp 使用我们返回的地址，保证「校验的地址 == 连接的地址」。
+    解析结果里只要混入一个私网/保留地址就整体拒绝（宁可误杀不可放过）。
+    """
+
+    def __init__(self) -> None:
+        self._base: aiohttp.abc.AbstractResolver | None = None
+
+    def _resolver(self) -> aiohttp.abc.AbstractResolver:
+        # DefaultResolver 构造时需要 running loop，延迟到 resolve 时创建。
+        if self._base is None:
+            self._base = aiohttp.resolver.DefaultResolver()
+        return self._base
+
+    async def resolve(self, host: str, port: int = 0,
+                      family: socket.AddressFamily = socket.AF_INET):
+        infos = await self._resolver().resolve(host, port, family)
+        if any(_private_ip(str(info.get("host") or "")) for info in infos):
+            raise OSError("域名解析到私网或保留地址，拒绝访问")
+        return infos
+
+    async def close(self) -> None:
+        if self._base is not None:
+            await self._base.close()
+
+
 async def assert_public_url(url: str) -> tuple[str, str]:
     """返回 (parse, error)，error 非空表示拒绝访问。"""
     try:
@@ -86,8 +119,10 @@ async def assert_public_url(url: str) -> tuple[str, str]:
     except OSError:
         return parsed, ""  # DNS 失败交给 aiohttp 报具体错误
     addrs = {info[4][0] for info in infos}
-    if addrs and all(_private_ip(a) for a in addrs):
-        return "", "域名解析到私网地址，拒绝访问"
+    # 只要解析结果里出现私网/保留地址就拒绝：混合结果（公网+内网）可能是
+    # DNS rebinding 的前兆，不能只看「是否全部为私网」。
+    if addrs and any(_private_ip(a) for a in addrs):
+        return "", "域名解析到私网或保留地址，拒绝访问"
     return parsed, ""
 
 
@@ -136,6 +171,25 @@ def _decode_body(data: bytes, content_type: str) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+async def _open_public(session: aiohttp.ClientSession, url: str) -> tuple[aiohttp.ClientResponse, str]:
+    """手动跟随重定向，每一跳都重新做 SSRF 校验（禁止跳转到内网）。"""
+    current = url
+    for _ in range(6):  # 最多跟随 5 次跳转
+        _, error = await assert_public_url(current)
+        if error:
+            raise ValueError(error)
+        resp = await session.get(
+            current, headers={"User-Agent": UA}, allow_redirects=False)
+        if resp.status not in _REDIRECT_STATUS:
+            return resp, current
+        location = resp.headers.get("Location")
+        resp.release()
+        if not location:
+            raise ValueError("重定向响应缺少 Location")
+        current = urljoin(current, location)
+    raise ValueError("重定向次数过多")
+
+
 async def fetch_url(url: str) -> dict:
     """抓取公开网页正文，返回结构化结果。"""
     _, error = await assert_public_url(url)
@@ -143,11 +197,11 @@ async def fetch_url(url: str) -> dict:
         return {"ok": False, "url": url, "title": "", "text": "",
                 "chars": 0, "status": 0, "error": error}
     timeout = aiohttp.ClientTimeout(total=TIMEOUT_SEC, sock_read=TIMEOUT_SEC)
+    connector = aiohttp.TCPConnector(resolver=_PublicResolver())
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                    url, headers={"User-Agent": UA},
-                    allow_redirects=True, max_redirects=5) as resp:
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            resp, final_url = await _open_public(session, url)
+            try:
                 data = await resp.read()
                 if len(data) > MAX_BYTES:
                     data = data[:MAX_BYTES]
@@ -155,7 +209,8 @@ async def fetch_url(url: str) -> dict:
                 text = extract_text(html)
                 title = extract_title(html)
                 status = int(resp.status)
-                final_url = str(resp.url)
+            finally:
+                resp.release()
     except Exception as exc:
         return {"ok": False, "url": url, "title": "", "text": "",
                 "chars": 0, "status": 0,

@@ -133,7 +133,7 @@ def make_baseline(items: dict[str, dict] | None = None) -> dict:
 
 
 def load_baseline(path: Path = BASELINE_PATH) -> dict:
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, dict) or data.get("version") != VERSION:
         raise ValueError("提示词基线版本不匹配")

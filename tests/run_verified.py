@@ -32,7 +32,7 @@ import reply_bot  # noqa: E402
 from agent_core import code_sandbox, confidence, semantic_router  # noqa: E402
 from agent_core.content_semantics import analyze_content  # noqa: E402
 from tests.verified_harness import (  # noqa: E402
-    KIND_READONLY, KIND_UNIT, KIND_WRITE, STATUS_NOT_RUN, Case, has_blocking_failure,
+    KIND_READONLY, KIND_WRITE, STATUS_NOT_RUN, Case, has_blocking_failure,
     render_report, run_cases,
 )
 

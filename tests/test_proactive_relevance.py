@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """主动接话链路集成测试：语义判断 -> 触发 -> 决策 -> 群内发言，无私聊。"""
 import asyncio
-import os
-import tempfile
 import unittest
 
 import reply_bot as rb

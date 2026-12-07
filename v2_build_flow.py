@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from agent_core.rules import get as get_rule
 from tool_evidence import validate_write_action
-from v2_task_state import TaskState, TaskStore
+from v2_task_state import TaskStore
 
 SUCCESS = "SUCCESS"
 CONDITION_NOT_MET = "CONDITION_NOT_MET"
@@ -145,7 +145,7 @@ async def _call(provider, *args, **kwargs):
         return None
     try:
         return await asyncio.wait_for(provider(*args, **kwargs), timeout=30)
-    except (asyncio.TimeoutError, Exception):
+    except (TimeoutError, Exception):
         return None
 
 
@@ -249,7 +249,7 @@ async def start_build_task(*, chat_id: str, user_id: str, sender_name: str,
     try:
         receipt = await asyncio.wait_for(
             providers["send_dm"](args), timeout=_DM_TIMEOUT)
-    except (asyncio.TimeoutError, Exception):
+    except (TimeoutError, Exception):
         store.mark_delivery(state, "timeout", False)
         store.update(state, status=DELIVERY_UNKNOWN)
         return FlowResult(DELIVERY_UNKNOWN,
@@ -286,7 +286,7 @@ async def followup_build_task(*, chat_id: str, user_id: str, sender_name: str,
                           selected, list(state.evidence))
     if not re.search(r"(提交|commit|改动|代码)", question, re.I):
         store.update(state, pending_info=["需要补充的信息类型"])
-        return FlowResult("PENDING_INFO", "请说明要把构建 #%s 的什么信息补上。" % number,
+        return FlowResult("PENDING_INFO", f"请说明要把构建 #{number} 的什么信息补上。",
                           selected, list(state.evidence))
 
     commits = await _call(providers.get("commits_for_build"), number,
@@ -315,9 +315,10 @@ async def followup_build_task(*, chat_id: str, user_id: str, sender_name: str,
     recipient_fn = providers.get("recipient")
     recipient = (recipient_fn(user_id, sender_name) if callable(recipient_fn)
                  else sender_name) or "我"
+    lines_text = "\n".join(lines)
     args = {
         "name": recipient,
-        "text": "补充：构建 #%s 关联提交\n%s" % (number, "\n".join(lines)),
+        "text": f"补充：构建 #{number} 关联提交\n{lines_text}",
         "basis": {
             "condition": "是否为当前选定构建的关联提交",
             "left": {"value": "有关联提交", "evidence": "E3"},
@@ -341,7 +342,7 @@ async def followup_build_task(*, chat_id: str, user_id: str, sender_name: str,
     try:
         receipt = await asyncio.wait_for(
             providers["send_dm"](args), timeout=_DM_TIMEOUT)
-    except (asyncio.TimeoutError, Exception):
+    except (TimeoutError, Exception):
         store.mark_delivery(state, "timeout", False)
         store.update(state, status=DELIVERY_UNKNOWN)
         return FlowResult(DELIVERY_UNKNOWN,
@@ -438,7 +439,7 @@ def make_recorded_providers(fixture: dict, now: datetime | None = None,
             dm_calls.append(dict(args))
         receipt = fixture.get("dm_receipt", "已私聊发送成功")
         if receipt == "__TIMEOUT__":
-            raise asyncio.TimeoutError()
+            raise TimeoutError()
         return str(receipt)
 
     return {

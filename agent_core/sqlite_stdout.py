@@ -9,7 +9,8 @@
 from __future__ import annotations
 
 import builtins
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 
 _MARK = "_agent_sqlite_print"

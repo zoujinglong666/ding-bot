@@ -2,7 +2,8 @@
 """把现有检索函数包装为 LangChain Retriever，不引入向量库。"""
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever

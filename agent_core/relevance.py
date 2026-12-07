@@ -13,9 +13,9 @@ signal 是「从源头解决」的关键：语义判断在这里一次做完，
 """
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any
+from collections.abc import Awaitable, Callable
 
 from .json_extract import extract_json_obj
 

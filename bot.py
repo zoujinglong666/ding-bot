@@ -152,7 +152,6 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
 
 async def process_message(payload: dict):
     """异步处理：调 AI 并回复（先返回 200，避免钉钉超时重试）"""
-    msg_id = payload.get("msgId", "")
     conversation_id = payload.get("conversationId", "default")
     sender_nick = payload.get("senderNick", "有人")
     sender_id = str(payload.get("senderStaffId") or payload.get("senderId") or "")
@@ -269,7 +268,7 @@ def main():
     app.router.add_post("/bot", handle_callback)
     app.router.add_get("/", health)
     print(f"回调服务已启动: http://0.0.0.0:{PORT}/bot")
-    print("请用内网穿透工具（如 cpolar: cpolar http %d）获取公网地址，" % PORT)
+    print(f"请用内网穿透工具（如 cpolar: cpolar http {PORT}）获取公网地址，")
     print("并把 https://<公网地址>/bot 填到自定义机器人的 Outgoing 回调地址里")
     web.run_app(app, port=PORT)
 

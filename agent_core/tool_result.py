@@ -33,7 +33,7 @@ class ToolResult:
 
     @classmethod
     def from_legacy(cls, tool: str, text: str,
-                    evidence_id: str | None = None) -> "ToolResult":
+                    evidence_id: str | None = None) -> ToolResult:
         """把现有工具的文本结果适配成结构化结果，不改工具返回类型。"""
         raw = str(text or "")
         ok = not raw.startswith(_FAILURE_PREFIXES)

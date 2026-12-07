@@ -2,7 +2,8 @@
 """LangGraph 状态流：只包装有状态/有条件分支的流程。"""
 from __future__ import annotations
 
-from typing import Any, Callable, TypedDict
+from typing import Any, TypedDict
+from collections.abc import Callable
 
 from langchain_bridge.checkpoint import build_checkpointer
 

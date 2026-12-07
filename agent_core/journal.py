@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from datetime import datetime
 
 from .log_store import append_event
+import contextlib
 
 JOURNAL_ENABLED = os.getenv("AGENT_JOURNAL_ENABLED", "1") != "0"
 
@@ -33,10 +34,8 @@ def set_context(trace_id: str = "", run_id: str = "", session_id: str = "") -> l
 
 def reset_context(tokens: list) -> None:
     for var, token in reversed(tokens or []):
-        try:
+        with contextlib.suppress(ValueError):
             var.reset(token)
-        except ValueError:
-            pass
 
 
 def emit(event: str, **payload) -> dict:
@@ -51,8 +50,6 @@ def emit(event: str, **payload) -> dict:
     }
     if not JOURNAL_ENABLED:
         return record
-    try:
+    with contextlib.suppress(Exception):
         append_event(record)
-    except Exception:
-        pass
     return record

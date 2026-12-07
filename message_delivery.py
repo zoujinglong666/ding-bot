@@ -13,7 +13,7 @@ from dws_client import (
     mask_sensitive,
     same_group,
 )
-from group_config import GROUP_CONFIGS, GroupConfig, _normalize_webhook
+from group_config import GROUP_CONFIGS, GroupConfig
 
 
 @dataclass(frozen=True)
@@ -71,6 +71,8 @@ PERMANENT_ERRCODES = {310000, 400101, 400403, 400404}  # 关键词/权限/参数
 # 钉钉 errcode=-1「系统繁忙」可能是请求已受理但响应丢失；重试会造成群里重复消息。
 AMBIGUOUS_ERRCODES = {-1}
 SEND_DEDUPE_WINDOW = 15  # 同一内容 15 秒内不重复投递
+SEND_MAX_ATTEMPTS = 2  # webhook 失败重试次数（含首次）；过多重试会阻塞同群队列
+SEND_RETRY_SLEEP = 1  # 重试间隔（秒）
 _recent_sends: dict[str, float] = {}
 # 去重必须限定在「同一次请求」内：不同人先后问出相同问题、得到相同答案时，
 # 若只按内容去重会把后一条吞掉。作用域由请求入口绑定 trace_id，天然互不干扰。
@@ -137,27 +139,28 @@ async def _post_chunk(text: str, dedupe_key: str, chat_id: str = "") -> bool:
         "msgtype": "markdown",
         "markdown": {"title": f"{_group_delivery(chat_id).keyword} AI回复", "text": text},
     }
-    for attempt in range(3):
+    for attempt in range(SEND_MAX_ATTEMPTS):
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                async with session.post(_signed_webhook(chat_id), json=body) as resp:
-                    result = await resp.json(content_type=None)
-                    if resp.status == 200 and result.get("errcode") == 0:
-                        _recent_sends[dedupe_key] = time.time()
-                        return True
-                    print(f"[WARN] webhook 第{attempt + 1}次失败: {result}")
-                    code = result.get("errcode")
-                    if code in AMBIGUOUS_ERRCODES:
-                        # 可能已送达：记录为已投递并不重试，避免群里出现两份相同消息
-                        print("[DEDUPE] 系统繁忙响应可能已送达，不重试")
-                        _recent_sends[dedupe_key] = time.time()
-                        return True
-                    if code in PERMANENT_ERRCODES:
-                        break
+            async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=15)) as session, \
+                    session.post(_signed_webhook(chat_id), json=body) as resp:
+                result = await resp.json(content_type=None)
+                if resp.status == 200 and result.get("errcode") == 0:
+                    _recent_sends[dedupe_key] = time.time()
+                    return True
+                print(f"[WARN] webhook 第{attempt + 1}次失败: {result}")
+                code = result.get("errcode")
+                if code in AMBIGUOUS_ERRCODES:
+                    # 可能已送达：记录为已投递并不重试，避免群里出现两份相同消息
+                    print("[DEDUPE] 系统繁忙响应可能已送达，不重试")
+                    _recent_sends[dedupe_key] = time.time()
+                    return True
+                if code in PERMANENT_ERRCODES:
+                    break
         except Exception as e:
             print(f"[WARN] webhook 第{attempt + 1}次异常: {e}")
-        if attempt < 2:
-            await asyncio.sleep(2)
+        if attempt < SEND_MAX_ATTEMPTS - 1:
+            await asyncio.sleep(SEND_RETRY_SLEEP)
     return False
 
 
@@ -214,7 +217,9 @@ async def send_reply(chat_id: str, text: str) -> bool:
         key = f"{chat_id}|{_SEND_SCOPE.get()}|{hashlib.sha256(chunk.encode('utf-8')).hexdigest()}"
         results.append(await _post_chunk(chunk, key, chat_id))
     ok = all(results)
-    if ok:
+    # 只要有任意一片发成功，就视为「本请求已投递」：否则长回复中某一后段失败时，
+    # 看门狗会误判为没发过、再补一条兜底，群里出现「正常回答 + 超时提示」两条。
+    if any(results):
         scope = _SEND_SCOPE.get()
         if scope:
             _SCOPE_SENT[scope] = _SCOPE_SENT.get(scope, 0) + 1
@@ -243,12 +248,13 @@ async def send_action_card(
         },
     }
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-            async with session.post(_signed_webhook(chat_id), json=body) as resp:
-                result = await resp.json(content_type=None)
-                if resp.status == 200 and result.get("errcode") == 0:
-                    return True
-                print(f"[WARN] actionCard 发送失败: {result}")
+        async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=20)) as session, \
+                session.post(_signed_webhook(chat_id), json=body) as resp:
+            result = await resp.json(content_type=None)
+            if resp.status == 200 and result.get("errcode") == 0:
+                return True
+            print(f"[WARN] actionCard 发送失败: {result}")
     except Exception as e:
         print(f"[WARN] actionCard 异常: {e}")
     return False

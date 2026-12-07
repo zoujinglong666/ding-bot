@@ -223,9 +223,8 @@ class MissedMessageCatchupTest(unittest.TestCase):
                 patch.object(reply_bot, "fast_path_ok",
                              MagicMock(return_value=(True, "查询最近做了什么"))), \
                 patch.object(reply_bot, "mark_content_seen", MagicMock(return_value=True)), \
-                patch.object(reply_bot, "enqueue_event", MagicMock()) as enqueue:
-            with self.assertRaises(_StopLoop):
-                asyncio.run(reply_bot.missed_message_catchup_loop(queue))
+                patch.object(reply_bot, "enqueue_event", MagicMock()) as enqueue, self.assertRaises(_StopLoop):
+            asyncio.run(reply_bot.missed_message_catchup_loop(queue))
         return enqueue
 
     def test_catches_missed_mention(self):
@@ -264,9 +263,8 @@ class MissedMessageCatchupTest(unittest.TestCase):
                 patch.object(reply_bot, "is_group_allowed", MagicMock(return_value=True)), \
                 patch.object(reply_bot, "run_dws_json",
                              AsyncMock(return_value={"error": "dws down"})), \
-                patch.object(reply_bot, "enqueue_event", MagicMock()) as enqueue:
-            with self.assertRaises(_StopLoop):
-                asyncio.run(reply_bot.missed_message_catchup_loop(object()))
+                patch.object(reply_bot, "enqueue_event", MagicMock()) as enqueue, self.assertRaises(_StopLoop):
+            asyncio.run(reply_bot.missed_message_catchup_loop(object()))
         enqueue.assert_not_called()
 
 

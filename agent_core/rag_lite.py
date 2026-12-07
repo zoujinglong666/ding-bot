@@ -12,7 +12,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 # 融合权重：实体词命中、2-gram 重叠、时间近因（越新越高）
 W_KEYWORD = 0.45
@@ -140,7 +140,7 @@ async def llm_rerank(
     user = f"问题：{query[:300]}\n候选消息：\n{lines}"
     try:
         content = await asyncio.wait_for(llm_fn(system, user), timeout=timeout)
-    except (asyncio.TimeoutError, Exception):
+    except (TimeoutError, Exception):
         return items
     ranking = _parse_ranking(content, len(items))
     if not ranking:

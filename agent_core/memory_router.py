@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from .journal import emit
+import contextlib
 
 
 class MemoryRouter:
@@ -33,16 +34,12 @@ class MemoryRouter:
         atoms = self.store.recall(namespace, query=query, limit=limit) or []
         episodes = []
         procedures = []
-        try:
+        with contextlib.suppress(AttributeError, TypeError):
             episodes = self.store.recall_episodes(
                 namespace, query=query, limit=max(1, min(limit, 3))) or []
-        except (AttributeError, TypeError):
-            pass
-        try:
+        with contextlib.suppress(AttributeError, TypeError):
             procedures = self.store.recall_procedures(
                 namespace, query=query, limit=3) or []
-        except (AttributeError, TypeError):
-            pass
         emit("memory.recall", namespace=namespace, query=query[:80],
              atoms=len(atoms), episodes=len(episodes), procedures=len(procedures))
         return {"atoms": atoms, "episodes": episodes, "procedures": procedures}

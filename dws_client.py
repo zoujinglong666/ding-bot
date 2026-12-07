@@ -1,4 +1,4 @@
-from collections import OrderedDict, deque
+from collections import OrderedDict
 import asyncio
 import json
 import os
@@ -8,6 +8,7 @@ import subprocess
 import time
 
 from group_config import DEFAULT_ROBOT_NAME, ROBOT_NAMES as _ROBOT_NAMES
+import contextlib
 
 
 # Windows：机器人以无控制台方式后台运行，子进程必须显式禁止新建控制台窗口，
@@ -80,14 +81,10 @@ async def _kill_proc(proc) -> None:
     if proc is None:
         return
     if proc.returncode is None:
-        try:
+        with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
-        except (ProcessLookupError, OSError):
-            pass
-    try:
+    with contextlib.suppress(Exception):
         await proc.wait()
-    except Exception:
-        pass
 
 
 async def _cancel_task(task) -> None:
@@ -95,10 +92,8 @@ async def _cancel_task(task) -> None:
     if task is None:
         return
     task.cancel()
-    try:
+    with contextlib.suppress(BaseException):
         await task
-    except BaseException:
-        pass
 
 
 async def run_dws(args: list[str], timeout: int = 60) -> str:
@@ -110,7 +105,7 @@ async def run_dws(args: list[str], timeout: int = 60) -> str:
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         await _kill_proc(proc)
         return ""
     except asyncio.CancelledError:

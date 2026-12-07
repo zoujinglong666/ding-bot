@@ -1,0 +1,21 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [".git", "__pycache__", "*.sqlite"]
+
+[tool.ruff.lint]
+# 分批启用：先只开“确定是错误”的规则（E9 + F ≈ pyflakes），再叠加
+# 现代语法（UP）与可读性/简化（SIM）。BLE001（盲目 except）涉及大量
+# 故意兜底的边界代码，先作为 CI 报告项逐步清理，不阻塞合并。
+select = ["E9", "F", "UP", "SIM"]
+ignore = [
+    # 保留文件头 `# -*- coding: utf-8 -*-`，避免为纯风格改动全仓 100+ 文件。
+    "UP009",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试里的 try/except-pass、open 用法是打桩/样例，不纳入 SIM 收敛范围。
+"tests/*" = ["SIM"]
+# sqlite3.Row 的 `in` 判断的是“值”而不是“列名”，`keys()` 是必要的，
+# 不适用 SIM118（`key in dict`）改写。
+"memory_store.py" = ["SIM118"]

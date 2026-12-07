@@ -1,5 +1,4 @@
 import aiohttp
-import asyncio
 import json
 import os
 import re
@@ -43,10 +42,11 @@ async def _tool_search_web(args: dict, ctx: dict) -> str:
         "Content-Type": "application/json",
     }
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
-            async with session.post(f"{TAVILY_BASE_URL}/search", json=body, headers=headers) as resp:
-                status = resp.status
-                raw = await resp.text()
+        async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=25)) as session, \
+                session.post(f"{TAVILY_BASE_URL}/search", json=body, headers=headers) as resp:
+            status = resp.status
+            raw = await resp.text()
         if status == 401:
             return "查询失败：联网搜索鉴权失败（TAVILY_API_KEY 无效）"
         if status == 429:
@@ -54,7 +54,7 @@ async def _tool_search_web(args: dict, ctx: dict) -> str:
         if status >= 400:
             return f"查询失败：联网搜索 HTTP {status}：{raw[:150]}"
         data = json.loads(raw)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "查询失败：联网搜索超时，请稍后再试"
     except Exception as e:
         return f"查询失败：联网搜索异常 {type(e).__name__}: {e}"

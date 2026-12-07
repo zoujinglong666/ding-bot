@@ -2,9 +2,10 @@
 """把 LangChain 链事件映射回现有 request_trace 体系，不启用 LangSmith。"""
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from langchain_core.callbacks import BaseCallbackHandler
+import contextlib
 
 
 class TraceCallbackHandler(BaseCallbackHandler):
@@ -13,10 +14,8 @@ class TraceCallbackHandler(BaseCallbackHandler):
 
     def _add(self, key: str, value: object) -> None:
         if self.trace_fn:
-            try:
+            with contextlib.suppress(Exception):
                 self.trace_fn(key, value)
-            except Exception:
-                pass
 
     def on_chain_start(self, serialized: dict, inputs: dict, **kwargs) -> None:
         self._add("lc_chain_start", (serialized or {}).get("name") or "chain")

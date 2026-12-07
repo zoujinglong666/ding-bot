@@ -66,7 +66,7 @@ _PII_PATTERNS = (
 
 def load_raw(path: Path = DATASET_PATH) -> dict:
     """读取原始 JSON，不做结构校验。"""
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, dict):
         raise ValueError("任务集根节点必须是对象")

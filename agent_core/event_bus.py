@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from threading import RLock, local
-from typing import Callable
+from collections.abc import Callable
 
 from .journal import emit
 

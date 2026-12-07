@@ -5,6 +5,32 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install linters
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff pyflakes
+
+      - name: Ruff (E9 + F + UP + SIM)
+        run: python -m ruff check .
+
+      - name: Ruff BLE001 (report only, 逐步清理)
+        run: python -m ruff check --select BLE001 --exit-zero . || true
+
+      - name: Pyflakes
+        run: python -m pyflakes $(git ls-files '*.py')
+
   evidence-gate:
     runs-on: ubuntu-latest
     env:
@@ -48,6 +74,9 @@ jobs:
           python -X utf8 -m unittest discover -s tests -p test_clarify_loop.py -v
           python -X utf8 -m unittest discover -s tests -p test_prompt_quality.py -v
           python -X utf8 -m unittest discover -s tests -p test_self_attribute_memory.py -v
+          python -X utf8 -m unittest discover -s tests -p test_worker_and_security.py -v
+          python -X utf8 -m unittest discover -s tests -p test_runtime_state.py -v
+          python -X utf8 -m unittest discover -s tests -p test_history_io.py -v
 
       - name: Gate - verified evidence tests
         run: python -X utf8 tests/run_verified.py --quiet --report tests/verified_report.md

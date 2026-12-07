@@ -96,25 +96,24 @@ async def _api_request(method: str, suffix: str, *, params: dict | None = None,
            f"{urllib.parse.quote(GITLAB_PROJECT, safe='')}{suffix}")
     timeout = aiohttp.ClientTimeout(total=_API_TIMEOUT)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.request(
-                    method, url, params=params, json=payload,
-                    headers={"PRIVATE-TOKEN": GITLAB_TOKEN},
-                    ssl=GITLAB_VERIFY) as resp:
-                text = await resp.text()
-                if resp.status < 200 or resp.status >= 300:
-                    body = text[:400].replace("\n", " ")
-                    return None, f"{error_prefix}：GitLab 返回 HTTP {resp.status}（{body}）"
-                if not text:
-                    return None, ""
-                if raw:
-                    return text, ""
-                # 必须解析完整响应体：截断后再 json.loads 会让大响应退化成字符串，
-                # 导致 MR 查询/代码检索拿到 str 而不是 dict/list。
-                try:
-                    return json.loads(text), ""
-                except (ValueError, TypeError):
-                    return text, ""
+        async with aiohttp.ClientSession(timeout=timeout) as session, session.request(
+                method, url, params=params, json=payload,
+                headers={"PRIVATE-TOKEN": GITLAB_TOKEN},
+                ssl=GITLAB_VERIFY) as resp:
+            text = await resp.text()
+            if resp.status < 200 or resp.status >= 300:
+                body = text[:400].replace("\n", " ")
+                return None, f"{error_prefix}：GitLab 返回 HTTP {resp.status}（{body}）"
+            if not text:
+                return None, ""
+            if raw:
+                return text, ""
+            # 必须解析完整响应体：截断后再 json.loads 会让大响应退化成字符串，
+            # 导致 MR 查询/代码检索拿到 str 而不是 dict/list。
+            try:
+                return json.loads(text), ""
+            except (ValueError, TypeError):
+                return text, ""
     except Exception as e:
         return None, f"{error_prefix}：GitLab 请求异常 {type(e).__name__}: {e}"
 

@@ -74,7 +74,7 @@ _PRAISE_TEMPLATES = (
 
 def _load_gitlab_state() -> dict:
     try:
-        with open(GITLAB_STATE_FILE, "r", encoding="utf-8") as f:
+        with open(GITLAB_STATE_FILE, encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return {}
@@ -107,16 +107,15 @@ async def _gitlab_commits(since_iso: str = "", per_page: int = 100,
         params["since"] = since_iso
     try:
         timeout = aiohttp.ClientTimeout(total=30)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, params=params,
-                                   headers={"PRIVATE-TOKEN": GITLAB_TOKEN},
-                                   ssl=GITLAB_VERIFY) as resp:
-                if resp.status != 200:
-                    body = (await resp.text())[:200]
-                    print(f"[GITLAB] HTTP {resp.status}: {body}")
-                    return None
-                data = await resp.json(content_type=None)
-                return data if isinstance(data, list) else None
+        async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url, params=params,
+                               headers={"PRIVATE-TOKEN": GITLAB_TOKEN},
+                               ssl=GITLAB_VERIFY) as resp:
+            if resp.status != 200:
+                body = (await resp.text())[:200]
+                print(f"[GITLAB] HTTP {resp.status}: {body}")
+                return None
+            data = await resp.json(content_type=None)
+            return data if isinstance(data, list) else None
     except Exception as e:
         print(f"[GITLAB] 拉取提交失败: {e}")
         return None
@@ -403,16 +402,17 @@ def _jenkins_headers() -> dict[str, str]:
 async def _jenkins_api_json(url: str) -> dict | None:
     try:
         timeout = aiohttp.ClientTimeout(total=20)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, headers=_jenkins_headers()) as resp:
-                if resp.status != 200:
-                    # 此前所有非 200 都静默返回 None，401（凭据失效）/403（权限）/
-                    # 404（job 名错）/500（服务端）无法区分，排查只能靠猜。
-                    tail = str(url).rsplit("/job/", 1)[-1][:80]
-                    print(f"[JENKINS] HTTP {resp.status}: {tail}")
-                    return None
-                data = await resp.json(content_type=None)
-                return data if isinstance(data, dict) else None
+        async with aiohttp.ClientSession(
+                timeout=timeout) as session, \
+                session.get(url, headers=_jenkins_headers()) as resp:
+            if resp.status != 200:
+                # 此前所有非 200 都静默返回 None，401（凭据失效）/403（权限）/
+                # 404（job 名错）/500（服务端）无法区分，排查只能靠猜。
+                tail = str(url).rsplit("/job/", 1)[-1][:80]
+                print(f"[JENKINS] HTTP {resp.status}: {tail}")
+                return None
+            data = await resp.json(content_type=None)
+            return data if isinstance(data, dict) else None
     except Exception as e:
         print(f"[JENKINS] 查询失败: {type(e).__name__}: {e}")
         return None
@@ -438,12 +438,13 @@ async def _jenkins_console_tail(build_url: str) -> str:
     try:
         timeout = aiohttp.ClientTimeout(total=20)
         url = build_url.rstrip("/") + "/consoleText"
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, headers=_jenkins_headers()) as resp:
-                if resp.status != 200:
-                    return ""
-                text = await resp.text(errors="replace")
-                return text[-30000:]
+        async with aiohttp.ClientSession(
+                timeout=timeout) as session, \
+                session.get(url, headers=_jenkins_headers()) as resp:
+            if resp.status != 200:
+                return ""
+            text = await resp.text(errors="replace")
+            return text[-30000:]
     except Exception as e:
         print(f"[JENKINS] 读取日志失败: {e}")
         return ""
@@ -610,7 +611,7 @@ async def _queue_job(job_url: str, parameters: dict | None = None) -> tuple[bool
                     location = resp.headers.get("Location", "")
                     return True, urllib.parse.urljoin(JENKINS_BASE_URL + "/", location) if location else ""
                 return False, f"触发失败（HTTP {resp.status}）：{(await resp.text())[:160]}"
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+    except (TimeoutError, aiohttp.ClientError) as exc:
         return False, f"触发 Jenkins 异常：{exc}"
 
 

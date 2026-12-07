@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from ci_config import (  # noqa: E402  load_dotenv 之后再读取配置
-    GITLAB_BASE_URL, GITLAB_BRANCH, GITLAB_PROJECT, GITLAB_VERIFY,
+    GITLAB_BASE_URL, GITLAB_PROJECT, GITLAB_VERIFY,
 )
 
 GITLAB_TOKEN = os.getenv("GITLAB_TOKEN", "").strip()
@@ -178,15 +178,14 @@ async def _fetch_commit_diff(sha: str) -> list[dict] | None:
            f"{urllib.parse.quote(sha, safe='')}/diff")
     timeout = aiohttp.ClientTimeout(total=_API_TIMEOUT)
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                    url, headers={"PRIVATE-TOKEN": GITLAB_TOKEN},
-                    ssl=GITLAB_VERIFY) as resp:
-                if resp.status != 200:
-                    print(f"[REVIEW] diff HTTP {resp.status}: {(await resp.text())[:120]}")
-                    return None
-                data = await resp.json(content_type=None)
-                return data if isinstance(data, list) else None
+        async with aiohttp.ClientSession(timeout=timeout) as session, session.get(
+                url, headers={"PRIVATE-TOKEN": GITLAB_TOKEN},
+                ssl=GITLAB_VERIFY) as resp:
+            if resp.status != 200:
+                print(f"[REVIEW] diff HTTP {resp.status}: {(await resp.text())[:120]}")
+                return None
+            data = await resp.json(content_type=None)
+            return data if isinstance(data, list) else None
     except Exception as e:
         print(f"[REVIEW] 拉取 diff 失败: {type(e).__name__}: {e}")
         return None

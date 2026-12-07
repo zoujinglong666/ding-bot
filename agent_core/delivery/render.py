@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 IMAGE_TAG = "[IMAGE]"
 
@@ -142,9 +143,10 @@ async def ensure_answer_complete(
         except Exception as e:
             print(f"[VERIFY] 补答失败: {e}")
             extra = None
-        if extra and str(extra).strip():
-            if len(verify_task_completion(extra, subs)) < len(verify_task_completion(answer, subs)):
-                answer = extra
+        if (extra and str(extra).strip()
+                and len(verify_task_completion(extra, subs))
+                < len(verify_task_completion(answer, subs))):
+            answer = extra
     remaining = verify_task_completion(answer, subs)
     if remaining:
         notices = "、".join(f"「{sq.get('text', '')[:24]}」" for sq in remaining)

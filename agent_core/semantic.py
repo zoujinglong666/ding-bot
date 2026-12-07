@@ -34,7 +34,7 @@ class SemanticDecision:
 
     @classmethod
     def from_intent_result(cls, result: dict | None,
-                           hits: list[str] | None = None) -> "SemanticDecision":
+                           hits: list[str] | None = None) -> SemanticDecision:
         data = result or {}
         return cls(
             intent=str(data.get("intent") or "general"),

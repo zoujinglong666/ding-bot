@@ -131,7 +131,7 @@ async def generate_image(prompt: str, timeout: float = 150) -> str | None:
                 print(f"[WARN] 图片下载失败，使用原始 URL: {e}")
             _remember_image(cache_key, final_url)
             return final_url
-    except asyncio.TimeoutError:
+    except TimeoutError:
         print("[ERROR] 图片模型调用超时")
         return None
     except Exception as e:

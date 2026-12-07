@@ -5,22 +5,19 @@
 依赖：dws CLI 已登录 + 群里的自定义机器人 webhook（关键词安全设置）
 """
 import asyncio
-import builtins
+import atexit
 import base64 as b64lib
 import contextvars
 import glob
 import hashlib
-import hmac
 import json
 import os
 import queue
-import random
 import re
 import shutil
-import subprocess
 import sys
+import tempfile
 import time
-import urllib.parse
 from collections import OrderedDict, deque
 from datetime import datetime
 
@@ -181,9 +178,9 @@ def _prune_global_state() -> None:
     for table in (_skip_logged, _DECISION_MEMO, _relevance_checked_at,
                   last_people, _seen_content, _WRITE_SEEN,
                   _card_expired_notice, _queue_notice_at):
-        if isinstance(table, set):
-            while len(table) > _ROUTE_STATE_MAX:
-                table.pop()  # set.pop() 无参数，随机淘汰一个
+        # 受管表全部是 dict，dict 保序，淘汰 next(iter(...)) 即 FIFO 最旧条目。
+        # 若将来新增 set 表，必须另带顺序结构，不能依赖 set.pop() 的随机性。
+        if not isinstance(table, dict):
             continue
         while len(table) > _ROUTE_STATE_MAX:
             table.pop(next(iter(table)), None)
@@ -191,6 +188,29 @@ def _prune_global_state() -> None:
 
 def reset_route_handoffs(chat_id: str, sender: str) -> None:
     _route_handoffs.pop((chat_id, sender), None)
+
+
+# 后台任务强引用集合：asyncio 只持有弱引用，不保留引用时任务可能被 GC，
+# 异常也会变成无人读取的 "Task exception was never retrieved"。统一走 spawn()。
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def spawn(coro, *, name: str = "") -> asyncio.Task:
+    """创建后台任务并持有强引用；任务异常落日志，避免静默丢失。"""
+    task = asyncio.create_task(coro, name=name or None)
+    _BG_TASKS.add(task)
+
+    def _on_done(done: asyncio.Task) -> None:
+        _BG_TASKS.discard(done)
+        if done.cancelled():
+            return
+        exc = done.exception()
+        if exc is not None:
+            print(f"[TASK] 后台任务异常({name or done.get_name()}): "
+                  f"{type(exc).__name__}: {exc}")
+
+    task.add_done_callback(_on_done)
+    return task
 
 
 def note_route_handoff(chat_id: str, sender: str, reason: str) -> int:
@@ -232,27 +252,17 @@ from langchain_bridge.chains import invoke_named
 from langchain_bridge.config import flow_enabled, prompt_version, tracing_enabled
 from langchain_bridge.graphs import run_v2_build_graph
 from agent_intent import (
-    ALLOWED_INTENTS, CHITCHAT_RE, CREATIVE_RE, EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE,
-    EXEC_TITLE_INCLUDE, GENERIC_PERSON_WORDS, INTENT_ACTION_PRIMITIVES,
+    EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE,
+    EXEC_TITLE_INCLUDE, INTENT_ACTION_PRIMITIVES,
     INTENT_SYSTEM_PROMPT, INTENT_TOOLS,
-    INTENT_TOOL_MIN_CONF, is_robot_mention, LEADER_BLOCK_WORDS, MENTION, MENTION_RE,
-    OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_ATTR_RE,
-    SELF_LEADER_RE, TITLE_CLASS_RE,
-    WEB_CUE_RE, _ACTION_TOOL_HINTS, _ACTIVITY_NOISE_RE, _ACTIVITY_Q_RE,
-    _ALLOWED_ANSWER_TYPES, _BAD_NAME_CHARS, _DEPT_MEMBERS_RE, _DOC_ACTION_RE,
-    _DOC_LINK_HINT, _DOC_NOUN_RE,
-    _DOC_QUERY_RE, _DOC_QUERY_RE2, _IMAGE_ACTION_RE, _IMAGE_HINT_RE, _IMG_TRIM_TAIL,
-    _NORM_PUNCT_RE, _RELATION_RE, _RELATION_RE2, _ROLE_PHRASE, _ROLE_PREFIX_STRIP,
-    _ROLE_Q_IS, _ROLE_Q_WHO, _ROLE_TOKEN, _SEARCH_STOPWORDS, _SELF_QUERY_RE, _SEQ_SPLIT_RE,
-    _SLOT_KEYS, _SUB_SPLIT_RE, _TITLE_RANK, _TOP_LEADER_ROLES, _activity_subject,
-    _answer_covers_subquestion, _ask_text, _asks_about_self, _clause_is_doc,
-    _clause_is_image, _clauses_after, _detect_compound_actions, _extract_dept_query,
-    _extract_doc_query, _extract_image_prompt, _extract_role_query, _fallback_sub_questions,
-    _infer_answer_type, _is_doc_link_request, _is_person_fact_question,
-    _looks_like_web_search, _name_query, _name_variants, _ngrams, _norm_text,
-    _normalize_intent_result, _normalize_sub_questions, _parse_json_obj, _planner_needed,
-    _plausible_person_name, _query_candidates, _search_tokens, _split_action_clauses,
-    _title_is_executive, _title_is_top, _title_rank, _web_query, classify_intent,
+    INTENT_TOOL_MIN_CONF, is_robot_mention, LEADER_BLOCK_WORDS, MENTION_RE,
+    OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_LEADER_RE, _ACTION_TOOL_HINTS, _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES, _activity_subject,
+    _ask_text, _asks_about_self, _clause_is_doc,
+    _clause_is_image, _clauses_after, _detect_compound_actions, _extract_doc_query, _extract_image_prompt, _extract_role_query, _fallback_sub_questions,
+    _is_doc_link_request, _is_person_fact_question,
+    _looks_like_web_search, _name_variants, _ngrams, _norm_text,
+    _normalize_intent_result, _parse_json_obj, _planner_needed,
+    _plausible_person_name, _title_is_executive, _title_is_top, _title_rank, _web_query, classify_intent,
     verify_task_completion,
 )
 from agent_planning import (
@@ -263,90 +273,65 @@ from chat_analytics_tools import (
     extract_correction_hint, render_outsider_ranking,
 )
 from chat_tools import (
-    CID_REFRESH, CID_RETRY, CLI_HINT_RE, CTRL_RE, IMG_MEDIA_RE, INPUT_MAX_LEN,
-    MEDIA_TOKEN_RE, _card_option_from_ctx, _cid_map_at,
-    _day_messages, _fetch_chat_msgs, _fmt_msg_line, _full_cid_list, _group_owner_name,
-    _group_roster, _is_redpacket_msg, _is_single_topic, _msg_link, _quoted_context,
+    IMG_MEDIA_RE, MEDIA_TOKEN_RE, _card_option_from_ctx, _day_messages, _fetch_chat_msgs, _group_roster, _is_redpacket_msg, _quoted_context,
     _resolve_dm_name, _tool_list_group_members, _tool_read_message_thread,
-    _tool_search_chat, _tool_send_group_message, build_clarify_card, clean_text,
+    _tool_search_chat, _tool_send_group_message, clean_text,
     extract_question, maybe_answer_group_owner, resolve_full_cid, send_clarify_card,
 )
 from directory_tools import (
-    _ROLE_ALIASES, _augment_leader, _collect_dept_members, _contact_model, _dept_children,
-    _dept_manager_chain, _dept_member_count, _dept_members_direct, _dept_path,
-    _find_role_members_in_dept, _format_candidates, _format_contact_lines, _format_profile,
-    _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _search_dept_members,
-    _search_people_by_title, _search_people_raw, _tool_search_contact, _tool_user_detail,
+    _dept_children,
+    _dept_member_count, _find_role_members_in_dept, _format_contact_lines, _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _search_people_by_title, _tool_search_contact, _tool_user_detail,
     get_dept_leaders,
 )
 from document_tools import (
-    _doc_find_once, _drive_search_once, _tool_read_doc, _tool_search_drive,
-    _wiki_search_once, _wiki_spaces, dws_drive_search,
+    _tool_read_doc, _tool_search_drive,
 )
 from gitlab_tools import (
     _tool_gitlab_read_file, _tool_gitlab_search_code, _tool_gitlab_tree,
     create_merge_request,
 )
 from dws_client import (
-    CACHE, DwsNotFound, EMAIL_RE, IDCARD_RE, NO_WINDOW_FLAGS, PHONE_RE, TTLLRUCache,
-    _cancel_task, _current_dt, _dws_sandbox_hint, _find_lists, _kill_proc, _now_str, _pick,
-    _remaining, _stderr_summary, _strip_highlight, find_dws, mask_sensitive, run_dws,
+    CACHE, DwsNotFound, NO_WINDOW_FLAGS, _cancel_task, _current_dt, _dws_sandbox_hint, _find_lists, _kill_proc, _now_str, _pick,
+    _remaining, _stderr_summary, _strip_highlight, find_dws, run_dws,
     run_dws_json, same_group,
 )
 from media_tools import (
-    AGNES_ROOT, IMAGE_MODEL, IMAGE_SIZE, IMAGE_TAG, MAX_INBOUND_IMAGE,
-    VIDEO_MODEL, VIDEO_TAG, _agnes_headers, _create_video_task, _video_queue_full,
-    generate_image, rehost_bytes, send_video_file,
+    AGNES_ROOT, IMAGE_TAG, MAX_INBOUND_IMAGE,
+    VIDEO_MODEL, VIDEO_TAG, _agnes_headers, _create_video_task, generate_image, send_video_file,
 )
 from message_delivery import (
-    EXTRA_GROUP_DELIVERIES, PERMANENT_ERRCODES, REPLY_KEYWORD, ROBOT_SECRET, ROBOT_WEBHOOK,
-    _signed_webhook, bind_send_scope, forget_scope, reset_send_scope, scope_has_sent,
+    EXTRA_GROUP_DELIVERIES, ROBOT_SECRET, ROBOT_WEBHOOK,
+    bind_send_scope, forget_scope, reset_send_scope, scope_has_sent,
     send_action_card, send_reply,
 )
 from model_gateway import DualModelClient, primary_model
 from office_tools import (
-    APPROVAL_SCOPES, APPROVAL_STATUS_CN, _approval_items, _dws_error_text, _fmt_ms,
-    _iso_cst, _leave_check_time, _leave_time, _plus_hours, _tool_approval_detail,
+    _tool_approval_detail,
     _tool_create_calendar_event, _tool_create_todo, _tool_handle_approval,
     _tool_list_approvals, _tool_read_minutes, _tool_read_sheet, _tool_search_calendar,
     _tool_search_minutes, _tool_submit_leave,
 )
 from pipeline_service import (
-    BUILD_MONITOR_TIMEOUT, BUILD_PROMPT_TTL, BUILD_REQUEST_RE, BUILD_STATE_FILE,
-    BUILD_WATCHERS, DAILY_REPORT_AT, 
-    ENV_STATUS_RE, GITLAB_BASE_URL, GITLAB_BRANCH, GITLAB_ENABLED,
-    GITLAB_POLL_SECONDS, GITLAB_PROJECT, GITLAB_STATE_FILE, GITLAB_TOKEN, GITLAB_VERIFY,
-    JENKINS_API_TOKEN, JENKINS_BASE_URL, JENKINS_BUILD_URL_RE, JENKINS_ENABLED, JENKINS_JOB,
-    JENKINS_JOB_URL, JENKINS_LOG_CUE_RE, JENKINS_RETRY_DELAY, JENKINS_RETRY_TIMES,
-    JENKINS_USER, PIPELINE_STATUS_RE, _PRAISE_TEMPLATES, _announce_new_commits, _ask_build,
-    _build_prompt_text, _build_report_loop, _commit_line, requested_build_branches, trigger_branch_build,
-    _extract_failure_reason, _gitlab_commits, _gitlab_tick, _is_build_request,
-    _is_exclusive_conflict, _is_log_question, _is_status_question, _jenkins_api_json,
-    _jenkins_build_cause, _jenkins_build_ref, _jenkins_console_tail, _jenkins_headers,
-    _jenkins_job_api, _jenkins_log_answer, _load_build_state, _load_gitlab_state,
-    _maybe_daily_report, _render_daily_report, _save_build_state, _save_gitlab_state,
-    _watch_jenkins_build, gitlab_watch_loop, maybe_answer_pipeline_log,
+    BUILD_PROMPT_TTL, GITLAB_ENABLED,
+    JENKINS_ENABLED, JENKINS_JOB_URL, _build_report_loop, requested_build_branches, trigger_branch_build,
+    _is_build_request,
+    _jenkins_log_answer, gitlab_watch_loop, maybe_answer_pipeline_log,
     maybe_answer_pipeline_status, pending_build_prompt, trigger_jenkins_build,
 )
 from product_links import (
-    LINK_KIND_LABELS, PRODUCT_LINKS_FILE, _extract_url, _find_product, _load_product_links,
-    _norm_product, _product_links_cache, _product_links_mtime, _render_product_links,
-    _save_product_links, maybe_answer_product_link, product_links_prompt_block,
+    _extract_url, maybe_answer_product_link, product_links_prompt_block,
 )
 from tool_evidence import (
-    NO_EVIDENCE_ANSWER, TOOL_GUARD_PREFIX, TOOL_SOURCES, _ASKER_DEPT_RE,
-    _CHAT_EVIDENCE_Q_RE, _CHAT_EVIDENCE_TOOLS, _CLAIM_RE, _CONDITIONAL_Q_RE,
-    _CONDITIONAL_TEXT_RE, _DM_ROLE_RE, _EVIDENCE_BAD_PREFIX, _GENERIC_DEPT, _KV_LINE_RE,
-    _KV_SKIP, _PERSON_TOOLS, _PIPE_KV_RE, _UNRESOLVED_TEXT_RE, _chat_query_keyword,
+    NO_EVIDENCE_ANSWER, TOOL_GUARD_PREFIX, _DM_ROLE_RE, _chat_query_keyword,
     _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
-    _evidence_ids, _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line,
+    _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line,
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
-    _parse_kv_fields, _render_leader_answer, _render_structured_obs, _resolve_args,
-    _resolve_value, _self_obs_text, _strip_guard, _strip_uid, _structured_obs, _tool_failed,
-    _tool_subject, _validate_basis, validate_write_action, verify_grounding,
+    _render_leader_answer, _render_structured_obs, _resolve_args,
+    _strip_guard, _strip_uid, _structured_obs, _tool_failed,
+    validate_write_action, verify_grounding,
 )
 from web_search import (
-    TAVILY_API_KEY, TAVILY_BASE_URL, TAVILY_MAX_RESULTS, _tool_search_web,
+    _tool_search_web,
 )
 from v2_build_flow import (
     V2_FOLLOW_RE, V2_START_RE, default_read_providers, followup_build_task,
@@ -355,6 +340,7 @@ from v2_build_flow import (
 from v2_task_state import TaskStore
 
 from agent_core.sqlite_stdout import install_sqlite_stdout
+import contextlib
 
 _SQLITE_STDOUT_ENABLED = os.getenv("AGENT_SQLITE_STDOUT", "1") != "0"
 # 幂等安装：模块 reload 或 bot.py 二次导入时直接复用已有包装，
@@ -371,16 +357,28 @@ OWN_OPEN_ID = os.getenv("OWN_OPEN_ID", "")
 BOT_GROUP_ID = GROUP_CONFIGS[0].chat_id if GROUP_CONFIGS else ""
 GROUP_IDS = [cfg.chat_id for cfg in GROUP_CONFIGS if cfg.chat_id]
 _bound_group: str | None = BOT_GROUP_ID or None
-_skip_logged: set[str] = set()
+# 仅做成员判定，用 dict 保序即可在裁剪时 FIFO 淘汰最旧群。
+_skip_logged: dict[str, None] = {}
+
+# 入站网关复用：以前每次 fast_path_ok / is_group_allowed 都重读环境变量并 new 一个对象，
+# 每条消息要触发多次。这里按配置指纹缓存，配置不变就复用。
+_gateway_cache: InboundGateway | None = None
+_gateway_key: tuple | None = None
 
 
 def _inbound_gateway() -> InboundGateway:
-    skip_senders = [s.strip() for s in
-                    os.getenv("BOT_SENDER_SKIP", "").split(",") if s.strip()]
-    return InboundGateway(
+    global _gateway_cache, _gateway_key
+    skip_raw = os.getenv("BOT_SENDER_SKIP", "")
+    key = (tuple(GROUP_IDS), _bound_group, skip_raw, PROXY_CHAT)
+    if _gateway_cache is not None and _gateway_key == key:
+        return _gateway_cache
+    skip_senders = [s.strip() for s in skip_raw.split(",") if s.strip()]
+    _gateway_cache = InboundGateway(
         GROUP_IDS, ROBOT_NAME, same_group, mark_seen, _quoted_context,
         extract_question, clean_text, _is_redpacket_msg,
         skip_senders=skip_senders, proxy_chat=PROXY_CHAT, bound_group=_bound_group)
+    _gateway_key = key
+    return _gateway_cache
 
 
 def is_group_allowed(cid: str) -> bool:
@@ -696,6 +694,10 @@ _IMPL_REFUSAL = "这个我不方便透露哈，可以问我能帮你做什么。
 histories: dict[tuple[str, str], deque] = {}
 HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "histories.json")
 HISTORY_MAX_KEYS = int(os.getenv("HISTORY_MAX_KEYS", "200"))
+# 落盘改为「标脏 + 后台合并写」：原来每问一答都同步序列化全部会话，既阻塞
+# 事件循环又随会话数放大。现在只在内存里追加，由后台协程按间隔合并落盘。
+_HISTORY_DIRTY = False
+HISTORY_FLUSH_INTERVAL = float(os.getenv("HISTORY_FLUSH_INTERVAL", "2"))
 
 
 def _history_key(chat_id: str, sender: str) -> str:
@@ -728,12 +730,15 @@ def load_histories() -> None:
         print(f"[HISTORY] 已恢复 {len(histories)} 个会话上下文")
 
 
-def save_histories() -> None:
-    """只落问答摘要；按最近使用的会话裁剪，避免文件无限增长。"""
+def _history_snapshot() -> dict:
+    """在事件循环线程同步取快照，避免落盘线程与主线程并发改 dict 时迭代报错。"""
     items = list(histories.items())[-HISTORY_MAX_KEYS:]
-    data = {"__version__": 1,
+    return {"__version__": 1,
             "sessions": {_history_key(k[0], k[1]): [list(pair) for pair in v]
                          for k, v in items}}
+
+
+def _write_history_snapshot(data: dict) -> None:
     tmp = HISTORY_FILE + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -741,6 +746,43 @@ def save_histories() -> None:
         os.replace(tmp, HISTORY_FILE)
     except OSError as e:
         print(f"[HISTORY] 保存失败: {e}")
+
+
+def save_histories() -> None:
+    """只落问答摘要；按最近使用的会话裁剪，避免文件无限增长。"""
+    _write_history_snapshot(_history_snapshot())
+
+
+def _trim_histories() -> None:
+    """内存里也按上限裁剪，避免 save 前无限增长（dict 保序，淘汰最旧会话）。"""
+    while len(histories) > HISTORY_MAX_KEYS:
+        histories.pop(next(iter(histories)), None)
+
+
+async def flush_histories(force: bool = False) -> bool:
+    """把标脏的会话合并落盘；IO 放线程池，避免阻塞事件循环。返回是否写了盘。"""
+    global _HISTORY_DIRTY
+    if not _HISTORY_DIRTY and not force:
+        return False
+    _HISTORY_DIRTY = False
+    data = _history_snapshot()  # 同步快照，安全且开销小
+    try:
+        await asyncio.to_thread(_write_history_snapshot, data)
+        return True
+    except Exception as e:  # 保存失败不致命，下轮继续标脏重试
+        _HISTORY_DIRTY = True
+        print(f"[HISTORY] 异步保存失败: {e}")
+        return False
+
+
+async def _history_flush_loop() -> None:
+    while True:
+        await asyncio.sleep(HISTORY_FLUSH_INTERVAL)
+        await flush_histories()
+
+
+# 进程被 Ctrl+C / 异常退出前兜底写一次，避免丢失最近几秒的上下文。
+atexit.register(save_histories)
 
 
 load_histories()
@@ -790,7 +832,7 @@ def memory_prompt_block(chat_id: str, question: str) -> str:
     except Exception as e:
         print(f"[MEMORY] 召回失败: {e}")
         return ""
-    fact_lines, rule_lines, episode_lines, procedure_lines = [], [], [], []
+    fact_lines, rule_lines, procedure_lines = [], [], []
     for r in layers.get("atoms") or []:
         src = str(r.get("source") or "").strip()
         ts = str(r.get("updated_at") or "").strip()[:16]
@@ -1884,7 +1926,7 @@ def _write_fingerprint(name: str, args: dict, ctx: dict) -> str:
     payload = json.dumps({"tool": name, "args": args or {}},
                          sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(
-        f"{ctx.get('chat_id')}|{payload}".encode("utf-8")).hexdigest()
+        f"{ctx.get('chat_id')}|{payload}".encode()).hexdigest()
 
 
 def _mark_write(name: str, args: dict, ctx: dict) -> None:
@@ -1970,9 +2012,8 @@ def tool_denied(name: str, args: dict, ctx: dict) -> str:
     其余工具（含建待办/建日程/触发构建/审批/记忆写入/群发消息等）在主动路径全部开放，
     但仍受下面的 OWNER_ONLY_TOOLS 身份门控——管理员才可用，普通成员照样被拒。
     """
-    if PROACTIVE_CTX.get():
-        if name in PRIVACY_TOOLS:
-            return "主动发言不允许发私聊（涉及隐私、内容发到群外），本轮已忽略。"
+    if PROACTIVE_CTX.get() and name in PRIVACY_TOOLS:
+        return "主动发言不允许发私聊（涉及隐私、内容发到群外），本轮已忽略。"
     if is_admin(str(ctx.get("sender_id") or ""), str(ctx.get("sender") or "")):
         return ""
     if name in OWNER_ONLY_TOOLS:
@@ -2029,7 +2070,7 @@ async def _tool_set_reminder(args: dict, ctx: dict) -> str:
     chat_id = ctx.get("chat_id", "")
     if not chat_id:
         return "无法获取当前群 ID，定时提醒暂不可用"
-    task = asyncio.create_task(_run_reminder(chat_id, text, interval, times))
+    task = spawn(_run_reminder(chat_id, text, interval, times))
     active_reminders.setdefault(chat_id, []).append(task)
     print(f"[REMINDER] 创建 {chat_id[-8:]}: 每{interval}分钟x{times}次 {text[:30]}")
     # 卡片化确认（A2UI 完整协议在 M2c F19；此处用 webhook 原生 actionCard）
@@ -2161,7 +2202,7 @@ async def clarify_flow(evt: dict, question: str, deadline: float | None = None) 
         gen = await asyncio.wait_for(
             _gen_clarify_options(evt.get("sender", ""), question),
             timeout=min(20.0, budget))
-    except asyncio.TimeoutError:
+    except TimeoutError:
         print("[CLARIFY] 选项生成超时，降级原管线")
         return False
     if not gen:
@@ -2405,6 +2446,19 @@ def _combined_question(pend: dict, opt: str) -> str:
     return f"{base}{marker}{opt}）"
 
 
+def _resolve_card_selection(ctx: dict, pend: dict, opt: str | None) -> tuple[str | None, str | None]:
+    """解析卡片点选：返回 (有效选项, 拼合后的问题)。
+
+    无副作用；解析不到有效选项时返回 (None, None)，调用方应保留挂起状态，
+    让用户可以重新点选或改用数字回复，而不是把整条澄清作废。
+    """
+    if not opt:
+        opt = _card_option_from_ctx(ctx or {}, pend.get("options") or [])
+    if not opt:
+        return None, None
+    return opt, _combined_question(pend, opt)
+
+
 async def run_card_listener(queue: asyncio.Queue):
     """订阅 user_card_action_triggered（F19）：澄清卡片点选 → 拼合问题重新入队。
     安全：event_id 去重防重放；仅原提问者点选有效；挂起 5 分钟超时失效"""
@@ -2441,12 +2495,12 @@ async def run_card_listener(queue: asyncio.Queue):
                     if "[event] ready" in last_stderr[-1]:
                         print(f"[BOOT] 卡片回调通道就绪: {last_stderr[-1][:80]}")
 
-        stderr_task = asyncio.create_task(drain_card_stderr())
+        stderr_task = spawn(drain_card_stderr())
         try:
             while True:
                 try:
                     line = await asyncio.wait_for(proc.stdout.readline(), timeout=CARD_IDLE)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     print(f"[WARN] 卡片回调 {CARD_IDLE}s 无输出，重启")
                     break
                 if not line:
@@ -2515,7 +2569,7 @@ async def run_card_listener(queue: asyncio.Queue):
                     now = time.time()
                     if now - _card_expired_notice.get(conv, 0) > 60:
                         _card_expired_notice[conv] = now
-                        asyncio.create_task(send_reply(
+                        spawn(send_reply(
                             conv, "收到你的点选了，但这条澄清已失效（超时或我重启过）。"
                                   "请重新 @ 我描述一下问题，我再给你出选项～"))
                     continue
@@ -2524,15 +2578,22 @@ async def run_card_listener(queue: asyncio.Queue):
                     continue
                 if time.time() > pend["expires"]:
                     pending_clarifies.pop(pend_chat, None)
-                    asyncio.create_task(send_reply(pend_chat, "澄清已超时失效，请重新 @ 我描述一下～"))
+                    spawn(send_reply(pend_chat, "澄清已超时失效，请重新 @ 我描述一下～"))
                     continue
-                pending_clarifies.pop(pend_chat, None)  # 防重放：校验通过后移除
+                opt, combined = _resolve_card_selection(
+                    ctx if isinstance(ctx, dict) else {}, pend, opt)
                 if not opt:
-                    opt = _card_option_from_ctx(ctx if isinstance(ctx, dict) else {}, pend["options"])
-                if not opt:
-                    print(f"[CARD] 未识别点选内容，忽略: {json.dumps(ctx, ensure_ascii=False)[:160]}")
+                    # 未识别到有效选项时不销毁挂起状态：用户可以重新点选或回复数字，
+                    # 避免一次无效点击把整条澄清作废。
+                    now = time.time()
+                    print(f"[CARD] 未识别点选内容，保留挂起: "
+                          f"{json.dumps(ctx, ensure_ascii=False)[:160]}")
+                    if now - _card_expired_notice.get(conv, 0) > 60:
+                        _card_expired_notice[conv] = now
+                        spawn(send_reply(
+                            pend_chat, "没识别到你的选择，请重新点一下卡片，或直接回复数字～"))
                     continue
-                combined = _combined_question(pend, opt)
+                pending_clarifies.pop(pend_chat, None)  # 校验通过后再移除，防重放
                 print(f"[CARD] 澄清点选({pend_chat[-8:]}) -> {combined}")
                 await send_reply(pend_chat, f"收到你的选择「{opt}」，我继续处理～")
                 enqueue_event(queue, ({"sender": pend.get("asker_name", ""),
@@ -2584,12 +2645,40 @@ def _format_recall_notice(body: dict, content: str) -> str:
         body, content, display_name, _fmt_event_time, RECALL_SHOW_CONTENT)
 
 
+def _recaller_identity(body: dict) -> tuple[str, str]:
+    """撤回事件里的撤回人 (昵称, 身份 id)；不同 dws 版本字段名不一致，尽量取到 id。"""
+    name = str(body.get("recaller") or body.get("recallerName") or "").strip()
+    rid = ""
+    for key in ("recaller_id", "recallerId", "recallerOpenDingTalkId",
+                "recaller_user_id", "recallerUserId", "operator_id", "operatorId"):
+        val = str(body.get(key) or "").strip()
+        if val:
+            rid = val
+            break
+    return name, rid
+
+
+def _is_owner_name(name: str) -> bool:
+    """按昵称判断是否是主人（撤回事件可能只给昵称、没有 id）。"""
+    raw = str(name or "").strip()
+    if not raw:
+        return False
+    owned = set(OWNER_NAMES)
+    for owner in OWNER_NAMES:
+        owned |= _name_variants(owner)
+    # 撤回人昵称也可能是「张三（研发）」这类带后缀形式，取双方姓名候选求交集。
+    return bool(_name_variants(raw) & owned)
+
+
 def _should_notify_recall(body: dict) -> bool:
     """只监听除主人之外的撤回：主人自己撤回的不提醒，机器人自己撤回的也不提醒"""
-    recaller = str(body.get("recaller") or "").strip()
+    recaller, recaller_id = _recaller_identity(body)
     if ROBOT_NAME and ROBOT_NAME in recaller:
         return False
-    return not is_owner(recaller)
+    # 有 id 时按 id 判，避免同名误伤；没有 id 时退回配置主人昵称匹配。
+    if recaller_id and is_owner("", recaller_id):
+        return False
+    return not _is_owner_name(recaller)
 
 
 async def send_owner_dm(text: str, timeout: float = 20) -> bool:
@@ -2647,10 +2736,17 @@ async def run_recall_listener(group: str | None = None):
                     if "[event] ready" in last_stderr[-1]:
                         print(f"[BOOT] 撤回监听通道就绪: {last_stderr[-1][:80]}")
 
-        stderr_task = asyncio.create_task(drain_recall_stderr())
+        stderr_task = spawn(drain_recall_stderr(), name="recall-stderr")
+        recall_idle = int(os.getenv("RECALL_IDLE_RESTART", "1800"))
         try:
             while True:
-                line = await proc.stdout.readline()
+                try:
+                    line = await asyncio.wait_for(
+                        proc.stdout.readline(), timeout=recall_idle)
+                except TimeoutError:
+                    # 子进程假死/事件流卡住时主动重启，避免监听永久 hang（进程内看门狗也感知不到）。
+                    print(f"[WARN] 撤回监听 {recall_idle}s 无输出，重启")
+                    break
                 if not line:
                     if last_stderr:
                         print(f"[ERROR] 撤回监听退出，stderr: {_stderr_summary(last_stderr)}{_dws_sandbox_hint(last_stderr)}")
@@ -3207,7 +3303,7 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                     ),
                     timeout=min(60.0, remaining))
                 text = resp.choices[0].message.content or ""
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print("[WARN] LLM 调用超时")
             return None
         return (text or "").strip()
@@ -3302,10 +3398,15 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
 
 
 def record_history(chat_id: str, q: str, a: str, sender: str = ""):
-    """记录一问一答到会话上下文（按提问者隔离，避免跨用户隐私泄漏）"""
+    """记录一问一答到会话上下文（按提问者隔离，避免跨用户隐私泄漏）。
+
+    只写内存并标脏，由后台 `_history_flush_loop` 合并落盘，调用方无需 await。
+    """
+    global _HISTORY_DIRTY
     hist = histories.setdefault((chat_id, sender), deque(maxlen=MAX_ROUNDS))
     hist.append((q, a))
-    save_histories()
+    _trim_histories()
+    _HISTORY_DIRTY = True
 
 
 async def describe_inbound_image(evt: dict) -> str | None:
@@ -3317,8 +3418,11 @@ async def describe_inbound_image(evt: dict) -> str | None:
     conv = await resolve_full_cid(str(evt.get("conversation_id") or ""))
     if not conv:
         return None
-    tmp = os.path.join(os.path.abspath("."), f"_inimg_{time.time_ns()}.bin")
+    # 用私有临时目录承载下载文件，避免写进 cwd（污染工作区/可被同主机其他用户预测路径）。
+    tmpdir = ""
     try:
+        tmpdir = tempfile.mkdtemp(prefix="_inimg_")
+        tmp = os.path.join(tmpdir, "image.bin")
         raw = await run_dws(["chat", "message", "download-media", "--type", "mediaId",
                              "--resource-id", media_id, "--message-id", msg_id,
                              "--open-conversation-id", conv, "--output", tmp], timeout=30)
@@ -3359,11 +3463,8 @@ async def describe_inbound_image(evt: dict) -> str | None:
         print(f"[IMG-IN] 图片解析异常: {e}")
         return None
     finally:
-        try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-        except OSError:
-            pass
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 async def _wait_and_send_video(chat_id: str, sender: str, video_id: str,
@@ -3398,10 +3499,8 @@ async def _wait_and_send_video(chat_id: str, sender: str, video_id: str,
                     return
                 print(f"[VIDEO] 视频已下载 {os.path.getsize(tmp) // 1024}KB，发送中")
                 ok = await send_video_file(chat_id, tmp)
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(tmp)
-                except OSError:
-                    pass
                 if ok:
                     record_history(chat_id, f"{display_name(sender)} 问：（生成视频）{prompt[:60]}",
                                    "（已生成并发送一段视频）", sender)
@@ -3452,7 +3551,7 @@ async def generate_and_send_video(chat_id: str, sender: str, prompt: str):
     if not video_id:
         if queue_full:
             # 不再让用户反复 @：转后台排队，排到自动生成并发群
-            asyncio.create_task(_video_queue_watchdog(chat_id, sender, prompt, body, seconds))
+            spawn(_video_queue_watchdog(chat_id, sender, prompt, body, seconds))
             await send_reply(chat_id, "视频通道当前排队已满，我已加入自动排队："
                                       "排到后直接生成并发群里，不用再 @ 我～")
         else:
@@ -3626,7 +3725,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
                               context: str = "", chat_id: str = "") -> dict:
     """每条消息先让大模型理解意图；超时/失败才用规则兜底，不让模型直接编答案"""
     q = (question or "").strip()
-    memo_key = ("intent_memo", q.lower(), sender_id or sender,
+    memo_key = ("intent_memo", chat_id, q.lower(), sender_id or sender,
                 hashlib.sha256((context or "").encode("utf-8")).hexdigest()[:12])
     cached = CACHE.get(memo_key)
     if cached:
@@ -3749,14 +3848,10 @@ async def resolve_reference_llm(chat_id: str, sender: str, ref: str,
     if not ref:
         return fallback
     parts = []
-    try:
+    with contextlib.suppress(Exception):
         parts.append(memory_prompt_block(chat_id, question))
-    except Exception:
-        pass
-    try:
+    with contextlib.suppress(Exception):
         parts.append(_recent_context(chat_id, sender))
-    except Exception:
-        pass
     try:
         roster = await asyncio.wait_for(
             _tool_list_group_members({}, {"chat_id": chat_id}), timeout=5)
@@ -3833,7 +3928,7 @@ async def maybe_answer_leader_question(chat_id: str, sender: str, question: str,
         try:
             obs = await asyncio.wait_for(
                 get_dept_leaders(dept), timeout=min(60.0, _remaining(deadline)))
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return "通讯录查询超时了，稍后再 @ 我试试 🙏"
         except Exception as e:
             print(f"[LEADER] 部门负责人查询失败: {e}")
@@ -3862,7 +3957,7 @@ async def maybe_answer_leader_question(chat_id: str, sender: str, question: str,
             obs = await asyncio.wait_for(
                 _tool_user_detail({"name": name}, tool_ctx), timeout=budget)
             target = name
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if "匹配到多人" in obs:
         return f"通讯录里有多个同名的人，请补充完整姓名或部门：\n{obs}"
@@ -4023,7 +4118,7 @@ async def _asker_dept(ctx: dict, budget: float) -> str:
     """查提问者本人真实部门名，用于把「我们部门」解析成具体部门。"""
     try:
         obs = await asyncio.wait_for(_tool_user_detail({}, ctx), timeout=budget)
-    except (asyncio.TimeoutError, Exception):
+    except (TimeoutError, Exception):
         return ""
     m = re.search(r"部门\s*[:：]\s*([^\n|]+)", str(obs or ""))
     return m.group(1).strip() if m else ""
@@ -4044,10 +4139,7 @@ async def maybe_answer_role_question(chat_id: str, sender: str, question: str,
     dept_hint = str(slots.get("dept") or "").strip()
     if _is_self_dept_hint(dept_hint) or re.search(r"(我们|本|我的)\s*(部门|组)", question or ""):
         real_dept = await _asker_dept(ctx, budget)
-        if real_dept:
-            dept_hint = real_dept
-        else:
-            dept_hint = ""
+        dept_hint = real_dept or ""
     try:
         obs = ""
         if dept_hint:
@@ -4081,7 +4173,7 @@ async def maybe_answer_role_question(chat_id: str, sender: str, question: str,
         else:
             obs = await asyncio.wait_for(
                 _tool_search_contact({"role": role}, ctx), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if not obs:
         return None
@@ -4126,7 +4218,7 @@ async def maybe_answer_self_attribute(chat_id: str, sender: str, question: str,
         budget = min(60.0, _remaining(deadline))
         ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
         obs = await asyncio.wait_for(_tool_user_detail({}, ctx), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if not obs:
         return None
@@ -4192,7 +4284,7 @@ async def maybe_answer_dept_members(chat_id: str, sender: str, question: str,
             dept = real_dept
         obs = await asyncio.wait_for(
             _tool_search_contact({"dept": dept}, ctx), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if not obs:
         return None
@@ -4289,7 +4381,7 @@ async def maybe_answer_relationship(chat_id: str, sender: str, question: str,
         self_obs = await asyncio.wait_for(_tool_user_detail({}, ctx), timeout=budget)
         target_obs = await asyncio.wait_for(
             _tool_user_detail({"name": person}, ctx), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if permission_denied(self_obs) or permission_denied(target_obs):
         return f"{display_name(sender, sender_id)}，{PERMISSION_HINT}"
@@ -4537,7 +4629,11 @@ async def maybe_answer_contact_info(chat_id: str, sender: str, question: str,
         if ok:
             return f"{display_name(sender, sender_id)}，联系方式属于隐私，我已私聊发你。"
         return "联系方式私聊投递未完成，请稍后重试。"
-    return "联系方式涉及隐私，请通过有权限的私聊渠道查询。"
+    # 非 owner 管理员：敏感字段（邮箱/工号/userId）不落到群里，只回公开资料，
+    # 并在同一句里说明边界，避免“查到了却什么也不给”的死胡同。
+    public_lines = _format_contact_lines(people[:20], profiles, include_private=False)
+    return ("联系方式中的邮箱/工号/userId 属于敏感信息，仅限主人查询。\n"
+            "以下是公开的姓名/职位/部门：\n" + "\n".join(public_lines))
 
 
 async def maybe_answer_doc_link(chat_id: str, sender: str, question: str,
@@ -4555,7 +4651,7 @@ async def maybe_answer_doc_link(chat_id: str, sender: str, question: str,
         ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
         obs = await asyncio.wait_for(
             _tool_search_drive({"query": query}, ctx), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "文档搜索超时了，稍后再 @ 我试试 🙏"
     if not obs:
         return None
@@ -4621,7 +4717,7 @@ async def _answer_chat_profile(chat_id: str, sender: str, question: str,
         else:
             obs = await asyncio.wait_for(
                 _tool_search_contact({"name": target}, ctx), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     except Exception as e:
         print(f"[PROFILE] 别名解析降级: {type(e).__name__}: {e}")
@@ -4632,7 +4728,7 @@ async def _answer_chat_profile(chat_id: str, sender: str, question: str,
         full = await resolve_full_cid(chat_id)
         msgs, all_failed = await asyncio.wait_for(
             _fetch_chat_msgs(full, target, 30, sender=aliases[0]), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "群消息检索超时了，稍后再 @ 我试试 🙏"
     except Exception as e:
         print(f"[PROFILE] 群消息检索失败: {type(e).__name__}: {e}")
@@ -4731,7 +4827,7 @@ async def maybe_answer_person_profile(chat_id: str, sender: str, question: str,
             obs = await asyncio.wait_for(_tool_user_detail({"name": target}, ctx), timeout=budget)
         else:
             obs = await asyncio.wait_for(_tool_search_contact({"name": target}, ctx), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if not obs:
         return None
@@ -5646,7 +5742,7 @@ async def _handle_event_impl(evt: dict, question: str):
         img_desc = await asyncio.wait_for(
             describe_inbound_image(evt),
             timeout=min(45.0, max(5.0, _remaining(deadline))))
-    except asyncio.TimeoutError:
+    except TimeoutError:
         print("[IMG-IN] 图片解析超时")
     except Exception as e:
         print(f"[IMG-IN] 图片解析异常: {e}")
@@ -5718,10 +5814,11 @@ async def _handle_event_impl(evt: dict, question: str):
     # 否则「收到你的选择…我继续处理～」之后立刻又问一遍，形成死循环。
     # 字面已可执行（有 plan+关键槽位）时同样跳过所有澄清层。
     clarify_answered = bool(evt.get("_skip_clarify")) or _intent_actionable(intent)
-    if not clarify_answered and calib["should_clarify"] and len(calib["candidates"]) >= 2:
-        if await route_clarify_flow(evt, question, calib["candidates"],
-                                    str(intent.get("intent") or "")):
-            return
+    if (not clarify_answered and calib["should_clarify"]
+            and len(calib["candidates"]) >= 2
+            and await route_clarify_flow(evt, question, calib["candidates"],
+                                         str(intent.get("intent") or ""))):
+        return
     if not clarify_answered and decision.need_clarify:
         clarify_question = decision.clarify_question or str(intent.get("clarify_question") or "")
         if clarify_question:
@@ -5731,17 +5828,16 @@ async def _handle_event_impl(evt: dict, question: str):
             print(f"[REPLY][CLARIFY] -> {sender}: {'成功' if sent else '失败'}")
             return
     # 多问题：Plan-and-Solve，拆成子任务逐个处理，最后按原顺序汇总。
-    if intent.get("intent") == "multi_task":
-        if await maybe_answer_multi_task(
-                chat_id, sender, sender_id, question, intent, deadline, admin):
-            return
+    if intent.get("intent") == "multi_task" and await maybe_answer_multi_task(
+            chat_id, sender, sender_id, question, intent, deadline, admin):
+        return
     # 图片生成：按意图模型给出的 prompts 执行，正则只做安全拦截，不参与语义判断。
-    if intent.get("intent") == "image_gen":
-        if await maybe_answer_image_intent(chat_id, sender, question, intent, deadline):
-            return
-    if intent.get("intent") == "build":
-        if await maybe_answer_build_intent(chat_id, sender, sender_id, question, intent, admin):
-            return
+    if intent.get("intent") == "image_gen" and await maybe_answer_image_intent(
+            chat_id, sender, question, intent, deadline):
+        return
+    if intent.get("intent") == "build" and await maybe_answer_build_intent(
+            chat_id, sender, sender_id, question, intent, admin):
+        return
     # 产品链接（蓝湖/设计稿/原型）：确定性查询/新增，但需模型意图允许。
     if _model_allows_fast_path("product_link", intent, decision.scope) \
             and _product_link_worth_answer(question, intent):
@@ -5897,9 +5993,9 @@ async def _handle_event_impl(evt: dict, question: str):
     if (not evt.get("_skip_clarify") and not _intent_actionable(intent)
             and intent.get("need_clarify")):
         route = await route_intent(chat_id, question, sender)
-        if route and route[0] == "clarify" and route[1] >= CLARIFY_CONFIDENCE_MIN:
-            if await clarify_flow(evt, question, deadline):
-                return
+        if (route and route[0] == "clarify" and route[1] >= CLARIFY_CONFIDENCE_MIN
+                and await clarify_flow(evt, question, deadline)):
+            return
     try:
         answer, tool_used = await answer_with_tools(
             chat_id, sender, question, sender_id, deadline, admin=admin,
@@ -5951,7 +6047,7 @@ async def _handle_event_impl(evt: dict, question: str):
             vid_prompt = answer.split(VIDEO_TAG, 1)[1].strip()
             print(f"[VIDEO] 视频请求，提示词: {vid_prompt[:60]}")
             await send_reply(chat_id, f"🎬 收到，正在生成视频「{vid_prompt[:40]}」（约 1-2 分钟），完成后直接发群里～")
-            asyncio.create_task(generate_and_send_video(chat_id, sender, vid_prompt))
+            spawn(generate_and_send_video(chat_id, sender, vid_prompt))
             record_history(chat_id, f"{sender} 问：{question}", "（正在生成视频，稍后发群）", sender)
             return
     elif sender_id and not tool_used and _should_cache_answer(answer, intent):
@@ -5994,6 +6090,14 @@ async def _notify_queued(chat_id: str, sender: str, ahead: int) -> None:
     await send_reply(chat_id, f"收到～已排队（前面还有 {ahead} 条），轮到我就马上回答 🙂")
 
 
+async def _safe_reply(chat_id: str, text: str) -> None:
+    """看门狗/异常兜底回复：发送失败只记录，绝不向 worker 抛异常。"""
+    try:
+        await send_reply(chat_id, text)
+    except Exception as e:
+        print(f"[ERROR] 兜底回复发送失败({chat_id[-8:]}): {type(e).__name__}: {e}")
+
+
 async def worker(queue: asyncio.Queue):
     while True:
         evt, question = await queue.get()
@@ -6007,14 +6111,14 @@ async def worker(queue: asyncio.Queue):
                     print(f"[QUEUE] 群{chat_id[-8:]} 队列已满({QUEUE_MAX})，丢弃最旧一条")
                 pend.append((evt, question))
                 print(f"[QUEUE] 群{chat_id[-8:]} 排队 {len(pend)} 条: {question[:30]}")
-                asyncio.create_task(_notify_queued(
+                spawn(_notify_queued(
                     chat_id, str(evt.get("sender") or ""), len(pend)))
                 continue
             # 拿到该群处理权后，先处理当前问题，再按 FIFO 把排队中的都处理完
             while True:
                 try:
                     await asyncio.wait_for(handle_event(evt, question), timeout=HANDLE_TIMEOUT)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # 整体看门狗：无论卡在哪（LLM/工具/网络），都要回复并继续下一条
                     tid = str(evt.get("_trace_id") or "")
                     if tid and scope_has_sent(tid):
@@ -6022,8 +6126,17 @@ async def worker(queue: asyncio.Queue):
                               f"不再发兜底: {question[:30]}")
                     else:
                         print(f"[ERROR] 处理超时({HANDLE_TIMEOUT}s)，强制释放: {question[:30]}")
-                        await send_reply(chat_id,
-                                         "这个问题处理超时了，先回复你一声；换个问法再 @ 我试试 🙏")
+                        await _safe_reply(chat_id,
+                                          "这个问题处理超时了，先回复你一声；换个问法再 @ 我试试 🙏")
+                except Exception as e:
+                    # 单条消息异常不能中断该群队列：记录后继续消费 group_pending，
+                    # 否则排队的消息要等下一条新消息才被处理，group_pending 也会泄漏。
+                    tid = str(evt.get("_trace_id") or "")
+                    print(f"[ERROR] 单条消息处理异常({chat_id[-8:]}): "
+                          f"{type(e).__name__}: {e}")
+                    if not (tid and scope_has_sent(tid)):
+                        await _safe_reply(chat_id,
+                                          "这个问题处理出错了，先回复你一声；换个问法再 @ 我试试 🙏")
                 finally:
                     forget_scope(str(evt.get("_trace_id") or ""))
                     _prune_global_state()
@@ -6036,9 +6149,15 @@ async def worker(queue: asyncio.Queue):
                     group_pending.pop(chat_id, None)
                     break
         except Exception as e:
+            # 兜底：漏网异常也要释放处理权，并把残留排队重新入队，避免静默丢消息/字典泄漏
             print(f"[ERROR] worker 处理异常: {e}")
             async with state_lock:
                 busy_convs.discard(chat_id)
+                leftover = group_pending.pop(chat_id, None)
+            if leftover:
+                for item in leftover:
+                    enqueue_event(queue, item)
+                print(f"[QUEUE] 群{chat_id[-8:]} 异常退出，{len(leftover)} 条残留重新入队")
         finally:
             queue.task_done()
 
@@ -6151,7 +6270,7 @@ async def run_listener(queue: asyncio.Queue):
                 if len(last_stderr) < 12:
                     last_stderr.append(line.decode("utf-8", "replace").strip())
 
-        stderr_task = asyncio.create_task(drain_stderr())
+        stderr_task = spawn(drain_stderr())
 
         async def watch_subscription():
             """订阅被其他实例退出清理误取消时，连续两次缺失就重启监听进程"""
@@ -6174,12 +6293,12 @@ async def run_listener(queue: asyncio.Queue):
                     await _kill_proc(proc)
                     return
 
-        watch_task = asyncio.create_task(watch_subscription())
+        watch_task = spawn(watch_subscription())
         try:
             while True:
                 try:
                     line = await asyncio.wait_for(proc.stdout.readline(), timeout=IDLE_RESTART)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     print(f"[WARN] 监听 {IDLE_RESTART}s 无输出，判定 Stream 僵死，重启")
                     break
                 if not line:
@@ -6200,7 +6319,7 @@ async def run_listener(queue: asyncio.Queue):
                 # 群白名单：显式配置的多群只处理名单内事件；自动绑定模式仍只处理绑定群
                 if not is_group_allowed(cid):
                     if cid not in _skip_logged:
-                        _skip_logged.add(cid)
+                        _skip_logged[cid] = None
                         print(f"[SKIP] 非目标群 {cid[-8:]} 的消息已忽略")
                     continue
                 print(f"[EVT] {evt.get('sender', '')}@{cid[-8:]}: {evt.get('content', '')!r:.120}")
@@ -6222,7 +6341,7 @@ async def run_listener(queue: asyncio.Queue):
                     # 先校验超时与提问者，校验通过后再移除挂起，避免误销毁他人状态
                     if time.time() > pend["expires"]:
                         pending_clarifies.pop(cid, None)
-                        asyncio.create_task(send_reply(cid, "澄清已超时失效，请重新 @ 我描述一下～"))
+                        spawn(send_reply(cid, "澄清已超时失效，请重新 @ 我描述一下～"))
                         continue
                     sender_oid = str(evt.get("sender_open_dingtalk_id") or "")
                     if not _is_clarify_asker(sender_oid, pend):
@@ -6244,7 +6363,7 @@ async def run_listener(queue: asyncio.Queue):
                     # 未被 @：不是强制回复路径。做语义判断——只有确实在说我/谈论我，
                     # 才作为主动接话触发，避免群里任何发言都惊动机器人。
                     if PROACTIVE_ENABLED:
-                        asyncio.create_task(_check_relevance_and_trigger(evt))
+                        spawn(_check_relevance_and_trigger(evt))
                     continue
                 # 内容级去重：event_id 去重挡不住事件流对同一消息的内容重复投递，
                 # 日志证实同一 question 曾被入队两次并产生两个 turn。
@@ -6261,7 +6380,7 @@ async def run_listener(queue: asyncio.Queue):
                     if IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content):
                         enqueue_event(queue, ({**evt, "_media_only": True}, ""))
                     else:
-                        asyncio.create_task(send_reply(cid, "收到～请直接 @ 我并发文字问题 🙂"))
+                        spawn(send_reply(cid, "收到～请直接 @ 我并发文字问题 🙂"))
                     continue
                 enqueue_event(queue, (evt, question))
         except Exception as e:
@@ -6632,7 +6751,7 @@ async def proactive_loop() -> None:
                     journal_emit("proactive.sent", chat_id=chat_id, decision_id=decision.id,
                                  trigger_kind=kind, sent=sent, mode="lookup")
                     if sent:
-                        asyncio.create_task(_observe_ignored(
+                        spawn(_observe_ignored(
                             int(decision.id or 0), decision.scenario, signal,
                             chat_id, str(trigger.get("actor") or ""), time.time()))
                     continue
@@ -6659,7 +6778,7 @@ async def proactive_loop() -> None:
                          trigger_kind=str(trigger.get("kind") or ""), sent=sent)
             if sent:
                 # 发言成功 → 挂一个延迟观察：窗口内无人接话就记 ignored
-                asyncio.create_task(_observe_ignored(
+                spawn(_observe_ignored(
                     int(decision.id or 0), decision.scenario,
                     str((trigger.get("evidence") or {}).get("signal") or "neutral"),
                     chat_id, str(trigger.get("actor") or ""), time.time()))
@@ -6780,10 +6899,8 @@ async def _poll_cross_process_triggers() -> None:
 
 def _enqueue_proactive(topic: str, payload: dict) -> None:
     """EventBus handler：clock/reminder/relevance 三类触发进主动队列。"""
-    try:
+    with contextlib.suppress(Exception):
         _proactive_queue.put_nowait(dict(payload or {}))
-    except Exception:
-        pass
 
 
 async def supervise(name: str, factory):
@@ -6858,39 +6975,36 @@ async def app():
     event_queue = asyncio.Queue(maxsize=QUEUE_MAX)
     state_lock = asyncio.Lock()
     _write_health()
-    health_task = asyncio.create_task(_health_loop())
+    spawn(_health_loop())
+    spawn(_history_flush_loop())
     if PROACTIVE_ENABLED:
         BUS.subscribe("trigger.clock", _enqueue_proactive)
         BUS.subscribe("trigger.reminder", _enqueue_proactive)
         BUS.subscribe("trigger.relevance", _enqueue_proactive)
-        asyncio.create_task(supervise("主动触发消费", proactive_loop))
-        asyncio.create_task(supervise("跨进程触发轮询", _poll_cross_process_triggers))
+        spawn(supervise("主动触发消费", proactive_loop))
+        spawn(supervise("跨进程触发轮询", _poll_cross_process_triggers))
         print("[BOOT] 主动触发已启用（仅群内发言，写操作/私聊在工具闸门硬拒）")
     else:
         print("[BOOT] 主动触发已关闭（PROACTIVE_ENABLED=0）")
     if V2_OUTBOX_ENABLED:
-        asyncio.create_task(supervise("写操作回执对账", outbox_reconcile_loop))
+        spawn(supervise("写操作回执对账", outbox_reconcile_loop))
     if JENKINS_ENABLED:
-        asyncio.create_task(_build_report_loop())
-    workers = [asyncio.create_task(worker(event_queue)) for _ in range(WORKER_COUNT)]
-    card_task = asyncio.create_task(
+        spawn(_build_report_loop())
+    for _ in range(WORKER_COUNT):
+        spawn(worker(event_queue))
+    spawn(
         supervise("卡片回调监听", lambda: run_card_listener(event_queue)))  # F19 卡片点选回调
-    asyncio.create_task(supervise(
+    spawn(supervise(
         "漏消息补偿", lambda: missed_message_catchup_loop(event_queue)))  # type: ignore
-    recall_tasks = []
     if RECALL_NOTIFY:
         if GROUP_IDS:
-            recall_tasks = [
-                asyncio.create_task(
+            for gid in GROUP_IDS:
+                spawn(
                     supervise(f"撤回监听 {gid[-8:]}", lambda gid=gid: run_recall_listener(gid)))
-                for gid in GROUP_IDS
-            ]
         else:
-            recall_tasks = [asyncio.create_task(
-                supervise("撤回监听", run_recall_listener))]  # 自动绑定模式
-    gitlab_task = None
+            spawn(supervise("撤回监听", run_recall_listener))  # 自动绑定模式
     if GITLAB_ENABLED:
-        gitlab_task = asyncio.create_task(
+        spawn(
             supervise("GitLab 提交播报", gitlab_watch_loop))  # 提交鼓励 + 18:00 日报
         print("[BOOT] GitLab 提交播报已注册")
     else:
@@ -6904,6 +7018,31 @@ async def app():
         except Exception as e:
             print(f"[ERROR] 监听调度异常: {e}")
         await asyncio.sleep(5)
+
+
+async def _resolve_group_ids(gids: list[str]) -> list[str]:
+    """在同一个事件循环里按顺序解析群 ID，避免每个群各起一次 asyncio.run。"""
+    resolved: list[str] = []
+    single = len(gids) == 1
+    for gid in gids:
+        if gid.startswith("cid"):
+            resolved.append(gid)
+            continue
+        # 允许填事件流里的短 ID：多群模式下按后缀过滤即可，单群模式需解析成完整 ID
+        try:
+            full = await resolve_full_cid(gid)
+        except Exception as e:
+            print(f"[WARN] 群 ID {gid[-8:]} 解析失败: {e}")
+            full = gid
+        if full.startswith("cid"):
+            resolved.append(full)
+        elif single:
+            print(f"[WARN] BOT_GROUP_ID「{gid}」不是完整 openConversationId，"
+                  "已降级为自动绑定首个 @ 机器人的群")
+        else:
+            print(f"[WARN] 群 ID「{gid}」无法解析，保留短 ID 用于事件过滤")
+            resolved.append(gid)
+    return resolved
 
 
 def main():
@@ -6929,25 +7068,7 @@ def main():
     # 启动阶段同步预热路由 embedding，backend 固定后再开始监听，
     # 避免首条消息走 n-gram、后续走 embedding 导致阈值跳变（加载失败则统一降级 n-gram）
     semantic_router_warmup()
-    resolved: list[str] = []
-    for gid in GROUP_IDS:
-        if gid.startswith("cid"):
-            resolved.append(gid)
-            continue
-        # 允许填事件流里的短 ID：多群模式下按后缀过滤即可，单群模式需解析成完整 ID
-        try:
-            full = asyncio.run(resolve_full_cid(gid))
-        except Exception as e:
-            print(f"[WARN] 群 ID {gid[-8:]} 解析失败: {e}")
-            full = gid
-        if full.startswith("cid"):
-            resolved.append(full)
-        elif len(GROUP_IDS) == 1:
-            print(f"[WARN] BOT_GROUP_ID「{gid}」不是完整 openConversationId，"
-                  "已降级为自动绑定首个 @ 机器人的群")
-        else:
-            print(f"[WARN] 群 ID「{gid}」无法解析，保留短 ID 用于事件过滤")
-            resolved.append(gid)
+    resolved = asyncio.run(_resolve_group_ids(GROUP_IDS))
     GROUP_IDS = resolved
     BOT_GROUP_ID = GROUP_IDS[0] if GROUP_IDS else ""
     _bound_group = BOT_GROUP_ID or None

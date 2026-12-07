@@ -11,7 +11,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 # 消息里可能出现的 bot 类型字段与取值
 _BOT_TYPE_KEYS = ("senderType", "sender_type", "userType", "user_type", "memberType")

@@ -8,7 +8,8 @@ _is_self_dept_hint 返回 False，不会重复解析，直接调用 handler 的�
 from __future__ import annotations
 
 import re
-from typing import Any, Awaitable, Callable
+from typing import Any
+from collections.abc import Awaitable, Callable
 
 _MENTION_RE = re.compile(r"@[^\s@]+")
 _SELF_DEPT_RE = re.compile(r"(我们|我的|本|当前|所在|这个|本人)\S{0,4}(部门|组)")

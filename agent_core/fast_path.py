@@ -54,9 +54,7 @@ def model_allows_fast_path(
         return False
     scope = (decision_scope or "").strip().lower()
     allowed_scopes = FAST_PATH_SCOPES.get(name)
-    if scope and scope != "unknown" and allowed_scopes and scope not in allowed_scopes:
-        return False
-    return True
+    return not (scope and scope != "unknown" and allowed_scopes and scope not in allowed_scopes)
 
 
 # 兼容旧模块内名称

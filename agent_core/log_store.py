@@ -16,6 +16,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+import contextlib
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.getenv("AGENT_LOG_DB", str(ROOT / "agent_logs.sqlite")))
@@ -23,7 +24,7 @@ DB_PATH = Path(os.getenv("AGENT_LOG_DB", str(ROOT / "agent_logs.sqlite")))
 _LOCK = threading.RLock()
 _INITIALIZED = False
 
-_QUEUE: "queue.SimpleQueue[tuple[str, object] | None]" = queue.SimpleQueue()
+_QUEUE: queue.SimpleQueue[tuple[str, object] | None] = queue.SimpleQueue()
 _WORKER: threading.Thread | None = None
 _WORKER_LOCK = threading.Lock()
 _QUEUE_MAX = int(os.getenv("AGENT_LOG_QUEUE_MAX", "20000") or 20000)
@@ -169,10 +170,8 @@ def _worker_loop() -> None:
             # 否则会继续往旧库写，调用方查新库就 no such table。
             if conn is None or conn_path != DB_PATH:
                 if conn is not None:
-                    try:
+                    with contextlib.suppress(sqlite3.Error):
                         conn.close()
-                    except sqlite3.Error:
-                        pass
                 conn = _connect()
                 conn_path = DB_PATH
             writer = _WRITERS.get(kind)
@@ -194,10 +193,8 @@ def _worker_loop() -> None:
             with _PENDING_LOCK:
                 _PENDING = max(0, _PENDING - 1)
     if conn is not None:
-        try:
+        with contextlib.suppress(sqlite3.Error):
             conn.close()
-        except sqlite3.Error:
-            pass
 
 
 def _ensure_worker() -> None:
