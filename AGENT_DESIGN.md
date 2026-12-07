@@ -395,6 +395,12 @@ V2 要补的三个核心能力：
 | P17 | 同一问题回复两次（机器人自己的回复触发二次检索） | 网关 `fast_path_ok` 跳过机器人 sender，但跳过后仍进入 relevance；自己的“查不到”回复被当成委派检索 | 已修 | `_is_bot_sender` 入口过滤 + proactive_loop 二次防线 + CI 回归 | `tests/test_proactive_self_filter.py` |
 | P18 | 群里两个机器人互相接话，用户反馈「没打开连发三条」 | `BOT_SENDER_SKIP` 只配了 `biubiubiu`，实际发言的另一路是 `biu++`，未命中跳过名单 | 已修 | `BOT_SENDER_SKIP` 补齐 `biu++`，并复用 `_is_bot_sender` 统一过滤 | `BOT_SENDER_SKIP` 配置 + 回归日志 |
 | P19 | `<tool_call><function=chat_search>` 被原样发到群里 | 模型输出旧格式工具调用，解析器只认 `[TOOL]`，出站层无兜底清理 | 已修 | `message_delivery.sanitize_outbound()` 统一剥离 `<tool_call>` 与 `[TOOL]` 尾段 | `tests/test_message_sanitizer.py` |
+| P20 | 「找出车牌相关的文档」澄清选项给成「联网搜索/查前端组件用法」 | competing intents 通用标签直接作为选项，未按当前意图贴题 | 已修 | `_clarify_options()` 按意图提供贴题选项，并过滤无关标签 | `tests/test_clarify_flow.py` |
+| P21 | 用户回「去云文档搜」后再次挂起澄清 | 只识别数字/选项原文，自由文本回答未消费 | 已修 | `_free_text_clarify_answer()` 从引用消息中提取最后一句有效回复 | `tests/test_clarify_flow.py` |
+| P22 | 用户贴政务 URL 要求总结，机器人只按标题搜同主题文章并标注「大概率在讲什么」 | 没有直接抓取网页的工具，Planner 只有 `search_web` | 已修 | `agent_core/web_fetch.py` 安全抓取正文 + `fetch_url` 工具 + URL 摘要快路径 | `tests/test_web_fetch.py` |
+| P23 | 钉盘全局搜索能找到「车牌统计表」，机器人却回答没找到 | `doc +find-doc` / `drive +search` 对该表格漏检，wiki 兜底也没有 | 已修 | `document_tools._recent_files()` 从最近访问/编辑列表按文件名兜底，命中才返回 | `tests/test_document_tools.py` |
+| P24 | 同一 URL 问题触发 5 张澄清卡片，问题被反复追加「我的意思是：点选后我会继续处理～」 | 卡片提示语被 `_free_text_clarify_answer()` 当成答案；同提问者新消息又覆盖旧挂起再发一张卡 | 已修 | 提示语过滤 + `_combined_question()` 去重 + 同提问者新消息撤销旧澄清不再叠卡 | `tests/test_clarify_flow.py` |
+| P25 | 澄清卡片非提问者回复仍会提示「这是发给原提问者的」 | 文本链路身份不符时主动发消息；卡片链路 `_card_actor_ok` 在不同 ID 空间时放行 | 已修 | 统一 `_is_clarify_asker()`（openDingTalkId + uid 双 ID），文本与卡片两条链路均静默忽略非提问者 | `tests/test_clarify_flow.py` |
 
 ## 14. V2 目标架构
 

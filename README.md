@@ -79,6 +79,14 @@ python memory_cli.py forget atom <id> --by admin --reason "用户请求遗忘"
 
 `.env` 设置 `DREAM_TIME=03:30` 后，`push_bot.py` 每天定时执行离线巩固；留空则只手动执行。`DREAM_DECAY_DAYS`（默认 30）控制陈旧记忆进入观察期的时间。
 
+## URL 摘要与按原文答题
+
+用户直接贴链接并要求「总结/概括/梳理/讲了什么」时，`reply_bot.py` 会走快路径：用 `agent_core/web_fetch.py` 抓取公开网页正文（SSRF 防护、3MB/20s 限制、HTMLParser 去脚本导航），再按正文生成结构化摘要，不再根据标题和同主题搜索结果猜内容。
+
+给出链接并说「根据这篇文章回答/我会问你几个问题」，或正文含多个问号时，同样走快路径，但改用逐题问答 prompt：严格只依据正文作答、每题附原文依据，正文未覆盖的写「原文未提及」，不会被误判为 `multi_task` 触发澄清卡片。抓取失败时才回落 `search_web` 并如实说明。
+
+文档检索新增最近文件兜底：`doc +find-doc` / `drive +search` 漏检表格类文件时，会从 `drive +recent` 的最近访问/编辑列表按文件名匹配，命中才返回，避免把无关最近文件当用户答案。
+
 ## GitLab 合并请求
 
 管理员在群里发送以下命令即可创建 MR，机器人会把链接回发到当前群（重复发送会复用已打开的 MR，不会重复创建）：
@@ -138,6 +146,30 @@ OpenRouter 的推理字段会原样透传：多轮请求中 `assistant.reasoning
 只配置 `OPENROUTER_API_KEY`、不配 `AGNES_API_KEY` 时，OpenRouter 会作为唯一模型直接使用。设 `FAILOVER_ENABLED=0` 可关闭自动切换，保留原有 429 熔断行为。
 
 注意：图片与视频生成走 Agnes 专有端点，不受上述切换影响。
+
+## Jev 决策模型（System One）
+
+`agent_core/jev.py` 接入 TypeSafe AI 的 Jev：它不是聊天模型，只对给定状态输出带校准概率的结构化判定（`Choice` 选择 / `Noul` 是非 / `Score` 打分），端到端约 70–500ms。
+
+- 通道：默认走 OpenRouter（复用 `OPENROUTER_API_KEY`，模型 `typesafe/jev-1.13`）；设 `JEV_PROVIDER=typesafe` 则走官方 `https://api.typesafe.ai`，需 `TYPESAFE_API_KEY`（官方服务未向中国大陆开放）。
+- 开关：`JEV_ENABLED=auto`（默认，有密钥才启用）/ `1` / `0`；`JEV_TIMEOUT=3` 秒；`JEV_MODEL` / `JEV_BASE_URL` 可覆盖。
+- 已接入：`route_intent` 的 answer/tool/clarify 三分类预判。Jev 置信度 ≥ `JEV_ROUTE_MIN_CONF`（默认 0.85）时直接采纳；失败、低置信、未配置密钥一律回落原 LLM 决策，主链路不会被阻塞。
+- 失败冷却：鉴权/额度类错误（401/402/403 等）自动冷却 600 秒，其余错误 60 秒；期间直接走原决策链路，不会每条消息都发一次注定失败的请求。运维可调用 `agent_core.jev.reset_cooldown()` 手动复位。
+
+注意：Jev 需要账户有可用额度；未充值的 OpenRouter 账户会返回 402，此时功能自动降级，机器人照常工作。封装好的 `jev_choice` / `jev_noul` / `jev_score` 可直接用于其它决策点（工具裁剪、发言门禁等）。
+
+## 稳定性收敛（P0/P1）
+
+针对「同一问题有时好有时坏」，做的是结构性收敛而非逐 badcase 打补丁：
+
+- 校准回写：`route_disagree` 压低后的置信度写回 `intent.confidence`，工具白名单不再按未校准的高置信放行。
+- 缓存隔离：`route` 缓存键含最近上下文摘要；工具决策缓存按 `chat_id/sender` 隔离，避免跨群污染与过期上下文复用。
+- 限流按群：429 冷却按群隔离，一群限流不再让所有群一起降级；无群上下文的调用保留全局冷却。
+- 后端固定：embedding 改为启动阶段同步预热，监听开始前 backend 已固定，消除首条 n-gram（0.5/0.06）与后续 embedding（0.62/0.01）的阈值跳变。
+- 统一前置层 `agent_core/preprocess.py`：mention 剥离与「我们部门/我的组」解析集中在 `dispatch_intent` 与补全 fallback 之前，所有 handler 看到同一份规范化 slots；handler 内原有解析保留作幂等兜底，直接调用老路径行为不变。
+- 权限拒绝统一：`permission_denied()` 识别工具层拒绝文案，关系判断不再把「无权限」误报成「字段不完整」。
+
+证据校验的统一改造未纳入本次：handler 是确定性查询且自带失败判断，强行套用 planner 的 `verify_grounding` 会改变 handler 契约，风险大于收益。
 
 ## 配置
 

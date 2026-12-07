@@ -38,6 +38,14 @@ jobs:
           python -X utf8 -m unittest discover -s tests -p test_proactive_self_filter.py -v
           python -X utf8 -m unittest discover -s tests -p test_message_sanitizer.py -v
           python -X utf8 -m unittest discover -s tests -p test_memory_system.py -v
+          python -X utf8 -m unittest discover -s tests -p test_clarify_flow.py -v
+          python -X utf8 -m unittest discover -s tests -p test_web_fetch.py -v
+          python -X utf8 -m unittest discover -s tests -p test_document_tools.py -v
+          python -X utf8 -m unittest discover -s tests -p test_push_time.py -v
+          python -X utf8 -m unittest discover -s tests -p test_jev.py -v
+          python -X utf8 -m unittest discover -s tests -p test_dept_self.py -v
+          python -X utf8 -m unittest discover -s tests -p test_p0_p1_regression.py -v
+          python -X utf8 -m unittest discover -s tests -p test_clarify_loop.py -v
 
       - name: Gate - verified evidence tests
         run: python -X utf8 tests/run_verified.py --quiet --report tests/verified_report.md

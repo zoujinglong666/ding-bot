@@ -91,6 +91,53 @@ async def _wiki_search_once(query: str) -> list[dict]:
     return list(out.values())
 
 
+async def _recent_files(limit: int = 100) -> list[dict]:
+    """最近访问/编辑文件（2min 缓存）。
+
+    全局搜索 UI 能搜到、但 doc +find-doc / drive +search 搜不到的文件，
+    经常出现在最近文件列表里，作为最后兜底。
+    """
+    ck = ("drive_recent",)
+    cached = CACHE.get(ck)
+    if cached is not None:
+        return cached
+    data = await run_dws_json(
+        ["drive", "+recent", "--page-all", "--max-items", str(limit), "-f", "json"],
+        timeout=20)
+    if data is None:
+        return []
+    items = data.get("items") or ((data.get("data") or {}).get("items")) or []
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        node = str(item.get("nodeId") or "").strip()
+        if not name or not node:
+            continue
+        out.append({"name": name, "nodeId": node,
+                    "url": item.get("docUrl") or
+                    f"https://alidocs.dingtalk.com/i/nodes/{node}",
+                    "accessTime": item.get("accessTime") or ""})
+    CACHE.set(ck, out, 120)
+    return out
+
+
+def _recent_match(name: str, query: str) -> bool:
+    """文件名与查询词有直接词面重叠才命中，避免把随机最近文件当用户答案。"""
+    q = str(query or "").strip().lower()
+    text = str(name or "").lower()
+    if not q or not text:
+        return False
+    tokens = [t for t in re.split(r"[-\s，,。；;：:、（）()【】\[\]「」]+", q) if len(t) >= 2]
+    for token in tokens or [q]:
+        if token in text:
+            return True
+    q_grams = {q[i:i + 2] for i in range(len(q) - 1)}
+    n_grams = {text[i:i + 2] for i in range(len(text) - 1)}
+    return len(q_grams & n_grams) >= 2
+
+
 async def dws_drive_search(query: str) -> str:
     """调用 dws 搜索钉盘文档；整句搜不到时自动拆词降级重试（带 10min 缓存，PRD §5.9）"""
     ckey = ("drive", query.strip().lower())
@@ -141,10 +188,23 @@ async def dws_drive_search(query: str) -> str:
             result = f"钉盘未搜到，知识库里找到以下文档（搜索词: {query}）：\n" + "\n".join(lines)
             CACHE.set(ckey, result, 600)
             return result
+        # 最后兜底：最近访问/编辑列表里按文件名匹配。
+        # 全局搜索 UI 能找到、但搜索 API 漏掉的表格类文件常在这里。
+        recent = [f for f in await _recent_files()
+                  if _recent_match(f.get("name") or "", query)]
+        if recent:
+            lines = [
+                f"- [{f['name']}]({f['url']})（来源: 最近文件"
+                f"{'，' + f['accessTime'][:16] if f.get('accessTime') else ''}）"
+                for f in recent[:8]
+            ]
+            result = f"搜索接口未命中，但从最近文件里按名称找到（搜索词: {query}）：\n" + "\n".join(lines)
+            CACHE.set(ckey, result, 300)
+            return result
         if failed == attempts:
             # 全部尝试都失败（超时/无权限），不能当成“没搜到”缓存 10 分钟
             return "文档搜索失败（接口超时或无权限），请稍后再试"
-        result = f"用「{query}」及其关键词组合搜索钉盘与知识库均未找到相关文档"
+        result = f"用「{query}」及其关键词组合搜索钉盘、知识库与最近文件均未找到相关文档"
         CACHE.set(ckey, result, 600)
         return result
     # QC-结构：真实文件名 + 真实 nodeId 链接，截断 Top8

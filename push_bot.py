@@ -74,12 +74,19 @@ ai_client = AsyncOpenAI(
 
 async def generate(prompt: str) -> str:
     from datetime import datetime
-    today = datetime.now().strftime("%Y-%m-%d %A")
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    weekday = "一二三四五六日"[now.weekday()]
+    current_time = now.strftime("%H:%M")
     resp = await ai_client.chat.completions.create(
         model=AGNES_MODEL,
         messages=[
-            {"role": "system", "content": "你是钉钉群的内容推送助手，输出简洁美观、适合群聊阅读，使用 markdown 格式。"},
-            {"role": "user", "content": f"今天是 {today}。{prompt}"},
+            {"role": "system", "content": (
+                "你是钉钉群的内容推送助手，输出简洁美观、适合群聊阅读，使用 markdown 格式。"
+                "文案中如提到具体时刻或日期，只能使用下面提供的「当前时刻」和「今天」，"
+                "禁止自行推算、提前、延后或编造其他时间。")},
+            {"role": "user", "content": (
+                f"今天是 {today}（星期{weekday}），当前时刻 {current_time}。\n\n{prompt}")},
         ],
         max_tokens=1024,
         temperature=0.8,
@@ -331,6 +338,7 @@ async def run_task(task_name: str, prompt: str, flags: tuple = ()):
         return
     if len(text) > 4000:
         text = text[:4000] + "\n\n...（内容过长已截断）"
+    images_ok = True
     if "images" in flags or ("food" in flags and dish):
         count = 1 if dish else 2
         keyword = f"{dish} 美食 高清实拍" if dish else None
@@ -338,10 +346,15 @@ async def run_task(task_name: str, prompt: str, flags: tuple = ()):
             urls = await make_image_urls(count, keyword)
         else:
             urls = await get_beauty_images(count)
-        print(f"[IMG] 成功获取 {len(urls)}/{count} 张图片")
+        images_ok = bool(urls)
+        print(f"[IMG] {'成功获取' if images_ok else '未获取到'} "
+              f"{len(urls)}/{count} 张图片")
+        if not images_ok:
+            print(f"[PUSH] {task_name} 图片源失败，本次只推送文本，不计为成功")
         text += image_markdown(urls)
     async with aiohttp.ClientSession() as session:
         delivered = await push(session, task_name, text)
+        delivered = bool(delivered) and images_ok
     emit_trigger(
         TRIGGER_CLOCK, "push_bot",
         evidence={"task": task_name, "flags": sorted(flags),

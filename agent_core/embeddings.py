@@ -196,6 +196,15 @@ def warmup_async() -> None:
     threading.Thread(target=_init, name="embed-warmup", daemon=True).start()
 
 
+def warmup_sync() -> str:
+    """同步加载模型并返回实际后端。
+
+    供启动阶段使用：监听开始前的 backend 固定下来，避免首条消息走 n-gram、
+    预热后走 embedding 导致同一问题的判定阈值跳变。
+    """
+    return _init()
+
+
 def reset() -> None:
     """清空缓存与初始化状态（仅供测试使用）。"""
     global _MODEL, _ACTIVE, _FAILED, _FAILED_AT

@@ -313,8 +313,13 @@ def route(question: str, *, accept_threshold: float | None = None,
 
 
 def warmup() -> None:
-    """后台预热 embedding（模型加载约 16s，避免阻塞首条消息）。"""
-    embeddings.warmup_async()
+    """启动阶段同步预热 embedding，固定路由后端。
+
+    之前用后台线程预热，首条消息走 n-gram（阈值 0.5/0.06），预热后走
+    embedding（0.62/0.01），同一问题在启动前后可能得到不同判定。
+    同步预热发生在监听启动之前，只影响启动耗时，不影响首条消息延迟。
+    """
+    embeddings.warmup_sync()
 
 
 def reset_cache() -> None:

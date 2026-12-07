@@ -9,3 +9,5 @@ pydantic==2.14.4
 # 意图路由层的本地 embedding（ONNX，无需 torch）。
 # 可选依赖：缺失或加载失败时自动降级为字符 n-gram 路由，功能不受影响。
 fastembed==0.9.1
+# Jev（TypeSafe System One 决策模型）官方 SDK；未配置密钥时自动降级，不影响主链路
+typesafe-sdk==0.7.6

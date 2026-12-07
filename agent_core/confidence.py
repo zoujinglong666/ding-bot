@@ -85,10 +85,13 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     band = BAND_HIGH if score >= _HIGH else BAND_MID if score >= _MID else BAND_LOW
 
     candidates = [str(c.get("intent") or "") for c in competing if c.get("intent")]
+    # 模型明确 next_action=commit 表示它已完成判断并选择执行，校准层只能压低
+    # 置信度、收窄工具，不能反过来推翻决策去挂卡片——否则点选澄清后模型答
+    # commit 仍被「多候选 + band=mid」强制澄清，形成无限循环。
     should_clarify = bool(
         band == BAND_LOW
         or next_action in ("ask_clarify", "abort")
-        or (len(candidates) >= 2 and score < _HIGH)
+        or (len(candidates) >= 2 and score < _HIGH and next_action != "commit")
     )
     if should_clarify:
         reasons.append(f"clarify(next={next_action},band={band})")
