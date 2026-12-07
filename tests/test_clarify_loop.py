@@ -50,5 +50,31 @@ class TestClarifyLoop(unittest.TestCase):
         self.assertTrue(out["should_clarify"])
 
 
+    def test_actionable_plan_skips_clarify_even_at_low_band(self) -> None:
+        """日志 badcase：今天谁请假了 有 plan+action 槽位，却先出卡片再出答案。"""
+        intent = _intent("ask_clarify", 0.3)
+        intent["ambiguity"] = {"type": "missing_slot", "detail": ""}
+        intent["plan"] = [{"step": 1, "action": "probe_data", "purpose": "查今日请假"}]
+        intent["slots"] = {"time": "今天", "action": "query_leave"}
+        out = calibrate(intent, route_agreement="disagree")
+        self.assertEqual(out["band"], "low")
+        self.assertIn("actionable_plan", out["reasons"])
+        self.assertFalse(out["should_clarify"])
+
+    def test_competing_with_reasons_is_not_penalized(self) -> None:
+        strong = _intent("commit", 0.9)
+        weak = _intent("commit", 0.9)
+        strong["competing_intents"] = [{"intent": "chitchat", "why_rejected": "有明确查询动作"}]
+        weak["competing_intents"] = [{"intent": "chitchat", "why_rejected": ""}]
+        self.assertGreater(calibrate(strong)["score"], calibrate(weak)["score"])
+
+    def test_missing_slot_without_plan_still_clarifies(self) -> None:
+        intent = _intent("ask_clarify", 0.4, with_evidence=False)
+        intent["ambiguity"] = {"type": "missing_slot", "detail": ""}
+        intent["slots"] = {"time": "今天"}
+        out = calibrate(intent)
+        self.assertTrue(out["should_clarify"])
+
+
 if __name__ == "__main__":
     unittest.main()

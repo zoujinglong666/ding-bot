@@ -312,7 +312,7 @@ class BuildMessagesTest(unittest.TestCase):
             hist.clear()
         self.assertEqual([m["role"] for m in messages], ["system", "user"])
         self.assertNotIn("（历史回答，仅供参考，非事实来源）", messages[-1]["content"])
-        self.assertIn("禁止照抄", messages[0]["content"])
+        self.assertIn("历史对话只用于理解本轮指代和语气", messages[0]["content"])
 
     def test_current_question_always_last(self):
         messages = reply_bot.build_messages("prompt-empty", "测试用户", "今天天气怎么样")

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """RAG-lite 排序层：关键词 + 2-gram 融合召回 + LLM 重排。
 
-设计约束（与 AGENT_DESIGN.md F8 / §19 一致）：
+设计约束（与 PROJECT_GUIDE.md 的隐私与检索口径一致）：
 - 不落库、不引入向量库：消息由调用方实时拉取，只在本次调用内存中排序。
 - 不解释用户原文：query / tokens 由上游 ContentSemantics 或工具参数给出。
 - LLM 重排失败、超时、未配置模型时自动降级为字面分数排序，能力永远可用。

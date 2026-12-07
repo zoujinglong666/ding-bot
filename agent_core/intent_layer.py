@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """智能意图层：在 LLM 分类后、快路径前做范围/冲突裁决。
 
-设计文档见 INTENT_LAYER_DESIGN.md。本模块只做确定性裁决，默认不额外调用模型；
+设计说明见 PROJECT_GUIDE.md §4.2。本模块只做确定性裁决，默认不额外调用模型；
 只有无法裁决时才把 need_clarify 交给上层处理。
 """
 import os

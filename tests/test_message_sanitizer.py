@@ -23,6 +23,15 @@ class TestMessageSanitizer(unittest.TestCase):
         raw = '查到了，结果是 A。[TOOL] search_chat {"query":"A"}'
         self.assertEqual(sanitize_outbound(raw), "查到了，结果是 A。")
 
+    def test_prompt_leak_truncated(self) -> None:
+        raw = ("张三在前端组。\n<constraints>使用自己的工具完成任务；"
+               "只输出工具结果里出现过的链接。</constraints>")
+        self.assertEqual(sanitize_outbound(raw), "张三在前端组。")
+
+    def test_prompt_leak_only_uses_fallback(self) -> None:
+        raw = "<role>你是钉钉群里的 AI 助手</role>"
+        self.assertEqual(sanitize_outbound(raw), "（回复生成异常，请重新提问）")
+
     def test_normal_text_unchanged(self) -> None:
         raw = "今天发言最多的是邹京龙（7 条）。"
         self.assertEqual(sanitize_outbound(raw), raw)

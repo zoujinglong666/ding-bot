@@ -586,11 +586,14 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 9. 只输出 JSON，不要解释。
 
 # 置信度标定
-- 0.90–1.00：current_input 有直接无歧义表述，且无竞争意图
-- 0.70–0.89：主要依据充分，但有一处依赖上下文推断
-- 0.50–0.69：存在竞争意图，靠弱证据选择，必须在 competing_intents 说明
-- < 0.50：不给意图，next_action 必须是 ask_clarify 或 abort
+- 0.90–1.00：current_input 有直接无歧义表述，槽位齐全，且能给出可执行 plan
+- 0.70–0.89：主要依据充分，或有一处依赖上下文推断但槽位仍可解析
+- 0.50–0.69：关键槽位确实缺失，或两个候选的证据强度相当、无法靠一条证据区分
+- < 0.50：确实无法确定用户诉求，next_action 才是 ask_clarify 或 abort
 硬规则：evidence 为空 → confidence 不得高于 0.5
+competing_intents 是你已排除的备选：只要 why_rejected 写清了区分依据，就不降低置信度。
+对可查询/可执行的请求（如「今天谁请假了」「查一下行政主管」），有动作槽位与可执行 plan 时直接 commit，
+不要因为形式上存在备选意图就标 ask_clarify——那会让用户先收到澄清卡片、再收到答案。
 
 # 歧义 / 多重意图 / 信息不足
 - 歧义：列出全部竞争意图及拒绝理由；能靠一条证据区分就选，不能就澄清
@@ -763,6 +766,12 @@ def _normalize_sub_questions(raw, question: str) -> list[dict]:
     return subs
 
 
+_DOC_REF_RE = re.compile(
+    r"https?://|dingtalk://|dingtalkclient|alidocs|yunpan|dingtalk\.com|链接|附件",
+    re.I)
+_NOT_FOUND_RE = re.compile(r"(没找到|未找到|没有找到|搜不到|查不到|没查到|无法获取|暂未找到)")
+
+
 def _answer_covers_subquestion(answer: str, sq: dict) -> bool:
     """判断回答是否覆盖了某个子问题（宁松勿严，避免误判漏答）"""
     ans = (answer or "").strip()
@@ -773,10 +782,19 @@ def _answer_covers_subquestion(answer: str, sq: dict) -> bool:
         return bool(re.search(r"\d+\s*(?:位|人|名|个)|共\s*\d+|一共\s*\d+|计\s*\d+", ans)
                     or re.search(r"[一二三四五六七八九十]+\s*(?:位|人|名)", ans))
     if at == "boolean":
-        return bool(re.search(r"(是|不是|属于|不属于|算|不算|没有|有|否)", ans))
+        # 「是否找到 XX」「有没有 XX」这类子问题，回答「找到 4 份」「以下是」也算覆盖，
+        # 不能只认「是/有/否」——否则完美完成的答案会被误判成漏答。
+        return bool(re.search(
+            r"(是|不是|属于|不属于|算|不算|没有|没找到|未找到|有|否|"
+            r"找到|查到|检索到|已发|已发送|发到|发送|以下是|以下|"
+            r"共\s*\d+|\d+\s*份)", ans))
     if at == "link":
-        return bool(re.search(r"https?://|alidocs|dingtalk\.com|链接", ans)) and not re.search(
-            r"(没找到|未找到|没有找到|搜不到|无法获取)", ans)
+        if _NOT_FOUND_RE.search(ans):
+            return False
+        # 钉钉文档深链是 dingtalk://dingtalkclient/page/yunpan?...，不带 dingtalk.com；
+        # 已明确「发到群里」也视为交付完成，回答本身就在群里。
+        return bool(_DOC_REF_RE.search(ans)
+                    or re.search(r"(已发|已发送|发到群里|发到本群|已投递)", ans))
     if at == "list":
         # 名单：至少两条列表项，或出现顿号分隔的多人
         bullets = re.findall(r"(?:^|\n)\s*(?:[-•·*]|\d+[.、)])\s*\S", ans)

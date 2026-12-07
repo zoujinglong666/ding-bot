@@ -63,9 +63,16 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
         else:
             reasons.append(f"evidence={len(evidence)}")
         if competing:
-            penalty = min(0.2, 0.1 * len(competing))
-            score -= penalty
-            reasons.append(f"competing={len(competing)} (-{penalty:.2f})")
+            # competing_intents 是模型「已经排除」的备选并附了拒绝理由，
+            # 只给理由空泛的备选扣分；有明确区分依据的不该反过来惩罚判断。
+            weak = [c for c in competing
+                    if not isinstance(c, dict) or not str(c.get("why_rejected") or "").strip()]
+            penalty = min(0.2, 0.1 * len(weak))
+            if penalty:
+                score -= penalty
+                reasons.append(f"weak_competing={len(weak)} (-{penalty:.2f})")
+            else:
+                reasons.append(f"competing={len(competing)} (理由明确，不扣分)")
         amb_type = str(ambiguity.get("type") or "none")
         if amb_type not in ("none", ""):
             score = min(score, 0.7)
@@ -85,13 +92,22 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     band = BAND_HIGH if score >= _HIGH else BAND_MID if score >= _MID else BAND_LOW
 
     candidates = [str(c.get("intent") or "") for c in competing if c.get("intent")]
-    # 模型明确 next_action=commit 表示它已完成判断并选择执行，校准层只能压低
-    # 置信度、收窄工具，不能反过来推翻决策去挂卡片——否则点选澄清后模型答
-    # commit 仍被「多候选 + band=mid」强制澄清，形成无限循环。
+    # 可执行性优先于形式标签：模型已给出执行 plan 与关键操作槽位时，
+    # 说明它实际知道怎么做，形式上的 ask_clarify / missing_slot 不应触发卡片。
+    slots = result.get("slots") or {}
+    plan = result.get("plan") or []
+    actionable_keys = ("action", "role", "dept", "person", "target", "doc")
+    actionable = bool(plan) and isinstance(slots, dict) and any(
+        str(slots.get(k) or "").strip() for k in actionable_keys)
+    if actionable:
+        reasons.append("actionable_plan")
+    # commit 表示模型已选择执行；actionable 表示它已经给出可执行方案。
+    # 两者都不该被校准层推翻去挂卡，否则同一问题会先出卡片、再出答案。
     should_clarify = bool(
-        band == BAND_LOW
-        or next_action in ("ask_clarify", "abort")
-        or (len(candidates) >= 2 and score < _HIGH and next_action != "commit")
+        (band == BAND_LOW and not actionable)
+        or (next_action in ("ask_clarify", "abort") and not actionable)
+        or (len(candidates) >= 2 and score < _HIGH
+            and next_action != "commit" and not actionable)
     )
     if should_clarify:
         reasons.append(f"clarify(next={next_action},band={band})")

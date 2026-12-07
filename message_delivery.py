@@ -164,6 +164,15 @@ async def _post_chunk(text: str, dedupe_key: str, chat_id: str = "") -> bool:
 _EVIDENCE_MARK_RE = re.compile(r"\s*\[E\d+\]")
 _TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>.*?</tool_call>", re.S | re.I)
 
+# 提示词泄露后处理：这些是本系统 system prompt 的内部 XML 分区标签，
+# 正常群聊几乎不会出现。一旦泄漏到群里说明模型在复述提示词，截掉该段。
+_PROMPT_LEAK_RE = re.compile(
+    r"</?(role|context|security|capabilities|behavior|output_format|tools|examples|"
+    r"constraints|permissions|evidence_contract|slots|resolved_intent|expertise|"
+    r"untrusted_content_policy|document_content|quotes|answers|summary)\b[^>]*>",
+    re.I)
+_LEAK_FALLBACK = "（回复生成异常，请重新提问）"
+
 
 def strip_evidence_marks(text: str) -> str:
     """出站时去掉模型为证据校验而输出的 [E1]/[E2] 标记，用户可见回复不带编号。"""
@@ -179,6 +188,12 @@ def sanitize_outbound(text: str) -> str:
     """
     cleaned = _TOOL_CALL_BLOCK_RE.sub("", str(text or ""))
     cleaned = re.split(r"\[TOOL\]", cleaned, maxsplit=1)[0]
+    if _PROMPT_LEAK_RE.search(cleaned):
+        # 只保留泄露标记之前的正常回答；整条都被污染时用固定兜底。
+        cleaned = _PROMPT_LEAK_RE.split(cleaned, maxsplit=1)[0].strip()
+        if not cleaned:
+            cleaned = _LEAK_FALLBACK
+        print("[LEAK] 已拦截疑似提示词泄露片段")
     return cleaned.strip()
 
 
