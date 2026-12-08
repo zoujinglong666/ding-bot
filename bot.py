@@ -130,7 +130,7 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
         if answer:
             answer = await rb.ensure_answer_complete(
                 chat_id, sender, question, answer, intent, sender_id)
-            return rb.prefer_master(answer, sender, sender_id)
+            return answer
         intent_hint = ""
         if intent.get("goal"):
             intent_hint = f"{intent['goal']}；期望输出形态：{intent.get('answer_shape', 'text')}"
@@ -143,11 +143,7 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
     except Exception as e:
         print(f"[WARN] 单聊工具链不可用，回退普通回答: {e}")
         text = await ask_agnes(chat_id, question)
-        try:
-            import reply_bot as rb
-            return rb.prefer_master(text, sender, sender_id)
-        except Exception:
-            return text
+        return text
 
 
 async def process_message(payload: dict):
@@ -187,13 +183,12 @@ async def process_message(payload: dict):
         if len(answer) > 3500:
             answer = answer[:3500] + "\n\n...（内容过长已截断）"
 
-        # 对外称呼：主人本人叫“主人”，其他人用姓名
+        # 对外称呼：统一使用本人原名/群昵称，不再替换成「主人」代称
         rb = None
         display_sender = sender_nick
         try:
             import reply_bot as rb
             display_sender = rb.display_name(sender_nick, sender_id)
-            answer = rb.prefer_master(answer, sender_nick, sender_id)
         except Exception as e:
             print(f"[WARN] 称呼处理降级: {e}")
 

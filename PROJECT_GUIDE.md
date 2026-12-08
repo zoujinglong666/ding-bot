@@ -324,12 +324,14 @@ python -X utf8 tests/run_verified.py --kinds unit --quiet
 python -X utf8 evals/task_dataset.py --check          # 50 条任务集结构
 python -X utf8 evals/prompt_baseline.py --check       # 提示词 hash 漂移
 python -X utf8 tests/run_verified.py --quiet          # 证据化测试
-python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金集评测
+python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金集评测（报告含混淆矩阵）
 ```
 
 ### 7.3 badcase 回归文化
 
-项目累计记录了 25 个真实 badcase（P01–P25，涵盖范围错判、缓存污染、机器人自触发、工具标记泄漏、澄清叠卡等），每个都有现象、根因、修复方案和验收用例。最近新增的回归覆盖：
+项目累计记录了 25 个真实 badcase（P01–P25，涵盖范围错判、缓存污染、机器人自触发、工具标记泄漏、澄清叠卡等），每个都有现象、根因、修复方案和验收用例。另有一次典型的「意图精度退化」排查：12-04→12-07 平均置信度从 0.908 降到 0.871、低置信请求从 2 条涨到 9 条，根因是 `chitchat` 定义过窄（吐槽/调侃落进 general 兜底桶）+ `general` 白名单开放 `search_contact` + `actionable_plan` 门控把「只有人名槽位」也当可执行，导致「吐槽一下某人」被翻译成查通讯录当素材。修复见 `test_intent_precision.py`。
+
+最近新增的回归覆盖：
 
 | 测试 | 防的问题 |
 |---|---|
@@ -339,8 +341,15 @@ python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金�
 | `test_self_attribute_memory.py` | "我的回答偏好"不查记忆库 |
 | `test_task_completion.py` | 任务完成却追加"没拿到信息" |
 | `test_chat_personality_profile.py` | 性格画像只回通讯录、引用编造 |
+| `test_intent_precision.py` | 吐槽/调侃被判 general 后查通讯录当素材、只有人名槽位的 plan 绕过澄清 |
+| `test_intent_scope.py` | 「我的部门/我自己部门」被判 scope=self，用本人档案去答部门人数 |
+| `test_rule_confidence.py` | 规则层置信度是手写魔数，改规则后不随实测精度变化 |
+| `test_evals_confusion.py` | 评测混淆矩阵行列颠倒 / 弃权污染矩阵 / 错误去向丢失 |
+| `test_intent_routing_badcase.py` | 「我们公司有几个女运维」被答成全集团人数；低置信 general 在工具白名单上 fail-open，绕过安全集去查通讯录，把「分析某人性格画像」答成职位卡 |
 
 **新增 badcase 必须新增测试**，禁止直接往主链路加 `if`。
+
+> 12-07 两条线上 badcase 的共同根因不是「正则不够」，而是**兜底链路的工具可见性**：`person_profile` 的白名单里没有聊天工具，规划器只能用通讯录回答本应基于群聊的画像问题。现在的边界是：**规则只负责安全与高置信快路径，开放语义（`general`）把全部只读工具交给 LLM 规划器自选**，写操作、隐私与 owner 权限仍由 `WRITE_TOOLS` / `OWNER_ONLY_TOOLS` 门控；画像等具体任务由规划器提示词要求先查群聊发言，而不是继续堆正则覆盖所有说法。
 
 ---
 

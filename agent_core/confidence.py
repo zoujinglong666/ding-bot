@@ -92,15 +92,20 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     band = BAND_HIGH if score >= _HIGH else BAND_MID if score >= _MID else BAND_LOW
 
     candidates = [str(c.get("intent") or "") for c in competing if c.get("intent")]
-    # 可执行性优先于形式标签：模型已给出执行 plan 与关键操作槽位时，
-    # 说明它实际知道怎么做，形式上的 ask_clarify / missing_slot 不应触发卡片。
+    # 可执行性优先于形式标签：模型给出执行 plan 与「动作/领域」槽位时，说明它
+    # 确实知道怎么做，形式上的 ask_clarify / missing_slot 不应触发卡片。
+    # 但 person/target 只是指代对象，不代表知道做什么——「吐槽一下某人」也会
+    # 填人名 + 一个查资料的 plan，不能因此跳过澄清（否则低质量意图直达执行）。
     slots = result.get("slots") or {}
     plan = result.get("plan") or []
-    actionable_keys = ("action", "role", "dept", "person", "target", "doc")
+    actionable_keys = ("action", "role", "dept", "doc")
     actionable = bool(plan) and isinstance(slots, dict) and any(
         str(slots.get(k) or "").strip() for k in actionable_keys)
     if actionable:
         reasons.append("actionable_plan")
+    elif bool(plan) and isinstance(slots, dict) and any(
+            str(slots.get(k) or "").strip() for k in ("person", "target")):
+        reasons.append("person_only_plan_not_actionable")
     # commit 表示模型已选择执行；actionable 表示它已经给出可执行方案。
     # 两者都不该被校准层推翻去挂卡，否则同一问题会先出卡片、再出答案。
     should_clarify = bool(

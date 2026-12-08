@@ -256,14 +256,16 @@ from agent_intent import (
     EXEC_TITLE_INCLUDE, INTENT_ACTION_PRIMITIVES,
     INTENT_SYSTEM_PROMPT, INTENT_TOOLS,
     INTENT_TOOL_MIN_CONF, is_robot_mention, LEADER_BLOCK_WORDS, MENTION_RE,
-    OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_LEADER_RE, _ACTION_TOOL_HINTS, _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES, _activity_subject,
-    _ask_text, _asks_about_self, _clause_is_doc,
-    _clause_is_image, _clauses_after, _detect_compound_actions, _extract_doc_query, _extract_image_prompt, _extract_role_query, _fallback_sub_questions,
-    _is_doc_link_request, _is_person_fact_question,
+    OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_LEADER_RE,
+    _ACTION_TOOL_HINTS, _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES,
+    _activity_subject, _ask_text, _asks_about_self, _clause_is_doc,
+    _clause_is_image, _clauses_after, _detect_compound_actions,
+    _extract_doc_query, _extract_image_prompt, _extract_role_query,
+    _fallback_sub_questions, _is_doc_link_request, _is_person_fact_question,
     _looks_like_web_search, _name_variants, _ngrams, _norm_text,
     _normalize_intent_result, _parse_json_obj, _planner_needed,
-    _plausible_person_name, _title_is_executive, _title_is_top, _title_rank, _web_query, classify_intent,
-    verify_task_completion,
+    _plausible_person_name, _title_is_executive, _title_is_top, _title_rank,
+    _web_query, classify_intent, SOCIAL_EXPRESSION_RE, verify_task_completion,
 )
 from agent_planning import (
     PLANNER_SYSTEM, PLANNER_TOOL_HINTS,
@@ -1073,7 +1075,7 @@ def build_messages(chat_id: str, sender: str, question: str,
         "回答「你有没有某功能」时按下面清单逐项对照，用「支持/不支持」明确表态：\n"
         "- 群聊：被 @ 后自动回复 ✅\n"
         "- 私聊：可自动回复，并把回答同步到群 ✅\n"
-        "- 撤回监听：监听群消息撤回；主人以外的人撤回会私聊通知主人，主人的撤回不通知、也不重发 ✅\n"
+        "- 撤回监听：监听群消息撤回；管理员以外的人撤回会私聊通知管理员，管理员自己的撤回不通知、也不重发 ✅\n"
         "- 群聊消息检索/总结 ✅；钉盘文档搜索/读取、在线表格、会议纪要、日程 ✅；"
         "通讯录查人/部门/主管/高管 ✅；联网搜索（新闻/天气/股价/汇率）✅；画图/生成视频 ✅；定时提醒（管理员）✅\n"
         "- 未读消息查看 / 已读状态管理：未提供专门功能（可检索最近群消息，但不处理已读/未读状态）❌\n"
@@ -1087,7 +1089,7 @@ def build_messages(chat_id: str, sender: str, question: str,
         "信息不足时直接说明还缺什么。\n"
         "拆解顺序：① 用户真正要什么？② 已有身份/上下文能直接用吗？③ 该用哪个工具？\n"
         "- 「我/我的/我们」指当前提问者：user_detail 不传 name 即查本人，不要反问用户姓名或部门。\n"
-        "- 【称呼】提问者若是主人，必须称呼「主人」，绝不直呼其大名/花名；其他成员用其姓名或群昵称，不要叫错。\n"
+        "- 【称呼】提问者和管理员一律用其真实姓名或群昵称称呼，不要叫「主人」，也不要直呼错名字。\n"
         "- 查主管/上级/汇报线：用 user_detail；需要上一级时，把它返回的 userId 传给 user_detail 继续查，形成链路。"
         "若直属主管为空但有部门负责人，直接用部门负责人回答，不要说「查不到」。\n"
         "- 问「X是谁/什么职位/哪个部门/是不是老板」：先查 X 的档案再回答，不要当成「X的主管」问题；"
@@ -1769,6 +1771,9 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "end": {"required": False, "type": "str"},
                    "reason": {"required": False, "type": "str"},
                    "agent": {"required": False, "type": "str"},
+                   # 模型在「更正代理人」时倾向用 agent_override；工具层做别名归一化，
+                   # 这里显式声明，避免被当成幻觉参数留痕（实测 2026-12-08 事假提交）。
+                   "agent_override": {"required": False, "type": "str"},
                    "hire_date": {"required": False, "type": "str"},
                    "confirm": {"required": False, "type": "int"},
                    "dry_run": {"required": False, "type": "int"}},
@@ -1952,7 +1957,7 @@ ADMIN_NAMES = [
 OWNER_NAMES = [
     x.strip() for x in re.split(r"[;,；，]", os.getenv("OWNER_NAMES", ""))
     if x.strip()
-] or ADMIN_NAMES[:1]  # 默认第一个管理员就是“主人”
+] or ADMIN_NAMES[:1]  # 默认第一个管理员就是所有者
 OWNER_IDS = [
     x.strip() for x in os.getenv("OWNER_OPEN_DINGTALK_IDS", "").replace("；", ";").split(";")
     if x.strip()
@@ -1978,20 +1983,13 @@ def is_owner(sender_name: str = "", sender_id: str = "") -> bool:
 
 
 def display_name(sender_name: str, sender_id: str = "") -> str:
-    """对外称呼：主人本人叫“主人”，其他人用其姓名/昵称"""
-    if is_owner(sender_name, sender_id):
-        return "主人"
+    """对外称呼：一律用本人原名/群昵称，不再对管理员使用「主人」代称。
+
+    以前会把所有者的大名替换成「主人」再外发，模型看到界面文案后会把
+    「主人」当作真人姓名回灌进工具参数（如「职务代理人：主人」），导致
+    通讯录查无此人。现在统一显示原名，避免称呼进入数据链路。
+    """
     return (sender_name or "群友").strip()
-
-
-def prefer_master(text: str, sender_name: str = "", sender_id: str = "") -> str:
-    """发给主人时，把他的大名/花名统一替换成“主人”（他人名字保持不变）"""
-    if not text or not is_owner(sender_name, sender_id):
-        return text
-    names = set(OWNER_NAMES) | _name_variants(sender_name)
-    for n in sorted((x for x in names if x and x != "主人"), key=len, reverse=True):
-        text = text.replace(n, "主人")
-    return text.replace("主人（主人）", "主人").replace("主人(主人)", "主人")
 
 
 def is_admin(sender_id: str = "", sender_name: str = "") -> bool:
@@ -2263,6 +2261,37 @@ def _product_link_worth_answer(question: str, intent: dict | None) -> bool:
     return bool(_PRODUCT_LINK_FETCH_RE.search(q))
 
 
+def _apply_role_count_guard(question: str, intent: dict) -> dict:
+    """「数量 + [男/女] + 岗位」必须判 role_members，不能被 whole_org/general 吞掉。
+
+    向量层可能直接把「我们公司有几个女运维」按 whole_org 放行（跳过 LLM），
+    LLM 也可能被「我们公司」带偏。这里在两条链路汇合处统一纠正，保证
+    岗位/性别筛选条件不丢，避免答成「全集团 710 人」的部门明细。
+    """
+    if not isinstance(intent, dict):
+        return intent
+    label = str(intent.get("intent") or "")
+    if label not in ("whole_org", "general", "dept_members"):
+        return intent
+    try:
+        from agent_intent import _extract_role_count_query
+        role, gender = _extract_role_count_query(question)
+    except Exception:
+        return intent
+    if not role:
+        return intent
+    fixed = dict(intent)
+    fixed["intent"] = "role_members"
+    slots = dict(fixed.get("slots") or {})
+    slots.setdefault("role", role)
+    if gender:
+        slots.setdefault("gender", gender)
+    fixed["slots"] = slots
+    print(f"[INTENT] 岗位人数守卫：{label} -> role_members"
+          f"（role={role} gender={gender or '不限'}）")
+    return fixed
+
+
 def _intent_from_route(question: str, vr: dict) -> dict:
     """把向量路由结果包装成与 classify_intent_llm 同构的意图字典。"""
     intent = str(vr.get("intent") or "general")
@@ -2301,10 +2330,14 @@ def _intent_from_route(question: str, vr: dict) -> dict:
 
 
 def _intent_actionable(intent: dict) -> bool:
-    """字面意思已经可执行：有 plan 且有关键操作槽位，无需任何澄清。"""
+    """字面意思已经可执行：有 plan 且有动作/领域槽位，无需任何澄清。
+
+    person/target 只是指代对象，不算可执行——「吐槽一下某人」也会填人名和
+    查资料的 plan，不能因此绕过澄清层。与 confidence.calibrate 口径一致。
+    """
     slots = (intent or {}).get("slots") or {}
     plan = (intent or {}).get("plan") or []
-    keys = ("action", "role", "dept", "person", "target", "doc")
+    keys = ("action", "role", "dept", "doc")
     return bool(plan) and isinstance(slots, dict) and any(
         str(slots.get(k) or "").strip() for k in keys)
 
@@ -3341,7 +3374,7 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                 print("[GROUND] 人员事实问题没有成功工具证据，拒绝生成")
                 return NO_EVIDENCE_ANSWER, tool_used
             text = await _finalize_text(text)
-            return prefer_master(text, sender, sender_id), tool_used
+            return text, tool_used
         tool_name = m.group(1)
         arg_str = (m.group(2) or "{}").strip()
         # 截取完整 JSON（从第一个 { 到最后一个 }，容忍 LLM 后面又追加了文字/第二个标记）
@@ -3393,7 +3426,7 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
         if final_text:
             final_text = re.split(r"\[TOOL\]", final_text, maxsplit=1)[0].strip()
             if final_text:
-                return prefer_master(await _finalize_text(final_text), sender, sender_id), tool_used
+                return await _finalize_text(final_text), tool_used
     return "这个问题多轮检索后仍没有解决，换个问法再试试 🙏", tool_used
 
 
@@ -3656,7 +3689,7 @@ async def maybe_handle_compound(chat_id: str, sender: str, question: str,
                  and not re.search(r"(未找到|没有找到|搜不到|查询失败)", doc_text or ""))
         if found:
             if private_doc:
-                ok = await send_owner_dm(f"主人，找到「{doc_query}」的链接：\n{doc_text}")
+                ok = await send_owner_dm(f"找到「{doc_query}」的链接：\n{doc_text}")
                 if ok:
                     results.append(f"「{doc_query}」已找到并私聊发给你了")
                 else:
@@ -3684,12 +3717,43 @@ async def maybe_handle_compound(chat_id: str, sender: str, question: str,
 
 # ==================== 全量意图识别（大模型定意图/口径/输出形态） ====================
 
+# 低置信时仍然安全的「只读」意图：不查人员档案、不写数据，只做通用检索/问答。
+# 这类意图低置信时保持自身白名单，让 LLM 用 chat/web/knowledge 兜底长尾问题。
+LOW_CONF_SAFE_INTENTS = frozenset({
+    "chitchat", "knowledge", "document_qa", "code_qa",
+    "web_search", "speaker_stats", "unspoken", "minutes",
+})
+# 开放语义：意图无法归入具体领域时，不预设工具子集，交给 LLM 规划器
+# 从「只读工具目录」里自己决定查什么。规则只负责安全边界（不写、不越权），
+# 不再替模型决定「画像该查聊天记录还是查档案」这类语义选择。
+OPEN_SEMANTICS_INTENTS = frozenset({"general"})
+
+
 def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
                           question: str = "") -> set[str] | None:
-    """按意图收窄规划器可见工具；不确定时返回 None（fail-open 保留全量）"""
+    """按意图收窄规划器可见工具；开放语义交给 LLM 自选只读工具。"""
     if not isinstance(intent, dict):
         return None
     label = str(intent.get("intent") or "")
+    # 社交表达（吐槽/调侃/玩笑）先于所有 fail-open 分支拦截：
+    # 这类请求要的是情绪表达，不是查档案。即使模型误判意图、低置信或拆成多个
+    # 子问题，也绝不能把通讯录工具暴露给规划器（否则「吐槽某人」变成搜职位）。
+    if question and SOCIAL_EXPRESSION_RE.search(question):
+        social = {"memory_search", "search_chat", "search_web",
+                  "read_message_thread", "run_calculation"}
+        allowed = {n for n in social if n in TOOL_REGISTRY}
+        if not is_admin_user:
+            allowed -= OWNER_ONLY_TOOLS
+        return allowed or None
+    if label in OPEN_SEMANTICS_INTENTS:
+        # 开放语义不靠规则猜工具：把全部只读工具交给 LLM 规划器，由它按任务选择。
+        # 写操作、隐私与 owner 权限仍由 WRITE_TOOLS / OWNER_ONLY_TOOLS 门控；
+        # 具体怎么答（例如画像要先查群聊）由 PLANNER_SYSTEM 的任务规则引导。
+        allowed = set(TOOL_REGISTRY) - WRITE_TOOLS
+        if not is_admin_user:
+            allowed -= OWNER_ONLY_TOOLS
+        print(f"[INTENT] 开放语义 {label}：LLM 自选只读工具 {len(allowed)} 个")
+        return allowed or None
     tools = INTENT_TOOLS.get(label)
     if not tools:
         return None
@@ -3698,7 +3762,10 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
     except (TypeError, ValueError):
         conf = 0.0
     if conf < INTENT_TOOL_MIN_CONF or intent.get("need_clarify"):
-        return None
+        # 低置信时不 fail-open 到全量工具：写操作/人员档案类先由澄清层问清对象，
+        # 只读类保持自身白名单，避免误执行和答非所问。
+        if label not in LOW_CONF_SAFE_INTENTS:
+            return None
     if len(intent.get("sub_questions") or []) > 1:
         return None  # 复合问题可能跨领域，保留全量
     if label == "action" and question:
@@ -4632,7 +4699,7 @@ async def maybe_answer_contact_info(chat_id: str, sender: str, question: str,
     # 非 owner 管理员：敏感字段（邮箱/工号/userId）不落到群里，只回公开资料，
     # 并在同一句里说明边界，避免“查到了却什么也不给”的死胡同。
     public_lines = _format_contact_lines(people[:20], profiles, include_private=False)
-    return ("联系方式中的邮箱/工号/userId 属于敏感信息，仅限主人查询。\n"
+    return ("联系方式中的邮箱/工号/userId 属于敏感信息，仅限管理员查询。\n"
             "以下是公开的姓名/职位/部门：\n" + "\n".join(public_lines))
 
 
@@ -4812,7 +4879,12 @@ async def maybe_answer_person_profile(chat_id: str, sender: str, question: str,
     if admin is None:
         admin = is_admin(sender_id, sender)
     slots = slots or {}
-    target = str(slots.get("target_name") or slots.get("person") or "").strip()
+    # 槽位键要兼容三种来源：规则层写 target，模型可能写 target_name/target_ref/person。
+    # 只读 target_name/person 会让规则层和部分模型的 person_profile 直接落空，
+    # 随后被 planner 用 user_detail 兜成一张通讯录卡片（实测 badcase：
+    # 「分析一下陈潘的性格画像」答成职位/部门/主管）。
+    target = str(slots.get("target_name") or slots.get("person")
+                 or slots.get("target_ref") or slots.get("target") or "").strip()
     if not target:
         return None
     if not _plausible_person_name(target):
@@ -5716,7 +5788,6 @@ async def _handle_event_impl(evt: dict, question: str):
     deadline = time.monotonic() + max(30, HANDLE_TIMEOUT - 15)
 
     async def reply_with_history(answer: str, tag: str):
-        answer = prefer_master(answer, sender, sender_id)
         sent = await send_reply(chat_id, answer)
         record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", answer, sender)
         print(f"[REPLY][{tag}] -> {sender}: {'成功' if sent else '失败'}")
@@ -5792,6 +5863,9 @@ async def _handle_event_impl(evt: dict, question: str):
                   f"score={vr.get('score')} 模型={intent.get('intent')} -> {route_agreement}")
         else:
             print(f"[ROUTE] 向量层门禁弃权({vr.get('reason')})，不参与一致性校准")
+    # 岗位+人数守卫放在向量/LLM 汇合处：向量层可能直接把 whole_org 放行，
+    # 此时 LLM 根本没跑，「我们公司有几个女运维」会再次被答成全集团人数。
+    intent = _apply_role_count_guard(question, intent)
     semantics = analyze_content(question, evt, sender, sender_id, intent_decision=intent)
     decision = semantics.decision
     journal_emit("intent.decided", decision=decision.as_log_dict())
@@ -5926,7 +6000,6 @@ async def _handle_event_impl(evt: dict, question: str):
             from_prompt = bool(ts and time.time() - ts <= BUILD_PROMPT_TTL)
             pending_build_prompt.pop("_", None)
             ok, build_msg = await trigger_jenkins_build()
-            build_msg = prefer_master(build_msg, sender, sender_id)
             sent = await send_reply(chat_id, build_msg)
             record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", build_msg, sender)
             print(f"[REPLY][JENKINS] -> {sender}: {'成功' if sent else '失败'} "
@@ -5952,7 +6025,7 @@ async def _handle_event_impl(evt: dict, question: str):
             chat_id, sender, question, deadline, sender_id,
             slots=(intent or {}).get("slots") if isinstance(intent, dict) else None)
         if leader_answer:
-            sent = await send_reply(chat_id, prefer_master(leader_answer, sender, sender_id))
+            sent = await send_reply(chat_id, leader_answer)
             record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", leader_answer, sender)
             print(f"[REPLY][LEADER] -> {sender}: {'成功' if sent else '失败'}")
             return
@@ -5984,7 +6057,7 @@ async def _handle_event_impl(evt: dict, question: str):
     reliable_intent = str(intent.get("source") or "") not in _UNRELIABLE_INTENT_SOURCES
     faq_cached = CACHE.get(faq_key) if sender_id and reliable_intent else None
     if faq_cached:
-        answer = prefer_master(faq_cached, sender, sender_id) + "\n\n（来自缓存）"
+        answer = faq_cached + "\n\n（来自缓存）"
         sent = await send_reply(chat_id, answer)
         record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", answer, sender)
         print(f"[REPLY][CACHE] -> {sender}: {'成功' if sent else '失败'}")
@@ -6010,10 +6083,9 @@ async def _handle_event_impl(evt: dict, question: str):
     if not str(answer).strip():  # LLM 空回复兜底（防 webhook 400403 空文本）
         print("[WARN] LLM 返回空内容，使用兜底话术")
         answer = "这个问题我暂时没想好怎么回，换个问法再试试 🙏"
-    # 对外称呼：主人本人统一叫“主人”，绝不直呼大名；其他人保持姓名
+    # 对外称呼：一律使用本人原名/群昵称，不再替换成「主人」
     answer = await ensure_answer_complete(
         chat_id, sender, question, answer, intent, sender_id, deadline)
-    answer = prefer_master(answer, sender, sender_id)
 
     if IMAGE_BATCH_TAG in answer:
         handled, answer = await handle_batch_image_answer(

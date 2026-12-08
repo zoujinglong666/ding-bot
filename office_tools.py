@@ -12,6 +12,33 @@ from dws_client import (
 )
 
 
+# 「主人/我/本人」是对话里的称呼，不是通讯录姓名。模型会把界面上看到的
+# 「职务代理人：主人」原样当参数传回来，导致 submit_leave 去通讯录查「主人」
+# 并失败（实测：2026-12-08 10:35 事假提交）。这里统一归一化。
+_SELF_ALIASES = frozenset({"主人", "我", "本人", "自己", "我自己", "你",
+                           "机器人", "bot", "ai", "assistant"})
+# 模型可能给的新键名：用户纠正时常见 agent_override。
+_AGENT_ALIAS_KEYS = ("agent", "agent_override", "agent_name", "proxy", "proxy_name")
+
+
+def _normalize_leave_agent(args: dict, ctx: dict) -> str:
+    """从多种键名里取「职务代理人」，排除显示称呼，最终回落到申请人本人。
+
+    优先级：agent → agent_override → agent_name/proxy（跳过「主人」这类称呼）。
+    这样用户说「职务代理人：赖福彬」时，即使模型写成 agent_override，也能生效；
+    若只有「主人」，则按申请人本人处理，而不是拿去通讯录里搜一个不存在的人。
+    """
+    for key in _AGENT_ALIAS_KEYS:
+        value = str((args or {}).get(key) or "").strip()
+        if value and value.lower() not in _SELF_ALIASES:
+            return value
+    sender = str((ctx or {}).get("sender") or "").strip()
+    if sender and sender.lower() not in _SELF_ALIASES:
+        return sender
+    return ""
+
+
+
 async def _tool_search_calendar(args: dict, ctx: dict) -> str:
     """F11 日程查询（只读，5min 缓存）"""
     from datetime import date as _date, timedelta as _td
@@ -519,7 +546,7 @@ async def _tool_submit_leave(args: dict, ctx: dict) -> str:
     start_raw = str(args.get("start") or "").strip()
     end_raw = str(args.get("end") or "").strip()
     reason = str(args.get("reason") or "").strip()
-    agent = str(args.get("agent") or "").strip()
+    agent = _normalize_leave_agent(args, ctx)
     hire_date = str(args.get("hire_date") or "").strip()
     if not leave_type or not start_raw:
         return "请提供请假类型(leave_type)和开始时间(start)"

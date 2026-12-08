@@ -22,8 +22,19 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from agent_core.semantic_router import SAFE_ROUTE_INTENTS, route  # noqa: E402
-from evals.dataset import (GOLD_CASES, PARAPHRASE_ABSTAIN_CASES,  # noqa: E402
-                           PARAPHRASE_CASES)
+from evals.dataset import (GOLD_CASES, LLM_ABSTAIN_Q,  # noqa: E402
+                           PARAPHRASE_ABSTAIN_CASES, PARAPHRASE_CASES,
+                           RULE_ABSTAIN_Q)
+from evals.person_cases import PERSON_CASES  # noqa: E402
+
+# 各层只评测自己负责的样本：
+# - 向量层只路由 6 个只读安全意图，人簇不属于它；
+# - 规则层与 LLM 层才是人簇的主责。
+LAYER_CASES: dict[str, list[dict]] = {
+    "vector": GOLD_CASES,
+    "rule": GOLD_CASES + PERSON_CASES,
+    "llm": GOLD_CASES + PERSON_CASES,
+}
 
 
 def _predict_vector(q: str) -> tuple[str | None, dict]:
@@ -47,9 +58,39 @@ def _predict_llm(q: str) -> tuple[str | None, dict]:
 PREDICTORS = {"vector": _predict_vector, "rule": _predict_rule, "llm": _predict_llm}
 
 
+def _abstain_applies(case: dict, layer: str) -> bool:
+    """该样本是否要求这一层弃权。
+
+    向量层沿用 expect_abstain（任何一条都应弃权）；rule/llm 只看各自清单——
+    它们对「理解成什么意图」负责，不能套用向量层「不许路由」的口径。
+    """
+    if not case.get("expect_abstain"):
+        return False
+    if layer == "vector":
+        return True
+    if layer == "rule":
+        return case.get("q") in RULE_ABSTAIN_Q
+    if layer == "llm":
+        return case.get("q") in LLM_ABSTAIN_Q
+    return False
+
+
+def _is_abstained(pred: str | None, raw: dict | None, layer: str) -> bool:
+    """非向量层：落到 general 或要求澄清都算正确弃权。"""
+    if layer == "vector":
+        return pred is None
+    if not pred or str(pred) == "general":
+        return True
+    return bool((raw or {}).get("need_clarify"))
+
+
 def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
     predict = PREDICTORS[layer]
+    if cases is None:
+        cases = LAYER_CASES.get(layer, GOLD_CASES)
     per: dict[str, dict[str, int]] = {}
+    # gold -> pred -> 次数；只统计普通样本（应弃权样本走 wrong_accept 单独度量）
+    confusion: dict[str, dict[str, int]] = {}
     details: list[dict] = []
     abstain = 0
     abstain_ok = 0
@@ -59,24 +100,24 @@ def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
     for case in (cases if cases is not None else GOLD_CASES):
         gold = case["intent"]
         expect_abstain = bool(case.get("expect_abstain"))
-        # 「必须弃权」样本只对向量路由层有意义，其它层跳过
-        if expect_abstain and layer != "vector":
+        if expect_abstain and not _abstain_applies(case, layer):
             continue
         pred, raw = predict(case["q"])
-        if pred is None:
+        if _is_abstained(pred, raw, layer):
             abstain += 1
         backend = str((raw or {}).get("backend") or "")
         if backend:
             backends[backend] = backends.get(backend, 0) + 1
         if expect_abstain:
-            if pred:
+            ok = _is_abstained(pred, raw, layer)
+            if ok:
+                abstain_ok += 1
+            else:
                 wrong_accept.append({"q": case["q"], "gold": gold, "pred": pred,
                                      "note": case.get("note", "")})
-            else:
-                abstain_ok += 1
             details.append({"q": case["q"], "gold": f"{gold}（应弃权）",
                             "pred": pred or "（弃权）",
-                            "ok": pred is None, "raw": raw})
+                            "ok": ok, "raw": raw})
             continue
         stat = per.setdefault(gold, {"tp": 0, "fp": 0, "fn": 0})
         if pred == gold:
@@ -85,6 +126,9 @@ def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
             stat["fn"] += 1
             if pred:
                 per.setdefault(pred, {"tp": 0, "fp": 0, "fn": 0})["fp"] += 1
+        pred_label = pred or "（弃权）"
+        row = confusion.setdefault(gold, {})
+        row[pred_label] = row.get(pred_label, 0) + 1
         details.append({"q": case["q"], "gold": gold, "pred": pred or "（弃权）",
                         "ok": pred == gold, "raw": raw})
 
@@ -103,7 +147,7 @@ def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
             "accuracy": round(correct / total, 4) if total else 0.0,
             "abstain": abstain, "abstain_rate": round(abstain / total, 4) if total else 0.0,
             "abstain_ok": abstain_ok, "metrics": metrics, "details": details,
-            "wrong_accept": wrong_accept, "backends": backends}
+            "wrong_accept": wrong_accept, "backends": backends, "confusion": confusion}
 
 
 def evaluate_paraphrase(layer: str = "vector") -> dict:
@@ -111,11 +155,60 @@ def evaluate_paraphrase(layer: str = "vector") -> dict:
     return evaluate(layer, PARAPHRASE_CASES + PARAPHRASE_ABSTAIN_CASES)
 
 
+def _confusion_labels(confusion: dict[str, dict[str, int]]) -> list[str]:
+    labels = set(confusion)
+    for row in confusion.values():
+        labels.update(row)
+    return sorted(labels)
+
+
+def render_confusion(confusion: dict[str, dict[str, int]]) -> list[str]:
+    """渲染混淆矩阵：行=真值，列=预测；另给出「错误去向」排序表。
+
+    全矩阵在类别数 <= 15 时输出，否则只输出错误去向，避免报告横向爆炸。
+    """
+    if not confusion:
+        return []
+    labels = _confusion_labels(confusion)
+    pairs = [(g, p, n) for g, row in confusion.items()
+             for p, n in row.items() if p != g]
+    pairs.sort(key=lambda x: (-x[2], x[0], x[1]))
+    lines = ["", "## 混淆矩阵（行=真值，列=预测）", ""]
+    if len(labels) <= 15:
+        lines.append("| 真值 \\ 预测 | " + " | ".join(labels) + " | 合计 |")
+        lines.append("|" + "---|" * (len(labels) + 2))
+        for gold in sorted(confusion):
+            row = confusion[gold]
+            cells = " | ".join(str(row.get(label, 0)) for label in labels)
+            lines.append(f"| {gold} | {cells} | {sum(row.values())} |")
+    else:
+        lines.append(f"- 标签数 {len(labels)} 过多，仅输出错误去向（见下）")
+    lines += ["", "## 错误去向（真值 → 预测）", ""]
+    if pairs:
+        lines += ["| 真值 → 预测 | 次数 |", "|---|---|"]
+        for gold, pred, n in pairs:
+            lines.append(f"| {gold} → {pred} | {n} |")
+    else:
+        lines.append("- 无")
+    return lines
+
+
 def render(rep: dict, min_precision: float, min_accuracy: float) -> str:
     lines = [f"# 意图评测报告（layer={rep['layer']}）", ""]
     lines.append(f"- 样本数：{rep['total']}")
     lines.append(f"- 命中：{rep['correct']}（accuracy={rep['accuracy']}）")
-    lines.append(f"- 弃权：{rep['abstain']}（abstain_rate={rep['abstain_rate']}）")
+    if rep["layer"] == "vector":
+        lines.append(f"- 弃权：{rep['abstain']}（abstain_rate={rep['abstain_rate']}）")
+    else:
+        expected = rep["abstain_ok"] + len(rep["wrong_accept"])
+        lines.append(f"- 应弃权 {expected} 条：正确弃权 {rep['abstain_ok']}，"
+                     f"错误放行 {len(rep['wrong_accept'])}")
+    top_pairs = sorted(
+        ((g, p, n) for g, row in (rep.get("confusion") or {}).items()
+         for p, n in row.items() if p != g),
+        key=lambda x: (-x[2], x[0], x[1]))[:3]
+    if top_pairs:
+        lines.append("- 主要混淆：" + "，".join(f"{g}→{p}({n})" for g, p, n in top_pairs))
     if rep["layer"] == "vector":
         lines.append(f"- 应弃权且正确弃权：{rep['abstain_ok']}")
         lines.append(f"- 错误放行（应弃权却被 accepted）：{len(rep['wrong_accept'])}")
@@ -129,6 +222,7 @@ def render(rep: dict, min_precision: float, min_accuracy: float) -> str:
     for intent, m in sorted(rep["metrics"].items()):
         lines.append(f"| {intent} | {m['tp']} | {m['fp']} | {m['fn']} | "
                      f"{m['precision']} | {m['recall']} | {m['f1']} |")
+    lines += render_confusion(rep.get("confusion") or {})
     lines += ["", "## 逐条结果", "", "| 问题 | 真值 | 预测 | 结果 |", "|---|---|---|---|"]
     for d in rep["details"]:
         lines.append(f"| {d['q']} | {d['gold']} | {d['pred']} | "
@@ -159,6 +253,10 @@ def gate(rep: dict, min_precision: float, min_accuracy: float,
                 problems.append(
                     f"改写集存在 {len(extra['wrong_accept'])} 条错误放行（必须为 0）")
     else:
+        # 规则/LLM 层同样禁止「该弃权却给出高置信意图」：这类错误会被直接拿去做工具调用
+        if rep["wrong_accept"]:
+            problems.append(
+                f"存在 {len(rep['wrong_accept'])} 条错误放行（该弃权却给出确定意图，必须为 0）")
         if rep["accuracy"] < min_accuracy:
             problems.append(f"accuracy={rep['accuracy']} < {min_accuracy}")
     return problems

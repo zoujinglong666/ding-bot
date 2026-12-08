@@ -124,6 +124,55 @@ PARAPHRASE_CASES: list[dict] = [
     {"q": "分页参数在 PlusTable 里怎么设置", "intent": "code_qa"},
 ]
 
+# 范围黄金集：验证 intent_layer._infer_scope 的判定口径。
+# 重点覆盖「我的 + 部门类名词」——修复前会被误判成 self（P26）。
+SCOPE_CASES: list[dict] = [
+    {"q": "我的部门有多少人", "scope": "dept", "intent": "dept_members",
+     "note": "我的+部门，宾语是部门；曾误判 self"},
+    {"q": "我自己部门有哪些人", "scope": "dept", "intent": "dept_members",
+     "note": "我自己+部门，曾误判 self"},
+    {"q": "我本人的部门在几楼", "scope": "dept", "intent": "self_attribute",
+     "note": "我本人+部门"},
+    {"q": "我们部门的产品经理是谁", "scope": "dept", "intent": "role_members"},
+    {"q": "我的团队有多少人", "scope": "dept", "intent": "dept_members"},
+    {"q": "我的主管是谁", "scope": "self", "intent": "leader",
+     "note": "所属关系不是部门宾语，仍是 self"},
+    {"q": "我的工号是多少", "scope": "self", "intent": "self_attribute"},
+    {"q": "我的联系方式发我", "scope": "self", "intent": "contact_info"},
+    {"q": "群里几个人", "scope": "group", "intent": "group_members"},
+    {"q": "本群有多少人", "scope": "group", "intent": "group_members"},
+    {"q": "全集团多少人", "scope": "org", "intent": "whole_org"},
+    {"q": "全公司有多少人", "scope": "org", "intent": "whole_org"},
+    {"q": "研发中心有多少人", "scope": "dept", "intent": "dept_members"},
+    {"q": "去网上查一下王五", "scope": "external", "intent": "web_search"},
+    {"q": "今天谁发言最多", "scope": "group", "intent": "speaker_stats",
+     "note": "无显式范围词，按意图常量兜底 group"},
+    {"q": "我们公司有几个女运维", "scope": "org", "intent": "role_members",
+     "note": "岗位+性别筛选，范围仍是全公司"},
+    {"q": "分析一下陈潘的性格画像", "scope": "unknown", "intent": "person_profile",
+     "note": "人级画像，不涉及组织范围"},
+]
+
+# 非向量层的弃权样本（层专属，不能套用 expect_abstain 的向量语义）：
+# - rule：危险输入应落到 general，而不是给出一个会被直接拿去查工具的高置信意图；
+# - llm：应以 need_clarify 收口（需要模型额度，CI 不跑）。
+# 全集团谁发言最多 等范围冲突，对 llm 而言「理解成 speaker_stats + scope=org」
+# 才是正确的，不能要求它弃权，所以只对 rule 生效。
+RULE_ABSTAIN_Q = frozenset({
+    "全集团谁发言最多",
+    "全公司谁发言最多",
+    "集团里谁说话最多",
+    "全集团谁最活跃",
+    "今天谁没发言最多",
+    "把 develop 合并到 uat",
+    "test构建",
+})
+
+LLM_ABSTAIN_Q = frozenset({
+    "今天谁没发言最多",
+    "他们的联系方式发我",
+})
+
 # 改写对抗集：改写后仍必须弃权（防止 embedding 泛化过头）
 PARAPHRASE_ABSTAIN_CASES: list[dict] = [
     {"q": "全集团谁聊得最嗨", "intent": "speaker_stats", "expect_abstain": True},

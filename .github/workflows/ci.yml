@@ -54,6 +54,12 @@ jobs:
       - name: Gate - task dataset
         run: python -X utf8 evals/task_dataset.py --check
 
+      - name: Gate - label dataset
+        run: python -X utf8 evals/check_labels.py
+
+      - name: Gate - rule confidence vs measurement
+        run: python -X utf8 evals/check_confidence.py
+
       - name: Gate - prompt baseline
         run: python -X utf8 evals/prompt_baseline.py --check
 
@@ -77,6 +83,11 @@ jobs:
           python -X utf8 -m unittest discover -s tests -p test_worker_and_security.py -v
           python -X utf8 -m unittest discover -s tests -p test_runtime_state.py -v
           python -X utf8 -m unittest discover -s tests -p test_history_io.py -v
+          python -X utf8 -m unittest discover -s tests -p test_intent_scope.py -v
+          python -X utf8 -m unittest discover -s tests -p test_evals_confusion.py -v
+          python -X utf8 -m unittest discover -s tests -p test_rule_confidence.py -v
+          python -X utf8 -m unittest discover -s tests -p test_intent_routing_badcase.py -v
+          python -X utf8 -m unittest discover -s tests -p test_leave_agent.py -v
 
       - name: Gate - verified evidence tests
         run: python -X utf8 tests/run_verified.py --quiet --report tests/verified_report.md

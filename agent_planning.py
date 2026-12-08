@@ -71,6 +71,9 @@ PLANNER_SYSTEM = (
     "不要只读前 320 行；禁止用 search_web 或凭记忆编造 API，回答必须给出真实文件路径并注明基于 test 分支代码\n"
     "- 问「X是谁/什么职位/哪个部门/是不是老板」：先查 X 的档案再回答，不要当成「X的主管」问题；"
     "普通成员只能用 search_contact 查他人公开信息\n"
+    "- 用户要「分析/评价/看看某人的性格、画像、人设、沟通/做事风格」：这是基于本群聊天记录的行为观察，"
+    "必须先用 search_chat{keyword:该人名, days:30} 拉取其在群里的发言，再根据原话总结并附证据；"
+    "禁止用 user_detail 的职位/部门/主管代替，也不要在没拿到发言时编造性格\n"
     "- 涉及两个及以上人名/关键词（如「我和陈潘的对话」）时，拆成多个 search_chat 步骤分别查，再统一总结\n"
     "- 查「最近/上一条/刚才」的群消息：search_chat 的 keyword 用对方姓名，days 用 1；普通最近记录 days=7\n"
     "- 用户说「我/我的」时，user_detail 不传参数\n"
@@ -106,9 +109,9 @@ PLANNER_SYSTEM = (
 PLANNER_TOOL_HINTS = {
     "search_drive": '查钉盘/文档空间文件；参数 query（文件名关键词）',
     "read_doc": '读在线文档正文；参数 node（nodeId）',
-    "search_chat": '查群消息；参数 keyword、days。统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论',
-    "search_contact": '查人/部门成员/某职位的人；参数 name、dept 或 role',
-    "user_detail": '查档案/部门/职位/直属主管；参数 name 或 user_id；不传=提问者本人',
+    "search_chat": '查群消息；参数 keyword、days。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论',
+    "search_contact": '查人/部门成员/某职位的人；参数 name、dept 或 role。只用于身份/组织信息，不用于性格/画像/行为评价',
+    "user_detail": '查档案/部门/职位/直属主管；参数 name 或 user_id；不传=提问者本人。只用于身份/组织信息，不用于性格/画像/群聊行为分析',
     "search_calendar": '查日程；参数 days',
     "search_minutes": '查会议纪要；参数 query、days',
     "read_minutes": '读纪要摘要与行动项；参数 id',

@@ -163,15 +163,25 @@ SELF_LEADER_RE = re.compile(r"我(?:的)?(?:直属)?(?:主管|上级|领导|老�
 OTHER_LEADER_RE = re.compile(
     r"(?:查一下|查查|请问|帮我查)?\s*([\u4e00-\u9fa5A-Za-z·（）()]{2,10})\s*的\s*"
     r"(?:直属)?(?:主管|上级|领导|老板|上司|部门负责人|汇报线)")
+# 「周九上司是谁」这种省略「的」的口语；只认上司/汇报线，避免把
+# 「研发中心负责人」这类岗位+部门短语误判成汇报线查询。
+OTHER_LEADER_BARE_RE = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,8})\s*(?:上司|汇报线)\s*(?:是谁|是哪位|是哪个|是啥|呢)?")
 PROFILE_RE = re.compile(
-    r"(?:查一下|查查|请问|帮我查|帮我看看)?\s*([\u4e00-\u9fa5A-Za-z·（）()]{2,10})\s*"
-    r"(?:是谁|是什么人|是干什么的|什么职位|哪个部门|什么部门|"
+    r"(?:查一下|查查|请问|帮我查|帮我看看)?\s*([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*"
+    r"(?:是谁|是什么人|是干什么的|是什么职位|是什么岗位|什么职位|什么岗位|"
+    r"哪个部门|什么部门|的部门是哪个|的部门是什么|在哪个部门|"
     r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
     r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗)")
+# 「某人是不是高管」：先于职位集合判定，避免「孙二是不是高管」被答成高管名单
+_PERSON_TITLE_Q_RE = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是)\s*"
+    r"(?:老板|领导|主管|负责人|高管|高层|管理层)\s*吗?")
 LEADER_BLOCK_WORDS = ("文档", "表格", "日程", "会议", "提醒", "视频", "图片", "群消息", "纪要")
 GENERIC_PERSON_WORDS = ("部门", "公司", "团队", "我们", "大家", "谁", "哪", "这个", "那个",
                         "主管", "老板", "领导", "上级", "负责人", "同事",
-                        "高管", "高层", "管理层", "领导班子")
+                        "高管", "高层", "管理层", "领导班子", "群主", "群管理员", "管理员",
+                        "全员", "所有人")
 _BAD_NAME_CHARS = set("是不的了吗呢吧啊谁哪什怎为这那我你他她它咱")
 
 
@@ -191,6 +201,12 @@ CHITCHAT_RE = re.compile(
     r"^(你好|您好|hi|hello|在吗|在不在|谢谢|感谢|多谢|早上好|中午好|下午好|晚上好|晚安|再见|拜拜|"
     r"哈+|嗯+|哦+|ok|好的|收到)[!！。,.，~～\s]*$", re.I)
 CREATIVE_RE = re.compile(r"(画|绘制|生成|做).{0,8}(图|图片|海报|插画|视频|表情包)")
+# 社交表达：吐槽/调侃/玩笑/轻松评价。这类请求要的是情绪表达，不是查档案；
+# 机制层据此禁止 search_contact/user_detail，避免模型误判后拿人名搜通讯录当素材。
+SOCIAL_EXPRESSION_RE = re.compile(
+    r"(吐槽|调侃|开涮|开玩笑|逗一逗|奚落|揶揄|"
+    r"说说.{0,12}(可笑|搞笑|有趣|槽点)|"
+    r"(可笑|搞笑|有趣|槽点).{0,12}(之处|地方|点))")
 
 
 def _planner_needed(question: str) -> bool:
@@ -204,17 +220,55 @@ def _planner_needed(question: str) -> bool:
 
 
 # 职位查询：「行政主管是谁 / 谁是HRBP / 有哪些前端工程师」是查岗位，不是查人名
-_ROLE_TOKEN = (r"(?:HRBP|HR|CEO|CTO|CFO|COO|CPO|董事长|总裁|副总裁|总经理|副总经理|"
-               r"总监|经理|主管|负责人|组长|队长|工程师|专员|助理|顾问|设计师|会计|出纳|法务)")
+_ROLE_TOKEN_BASE = (r"HRBP|HR|CEO|CTO|CFO|COO|CPO|董事长|总裁|副总裁|总经理|副总经理|"
+                    r"总监|经理|主管|负责人|组长|队长|工程师|专员|助理|顾问|设计师|会计|出纳|法务|"
+                    r"运维|分析师")
+_ROLE_TOKEN = r"(?:" + _ROLE_TOKEN_BASE + r")"
+# 数量句式里「前端/后端」等口语岗位简称也算：有几个女前端 / 有多少后端
+_ROLE_TOKEN_COUNT = r"(?:" + _ROLE_TOKEN_BASE + r"|前端|后端)"
 _ROLE_PHRASE = r"(?:高级|资深|首席|执行|副)?[\u4e00-\u9fa5A-Za-z/·]{0,12}?" + _ROLE_TOKEN
+_ROLE_COUNT_PHRASE = (r"(?:高级|资深|首席|执行|副)?[\u4e00-\u9fa5A-Za-z/·]{0,12}?"
+                      + _ROLE_TOKEN_COUNT)
 _ROLE_Q_WHO = re.compile(
-    r"(?:谁是|哪位是|哪几位是|哪些人是|有哪些人?(?:是)?|有谁(?:是)?)\s*("
+    r"(?:谁是|哪位是|哪几位是|哪些人是|有哪些人?(?:是)?|有哪几个|有哪几位|有谁(?:是)?)\s*("
     + _ROLE_PHRASE + r")")
+# 语序反过来：「产品经理有哪几位 / 有哪几个UI设计师」——岗位在前，数量/人问在后
+_ROLE_Q_POST = re.compile(
+    r"(" + _ROLE_PHRASE + r")\s*(?:有哪几位|有哪几个|有哪几位人?|有哪些人?|有谁)")
+# 「谁在做运维 / 谁负责招聘」
+_ROLE_Q_ACT = re.compile(r"谁在(?:做|负责|干|管)\s*(" + _ROLE_PHRASE + r")")
+# 数量在前、岗位在后：「我们公司有几个女运维 / 有多少个前端工程师 / 几名测试专员」
+# 修复前这类句式全落 general，LLM 又容易被「我们公司」带偏成 whole_org，
+# 最终答成「全集团 710 人」的部门人数，完全答非所问（实测 badcase）。
+_ROLE_Q_COUNT = re.compile(
+    r"(?:有哪几个|有哪几位|有几个|有几位|有多少个|有多少位|有多少名|有多少|"
+    r"多少个|多少位|多少名|几个|几位|几名|多少)\s*"
+    r"(?:男|女)?\s*(" + _ROLE_COUNT_PHRASE + r")")
 _ROLE_Q_IS = re.compile(
     r"(?:^|[，。；\s]|帮我查一下|查一下|请问|公司|我们|咱们|集团)\s*("
     + _ROLE_PHRASE + r")\s*(?:是谁|是哪位|是哪几位|有谁|有哪些人?|都是谁|分别是谁)")
 _ROLE_PREFIX_STRIP = re.compile(
     r"^(?:公司|我们|咱们|集团|现任|目前|现在|请问|帮我查一下|查一下|谁知道|谁清楚|知道|这个|那个|这位|那位|的)+")
+
+
+def _extract_role_count_query(question: str) -> tuple[str, str]:
+    """识别「数量 + [男/女] + 岗位」：返回 (岗位, 性别)。
+
+    性别是筛选条件，不是岗位名的一部分；必须单独进 slots，
+    否则下游会拿「女运维」当岗位名去通讯录里搜，搜不到。
+    """
+    q = (question or "").strip()
+    if not q or len(q) > 60:
+        return "", ""
+    m = _ROLE_Q_COUNT.search(q)
+    if not m:
+        return "", ""
+    role = _ROLE_PREFIX_STRIP.sub("", m.group(1).strip()).strip("的 ")
+    role = re.sub(r"^(?:男|女)", "", role).strip()
+    if not role:
+        return "", ""
+    gm = re.search(r"(男|女)", m.group(0))
+    return role[:20], (gm.group(1) if gm else "")
 
 
 def _extract_role_query(question: str) -> str:
@@ -224,7 +278,8 @@ def _extract_role_query(question: str) -> str:
         return ""
     if SELF_LEADER_RE.search(q) or OTHER_LEADER_RE.search(q):
         return ""
-    m = _ROLE_Q_WHO.search(q) or _ROLE_Q_IS.search(q)
+    m = _ROLE_Q_WHO.search(q) or _ROLE_Q_POST.search(q) or _ROLE_Q_ACT.search(q) \
+        or _ROLE_Q_COUNT.search(q) or _ROLE_Q_IS.search(q)
     if not m:
         return ""
     role = _ROLE_PREFIX_STRIP.sub("", m.group(1).strip()).strip("的 ")
@@ -362,8 +417,8 @@ _DEPT_MEMBERS_RE = re.compile(
     r"(?:有(?:哪些|谁|多少(?:个)?人|几(?:个)?人)|的?成员|的人|人员|都有谁|都有哪些人)")
 # 提问者自身属性：「我的部门是什么 / 我在哪个部门 / 我的工号」
 SELF_ATTR_RE = re.compile(
-    r"(?:我|本人)\s*(?:的|是|在)?\s*(?:什么|哪个|哪一个)?\s*"
-    r"(部门|职位|岗位|工号|角色|身份|直属主管|主管|上级|领导|汇报线|联系方式|邮箱|电话)")
+    r"(?:我|本人)\s*(?:的|是|在|所在)?\s*(?:什么|哪个|哪一个)?\s*"
+    r"(部门|职位|岗位|职级|级别|工号|角色|身份|直属主管|主管|上级|领导|汇报线|联系方式|邮箱|电话)")
 # 汇报关系判断：「王五是不是我的上级 / 我是不是王五的上级」
 _RELATION_RE = re.compile(
     r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是|算不算)\s*"
@@ -371,6 +426,10 @@ _RELATION_RE = re.compile(
 _RELATION_RE2 = re.compile(
     r"(?:我|你|他|她)\s*(?:是不是|是|算不算)\s*"
     r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:的)?\s*(?:直属)?(?:上级|主管|领导|下属|老板)")
+# 第三人称对第三人称：「赵六是不是王五的上司」
+_RELATION_RE3 = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是|算不算)\s*"
+    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:的)?\s*(?:直属)?(?:上级|主管|领导|下属|老板|上司)")
 
 
 def _extract_dept_query(question: str) -> str:
@@ -416,6 +475,48 @@ def _fallback_multi_tasks(question: str) -> list[str]:
     return []
 
 
+_CONTACT_KEYWORDS = re.compile(r"(联系方式|联系电话|手机号|手机|电话|邮箱)")
+_CONTACT_CUES = re.compile(
+    r"(他|她|他们|她们|同事|高管|名单|上面|刚才|的|发我|给我|是多少|是什么)")
+
+
+def _looks_like_contact_query(q: str) -> bool:
+    """是否在问某人的联系方式：必须同时有联系方式名词 + 指向某人的线索。"""
+    return bool(_CONTACT_KEYWORDS.search(q or "") and _CONTACT_CUES.search(q or ""))
+
+
+# 规则层置信度：由评测集实测精度换算，不再手写 0.92/0.95/0.98。
+# 取值 = Laplace 平滑精度 (tp+1)/(tp+fp+2)：样本越少越保守，避免 12 条全中的
+# 意图被写成 1.0 而跳过范围冲突澄清。生成/校验见 evals/measure_rule_confidence.py
+# 与 evals/check_confidence.py（CI 会拦截「改了规则却没同步置信度」）。
+RULE_CONFIDENCE: dict[str, float] = {
+    # —— 有评测支撑（evals/run_evals.py --layer rule）——
+    "contact_info": 0.93,
+    "dept_members": 0.93,
+    "executives": 0.93,
+    "group_members": 0.88,
+    "leader": 0.93,
+    "person_profile": 0.93,
+    "relationship": 0.93,
+    "role_members": 0.94,
+    "self_attribute": 0.92,
+    # —— 未纳入规则层评测集，沿用保守默认（新增评测后请改由实测生成）——
+    "multi_task": 0.9,
+    "web_search": 0.95,
+    "document_qa": 0.9,
+}
+# 上面三个不在规则层评测集里（multi_task/web_search 依赖输入形态，
+# document_qa 依赖文档链接），保留人工设定的保守值；对账脚本会跳过它们。
+UNMEASURED_RULE_INTENTS = frozenset({"multi_task", "web_search", "document_qa"})
+# 表里没有的意图一律按「未实测」处理，不冒充高置信。
+_DEFAULT_RULE_CONFIDENCE = 0.7
+
+
+def _rule_conf(intent: str) -> float:
+    """取规则层实测置信度；未实测的意图走保守默认。"""
+    return RULE_CONFIDENCE.get(intent, _DEFAULT_RULE_CONFIDENCE)
+
+
 def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dict:
     """统一意图层：先定意图和槽位，再交给对应处理器。
 
@@ -430,56 +531,81 @@ def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dic
     tasks = _fallback_multi_tasks(q)
     if len(tasks) >= 2:
         return {"intent": "multi_task", "slots": {"subtasks": tasks},
-                "confidence": 0.9, "source": "rule"}
+                "confidence": _rule_conf("multi_task"), "source": "rule"}
     if _looks_like_web_search(q):
-        return {"intent": "web_search", "slots": {}, "confidence": 0.95, "source": "rule"}
+        return {"intent": "web_search", "slots": {},
+                "confidence": _rule_conf("web_search"), "source": "rule"}
     if (re.search(r"(群里|本群|当前群|这个群).{0,8}(几人|几个人|多少人|人数|有谁|成员)", q)
             and not re.search(r"(没发言|潜水|未冒泡|红包)", q)):
-        return {"intent": "group_members", "slots": {}, "confidence": 0.92, "source": "rule"}
+        return {"intent": "group_members", "slots": {},
+                "confidence": _rule_conf("group_members"), "source": "rule"}
+    # 联系方式先于职位集合：「高管的联系电话」问的是联系方式，不是高管名单
+    if _looks_like_contact_query(q):
+        return {"intent": "contact_info", "slots": {},
+                "confidence": _rule_conf("contact_info"), "source": "rule"}
     m = _RELATION_RE.search(q)
     if m and _plausible_person_name(m.group(1).strip()):
         return {"intent": "relationship",
                 "slots": {"person": m.group(1).strip(), "direction": "target_is_asker_leader"},
-                "confidence": 0.95, "source": "rule"}
+                "confidence": _rule_conf("relationship"), "source": "rule"}
     m = _RELATION_RE2.search(q)
     if m and _plausible_person_name(m.group(1).strip()):
         return {"intent": "relationship",
                 "slots": {"person": m.group(1).strip(), "direction": "asker_is_target_leader"},
-                "confidence": 0.95, "source": "rule"}
-    m = TITLE_CLASS_RE.search(q)
-    if m:
-        return {"intent": "executives", "slots": {"category": m.group(1)},
-                "confidence": 0.93, "source": "rule"}
+                "confidence": _rule_conf("relationship"), "source": "rule"}
+    m = _RELATION_RE3.search(q)
+    if m and _plausible_person_name(m.group(1).strip()) \
+            and _plausible_person_name(m.group(2).strip()):
+        return {"intent": "relationship",
+                "slots": {"person": m.group(1).strip(), "person_b": m.group(2).strip(),
+                          "direction": "peer_compare"},
+                "confidence": _rule_conf("relationship"), "source": "rule"}
     if SELF_LEADER_RE.search(q):
         return {"intent": "leader", "slots": {"target": "本人"},
-                "confidence": 0.98, "source": "rule"}
+                "confidence": _rule_conf("leader"), "source": "rule"}
+    role, gender = _extract_role_count_query(q)
+    if not role:
+        role = _extract_role_query(q)
+    if role:
+        slots = {"role": role}
+        if gender:
+            slots["gender"] = gender
+        return {"intent": "role_members", "slots": slots,
+                "confidence": _rule_conf("role_members"), "source": "rule"}
     m = OTHER_LEADER_RE.search(q)
     if m and _plausible_person_name(m.group(1).strip()):
         return {"intent": "leader", "slots": {"target": m.group(1).strip()},
-                "confidence": 0.96, "source": "rule"}
-    role = _extract_role_query(q)
-    if role:
-        return {"intent": "role_members", "slots": {"role": role},
-                "confidence": 0.95, "source": "rule"}
-    dept = _extract_dept_query(q)
-    if dept:
-        return {"intent": "dept_members", "slots": {"dept": dept},
-                "confidence": 0.95, "source": "rule"}
-    attr = SELF_ATTR_RE.search(q)
-    if attr:
-        return {"intent": "self_attribute", "slots": {"attribute": attr.group(1)},
-                "confidence": 0.94, "source": "rule"}
-    if re.search(r"(联系方式|联系电话|手机号|手机|电话|邮箱)", q) and re.search(
-            r"(他|她|他们|她们|同事|高管|名单|上面|刚才|的)", q):
-        return {"intent": "contact_info", "slots": {}, "confidence": 0.88, "source": "rule"}
-    doc_query = _extract_doc_query(q)
-    if doc_query and _is_doc_link_request(q):
-        return {"intent": "document_qa", "slots": {"doc": doc_query},
-                "confidence": 0.9, "source": "rule"}
+                "confidence": _rule_conf("leader"), "source": "rule"}
+    m = OTHER_LEADER_BARE_RE.search(q)
+    if m and _plausible_person_name(m.group(1).strip()):
+        return {"intent": "leader", "slots": {"target": m.group(1).strip()},
+                "confidence": _rule_conf("leader"), "source": "rule"}
+    # 具体某人 + 「是不是高管」先判 person_profile，再判高管集合，
+    # 否则「孙二是不是高管」会被 executives 抢先（答成高管名单）。
+    m = _PERSON_TITLE_Q_RE.search(q)
+    if m and _plausible_person_name(m.group(1).strip()):
+        return {"intent": "person_profile", "slots": {"target": m.group(1).strip()},
+                "confidence": _rule_conf("person_profile"), "source": "rule"}
+    m = TITLE_CLASS_RE.search(q)
+    if m:
+        return {"intent": "executives", "slots": {"category": m.group(1)},
+                "confidence": _rule_conf("executives"), "source": "rule"}
     m = PROFILE_RE.search(q)
     if m and _plausible_person_name(m.group(1).strip()):
         return {"intent": "person_profile", "slots": {"target": m.group(1).strip()},
-                "confidence": 0.92, "source": "rule"}
+                "confidence": _rule_conf("person_profile"), "source": "rule"}
+    dept = _extract_dept_query(q)
+    if dept:
+        return {"intent": "dept_members", "slots": {"dept": dept},
+                "confidence": _rule_conf("dept_members"), "source": "rule"}
+    attr = SELF_ATTR_RE.search(q)
+    if attr:
+        return {"intent": "self_attribute", "slots": {"attribute": attr.group(1)},
+                "confidence": _rule_conf("self_attribute"), "source": "rule"}
+    doc_query = _extract_doc_query(q)
+    if doc_query and _is_doc_link_request(q):
+        return {"intent": "document_qa", "slots": {"doc": doc_query},
+                "confidence": _rule_conf("document_qa"), "source": "rule"}
     return {"intent": "general", "slots": {}, "confidence": 0.5, "source": "fallback"}
 
 
@@ -558,7 +684,7 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 - whole_org：查整个集团/全公司/全员的人数或名单
 - group_members：查当前群是什么群、群里有谁、群里几个人、本群人数
 - web_search：要求联网搜索实时或外部信息
-- chitchat：寒暄
+- chitchat：寒暄、闲聊、吐槽、调侃、开玩笑、情绪表达、基于已有印象的轻松评价
 - general：其他
 
 # 判断要点
@@ -572,6 +698,8 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 0-7. 问候/祝福语必须在 slots.time_of_day 给出 morning/noon/evening/night/unknown：夜幕/星光/静谧的夜/好梦/晚安/夜里判 night；早安/清晨/朝阳/早上好判 morning；早晚词同时出现以夜间意象为准判 night。
 0-8. 问「谁发言最多/发言量排名/每个人发言几条/今天发言量」一律 speaker_stats，绝不能判 unspoken。
 0-9. evidence 必须给 1~3 条，quote 逐字取自 current_input 或 recent_context；competing_intents 至少列出被你排除的 1 个意图及理由（没有竞争意图时给空数组）。
+0-10. 「吐槽/调侃/评价一下某人」「说说某人的可笑之处」「开个玩笑」是 chitchat，不是 general，也不是 person_profile：用户要的是轻松表达，不是档案资料。plan 必须为空，禁止把人名填进 person/target 后去查通讯录（那是答非所问）。只有明确要职位/部门/主管/联系方式时才走 person_profile/contact_info。
+0-11. 「分析一下某人的性格/画像/人设」「根据聊天记录看看某人是什么样的人」是 person_profile，但**回答必须基于群聊发言**，不是通讯录：target_name 填那个人名；这类问题禁止把答案做成职位/部门/主管卡片，plan 应指向检索本群聊天记录。若没有明确人名，先 ask_clarify。
 1. 「行政主管是谁」是 role_members；「高管有哪些」是 executives。
 2. 高管/管理层要给出 criteria.include 与 criteria.exclude：包含董事长、总裁、总经理、副总经理、CEO/CTO/CFO/COO、总监；排除助理、秘书、专员、主管、组长、实习生。
 3. answer_shape：list / count / yes_no / profile / relationship / advice / text / action。
@@ -652,7 +780,10 @@ INTENT_TOOLS: dict[str, set[str]] = {
                "approval_detail"},
     "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
     "contact_info": {"search_contact", "user_detail", "list_group_members"},
-    "person_profile": {"search_contact", "user_detail", "list_group_members", "memory_search"},
+    "person_profile": {"search_contact", "user_detail", "list_group_members",
+                       # 画像/性格类问题必须能读到群聊发言：只给通讯录工具会把
+                       # 「分析某人的性格画像」答成职位卡（实测 badcase）。
+                       "search_chat", "read_message_thread", "memory_search"},
     "role_members": {"search_contact", "list_group_members"},
     "dept_members": {"search_contact", "list_group_members"},
     "group_members": {"list_group_members"},
@@ -669,8 +800,11 @@ INTENT_TOOLS: dict[str, set[str]] = {
     "minutes": {"search_minutes", "read_minutes"},
     "web_search": {"search_web"},
     "chitchat": {"memory_search", "search_chat", "search_web"},
+    # general 是兜底桶，不开放 search_contact：真正查人的请求会判
+    # person_profile/contact_info/role_members，靠 general 兜底查人只会答非所问
+    # （如「吐槽一下某人」被误判 general 后去搜通讯录当素材）。
     "general": {"memory_search", "search_web", "search_chat", "read_message_thread",
-                "search_drive", "search_contact"},
+                "search_drive"},
 }
 INTENT_TOOL_MIN_CONF = float(os.getenv("INTENT_TOOL_MIN_CONF", "0.6"))
 # action 是最大的桶（私聊/构建/日程/待办/审批…），按问题里的动作词再收一层
@@ -689,7 +823,7 @@ _ACTION_TOOL_HINTS = (
 _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
-             "action", "branch", "source")
+             "action", "branch", "source", "gender")
 
 
 
@@ -900,6 +1034,15 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
     if not intent_from_model:
         print(f"[INTENT] 非法意图名 {intent!r}，降级规则初判 {fallback['intent']!r}")
         intent = fallback["intent"]
+    # 岗位+人数查询不能被「我们公司」带偏成 whole_org：它问的是「符合岗位/
+    # 性别条件的人有几个」，whole_org 只会答成全公司总人数（实测 badcase：
+    # 「我们公司有几个女运维」被答成「全集团 710 人」的部门明细）。
+    # 规则能确定识别时强制纠正，模型的高置信也要让位。
+    role_guard, gender_guard = _extract_role_count_query(question)
+    if role_guard and intent in ("whole_org", "general"):
+        print(f"[INTENT] 岗位人数查询纠正 {intent!r} -> role_members"
+              f"（role={role_guard} gender={gender_guard or '不限'}）")
+        intent = "role_members"
     raw_slots = obj.get("slots") if isinstance(obj.get("slots"), dict) else {}
     slots = {}
     for k in _SLOT_KEYS:
@@ -926,6 +1069,11 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
     if intent == fallback["intent"]:
         for k, v in fallback.get("slots", {}).items():
             slots.setdefault(k, v)
+    # 岗位人数守卫：即使模型漏填 role/gender，也用原文补上，避免下游按空岗位查
+    if role_guard:
+        slots.setdefault("role", role_guard)
+        if gender_guard:
+            slots.setdefault("gender", gender_guard)
     criteria = obj.get("criteria") if isinstance(obj.get("criteria"), dict) else {}
     def terms(key):
         values = criteria.get(key, [])

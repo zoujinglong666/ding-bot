@@ -11,12 +11,17 @@ from dataclasses import dataclass
 SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
 
 _GROUP_CUES = re.compile(r"(本群|当前群|群里|群内|群成员|这个群|咱们群|本群成员)")
-_ORG_CUES = re.compile(r"(全集团|全公司|全员|整个集团|整个公司|集团全体)")
+_ORG_CUES = re.compile(r"(全集团|全公司|全员|整个集团|整个公司|集团全体|我们公司|咱们公司|我们集团|咱们集团|本公司)")
 # 只认「明确指向提问者本人」的措辞。
 # 裸「我」会把「我们公司有多少人」「帮我查一下公司多少人」判成 scope=self，
 # 覆盖模型/向量层给出的 org，导致路由正确却被强制澄清（实测复现）。
 # 「我们/帮我/我帮」等是动作或群体主语，不指向本人，一律不算 self。
 _SELF_CUES = re.compile(r"(我的|本人|我自己|我本人|我自己本人)")
+# 「我的/我们 + 部门类名词」：宾语是部门，scope 应是 dept 而不是 self。
+# 修复前 self 先于 dept 判定，导致「我的部门有多少人」被判成 self（实测复现）。
+_SELF_DEPT_RE = re.compile(
+    r"(?:我的|我们|咱们|咱|我自己|我本人|本人|我所在|本人所在|本)\s*(?:的)?\s*"
+    r"(?:部门|中心|事业部|团队|小组|组里|组|科|室)")
 _SELF_NEGATIVE = re.compile(r"(我们|帮我|我帮|给我|我看看|我查|我想|我要|我先)")
 _DEPT_CUES = re.compile(r"(部门|中心|事业部|研发|财务|人力资源|运营|供应链|采购|产品中心|数据信息)")
 _EXTERNAL_CUES = re.compile(r"(网上|联网|百度|谷歌|搜索|天气|股价|新闻)")
@@ -26,6 +31,7 @@ _INTENT_SCOPE = {
     "whole_org": "org",
     "dept_members": "dept",
     "unspoken": "group",
+    "speaker_stats": "group",
     "redpacket": "group",
     "group_owner": "group",
     "top_leader": "org",
@@ -127,12 +133,18 @@ def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) ->
        路由正确却被强制澄清（实测复现）。
     2. 无范围词时回退 goal，而「我的主管是谁」的 goal 常写成「查询…的部门」，
        会误判成 dept。
+
+    修复 3：self 之前先识别「我的/我们 + 部门类名词」——宾语是部门时 scope=dept。
+    self 判定只看「我的部门」会把部门查询判成本人查询，进而走错工具。
     """
     q = question or ""
     if _GROUP_CUES.search(q):
         return "group"
     if _ORG_CUES.search(q):
         return "org"
+    # 「我的部门 / 我们团队 / 我所在中心」：宾语是部门，不能因为「我的」判 self
+    if _SELF_DEPT_RE.search(q):
+        return "dept"
     if _self_cue_hit(q):
         return "self"
     if _DEPT_CUES.search(q):
