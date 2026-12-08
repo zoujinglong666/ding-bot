@@ -719,12 +719,16 @@ def _embed_fallback_safe() -> str:
     """把 embedding 后端强制关掉，验证降级路径仍然安全。"""
     from agent_core import embeddings
     from evals.dataset import GOLD_CASES
+    from evals.run_evals import _abstain_applies
     saved = embeddings.BACKEND
     try:
         embeddings.BACKEND = "none"
         embeddings.reset()
         semantic_router.reset_cache()
-        wrong = sum(1 for c in GOLD_CASES if c.get("expect_abstain")
+        # 白名单扩展后，原本要求向量层弃权的人簇样本已变为可安全放行；
+        # 只统计「仍然要求弃权」的样本，否则会把正确放行误判成错误放行。
+        wrong = sum(1 for c in GOLD_CASES
+                    if c.get("expect_abstain") and _abstain_applies(c, "vector")
                     and semantic_router.route(c["q"])["accepted"])
         base = semantic_router.route("今天谁发言最多")
         para = semantic_router.route("今天谁聊得最嗨")

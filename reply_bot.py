@@ -80,6 +80,7 @@ from agent_core.triggers import (
 from agent_core.web_fetch import fetch_url
 from agent_core.verifier import redact_unsupported, verify_answer_evidence
 from agent_core.confidence import calibrate as calibrate_intent
+from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
 from agent_core.semantic_router import route as semantic_route
 from agent_core.semantic_router import warmup as semantic_router_warmup
 from agent_core.intent_source import is_trusted_source
@@ -2311,6 +2312,17 @@ def _apply_role_count_guard(question: str, intent: dict) -> dict:
     return fixed
 
 
+def _route_slots(question: str, intent: str) -> dict:
+    """向量命中时补齐槽位：统计类给时间，人簇复用规则层的零成本槽位抽取。"""
+    if intent in ("speaker_stats", "unspoken", "redpacket", "whole_org", "group_members"):
+        return {"time": "今天"}
+    if intent in EXPANDED_ROUTE_INTENTS:
+        rule = classify_intent(question)
+        if rule.get("intent") == intent:
+            return dict(rule.get("slots") or {})
+    return {}
+
+
 def _intent_from_route(question: str, vr: dict) -> dict:
     """把向量路由结果包装成与 classify_intent_llm 同构的意图字典。"""
     intent = str(vr.get("intent") or "general")
@@ -2327,9 +2339,7 @@ def _intent_from_route(question: str, vr: dict) -> dict:
         # slots 必须与快路径的门槛一致：maybe_answer_redpacket / maybe_answer_whole_org
         # 都是 `if not slots: return None`，空 slots 会让确定性快路径被静默跳过、
         # 白白退回 LLM。所有只读统计类意图都给出时间槽。
-        "slots": ({"time": "今天"}
-                  if intent in ("speaker_stats", "unspoken", "redpacket",
-                                "whole_org", "group_members") else {}),
+        "slots": _route_slots(question, intent),
         "answer_shape": "list" if listy else "text",
         "scope": ("org" if intent == "whole_org"
                   else "group" if intent in ("speaker_stats", "unspoken",

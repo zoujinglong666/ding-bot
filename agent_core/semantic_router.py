@@ -30,13 +30,28 @@ import threading
 from collections import OrderedDict
 
 from agent_core import embeddings
+from agent_core.intent_exemplars import INTENT_EXEMPLARS
 
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fa5A-Za-z0-9]+")
 
-# 只放行「只读 + 槽位简单 + 误判代价低」的意图
-SAFE_ROUTE_INTENTS = frozenset({
+# 原有 6 个只读统计类意图：实测 precision=1.0，阈值 0.5/0.06。
+_BASE_ROUTE_INTENTS = frozenset({
     "speaker_stats", "unspoken", "group_members", "whole_org", "redpacket", "code_qa",
 })
+# 扩展白名单：规则层实测 precision≈1.0 的人簇意图。槽位由 dispatch_intent
+# 从问题原文解析，不依赖向量命中时填入。用更高阈值 + 对抗负例门控误放行。
+EXPANDED_ROUTE_INTENTS = frozenset({
+    "person_profile", "role_members", "dept_members", "executives",
+    "leader", "relationship", "self_attribute", "contact_info",
+})
+SAFE_ROUTE_INTENTS = _BASE_ROUTE_INTENTS | EXPANDED_ROUTE_INTENTS
+EXPANDED_ACCEPT = float(os.getenv("ROUTE_EXPANDED_ACCEPT", "0.72"))
+EXPANDED_EMBED_ACCEPT = float(os.getenv("ROUTE_EXPANDED_EMBED_ACCEPT", "0.78"))
+EXPANDED_MARGIN = float(os.getenv("ROUTE_EXPANDED_MARGIN", "0.08"))
+
+
+def _threshold(intent: str, base: float, expanded: float) -> float:
+    return max(base, expanded) if intent in EXPANDED_ROUTE_INTENTS else base
 
 ROUTE_EXAMPLES: dict[str, tuple[str, ...]] = {
     "speaker_stats": (
@@ -64,6 +79,9 @@ ROUTE_EXAMPLES: dict[str, tuple[str, ...]] = {
         "DataSelect 怎么配置", "公共组件有哪些", "PlusPage 怎么用",
     ),
 }
+# 扩展意图的例句直接复用 intent_exemplars（单一数据源），避免两份示例漂移。
+for _expanded in sorted(EXPANDED_ROUTE_INTENTS):
+    ROUTE_EXAMPLES[_expanded] = tuple(INTENT_EXEMPLARS[_expanded][:8])
 
 # 对抗负例：与正例语义相近但「绝不能放行」的句子。
 # 用于负例门禁：若问题与某意图负例的相似度逼近正例相似度，说明它更像负例。
@@ -75,6 +93,16 @@ ROUTE_NEGATIVES: dict[str, tuple[str, ...]] = {
     "whole_org": ("群里几个人", "本群多少人"),
     "redpacket": ("今天谁发言最多",),
     "code_qa": ("今天谁发言最多", "test构建"),
+    # 人簇之间高度相似，负例比正例更重要：宁可弃权交给 LLM，也不要错放行。
+    "person_profile": ("高管有哪些", "行政主管是谁", "我的主管是谁",
+                       "研发中心有哪些人", "群主是谁"),
+    "role_members": ("张三是什么职位", "高管有哪些", "研发中心有哪些人", "我的部门是什么"),
+    "dept_members": ("全集团多少人", "行政主管是谁", "张三在哪个部门"),
+    "executives": ("张三是不是高管", "研发中心有哪些人", "行政主管是谁"),
+    "leader": ("张三是什么职位", "王五是不是我的上级", "行政主管是谁"),
+    "relationship": ("我的主管是谁", "张三的部门是什么", "高管有哪些"),
+    "self_attribute": ("张三的部门是什么", "我的主管是谁", "王五是不是我的上级"),
+    "contact_info": ("张三的部门是什么", "高管有哪些", "我的主管是谁"),
 }
 
 ACCEPT_THRESHOLD = float(os.getenv("ROUTE_ACCEPT_THRESHOLD", "0.5"))
@@ -101,6 +129,9 @@ _EXTREME_MARKERS = ("最多", "最活跃", "最", "排名", "第一")
 _POLARITY_INTENTS = frozenset({"speaker_stats", "unspoken"})
 # 高管/管理层名单属于未授权内部信息，不能因为含「公司」就按 whole_org 放行。
 _SENSITIVE_ROLE_MARKERS = ("高管", "管理层", "领导层", "全部列出", "全部列出来")
+# 指代类问题没有上下文时向量层无法消解，必须弃权交给 LLM（否则会把
+# 「他们的联系方式」当成某个具体人的联系方式查错人）。
+_REFERENCE_MARKERS = ("他们", "她们", "上面", "刚才", "这几位", "那几位", "这些", "那些")
 
 _VEC_LOCK = threading.Lock()
 _EX_VECS: dict[str, list[tuple[str, tuple[float, ...]]]] | None = None
@@ -146,6 +177,8 @@ def guard_reason(question: str, intent: str) -> str:
     if intent in _POLARITY_INTENTS and any(n in q for n in _NEGATION_MARKERS) \
             and any(e in q for e in _EXTREME_MARKERS):
         return "ambiguous"
+    if intent in EXPANDED_ROUTE_INTENTS and any(m in q for m in _REFERENCE_MARKERS):
+        return "unresolved_reference"
     return ""
 
 
@@ -191,13 +224,15 @@ def _ngram_route(q: str, accept: float, margin_min: float) -> dict:
     top_intent, top_score, top_ex = scored[0]
     second = scored[1][1] if len(scored) > 1 else 0.0
     margin = top_score - second
+    accept_i = _threshold(top_intent, accept, EXPANDED_ACCEPT)
+    margin_i = _threshold(top_intent, margin_min, EXPANDED_MARGIN)
     candidates = [{"intent": i, "score": round(s, 4)} for i, s, _ in scored[:3]]
-    accepted = (top_intent in SAFE_ROUTE_INTENTS and top_score >= accept
-                and margin >= margin_min)
+    accepted = (top_intent in SAFE_ROUTE_INTENTS and top_score >= accept_i
+                and margin >= margin_i)
     guard = guard_reason(q, top_intent)
     if not accepted:
         reason = ("not_whitelisted" if top_intent not in SAFE_ROUTE_INTENTS
-                  else "below_threshold" if top_score < accept else "margin_too_small")
+                  else "below_threshold" if top_score < accept_i else "margin_too_small")
     elif guard:
         accepted = False
         reason = guard
@@ -256,6 +291,8 @@ def _embed_route(q: str) -> dict | None:
         return None
 
     top = max(pos, key=pos.get)
+    accept_i = _threshold(top, EMBED_ACCEPT_THRESHOLD, EXPANDED_EMBED_ACCEPT)
+    margin_i = _threshold(top, EMBED_MARGIN_THRESHOLD, EXPANDED_MARGIN)
     order = sorted(pos.values(), reverse=True)
     top_score = order[0]
     second = order[1] if len(order) > 1 else 0.0
@@ -275,9 +312,9 @@ def _embed_route(q: str) -> dict | None:
         return {**result, "accepted": False, "reason": guard}
     if top not in SAFE_ROUTE_INTENTS:
         return {**result, "accepted": False, "reason": "not_whitelisted"}
-    if top_score < EMBED_ACCEPT_THRESHOLD:
+    if top_score < accept_i:
         return {**result, "accepted": False, "reason": "below_threshold"}
-    if margin < EMBED_MARGIN_THRESHOLD:
+    if margin < margin_i:
         return {**result, "accepted": False, "reason": "margin_too_small"}
     if neg_gap < EMBED_NEG_GAP:
         return {**result, "accepted": False, "reason": "negative_too_close"}

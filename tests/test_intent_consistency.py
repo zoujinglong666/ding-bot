@@ -20,7 +20,9 @@ from agent_core.intent_layer import (  # noqa: E402
     _FAST_PATH_INTENTS, _INTENT_SCOPE,
     _INTENT_TOOLS as LAYER_TOOLS,
 )
-from agent_core.semantic_router import ROUTE_EXAMPLES, SAFE_ROUTE_INTENTS  # noqa: E402
+from agent_core.semantic_router import (  # noqa: E402
+    EXPANDED_ROUTE_INTENTS, ROUTE_EXAMPLES, SAFE_ROUTE_INTENTS,
+)
 from agent_intent import INTENT_TOOLS  # noqa: E402
 import reply_bot as rb  # noqa: E402
 from reply_bot import OWNER_ONLY_TOOLS, TOOL_REGISTRY, WRITE_TOOLS  # noqa: E402
@@ -70,8 +72,9 @@ class TestWhitelistConsistency(unittest.TestCase):
         self.assertEqual(SAFE_ROUTE_INTENTS, set(ROUTE_EXAMPLES))
         # 有意设计：这两个意图要对真实消息取证，走 planner 而不是确定性快路径。
         # 锁定差值，防止以后新增/删除白名单时悄悄改变行为。
+        expanded_planner = EXPANDED_ROUTE_INTENTS - set(_FAST_PATH_INTENTS)
         self.assertEqual(SAFE_ROUTE_INTENTS - _FAST_PATH_INTENTS,
-                         PLANNER_ONLY_ROUTE_INTENTS)
+                         PLANNER_ONLY_ROUTE_INTENTS | expanded_planner)
 
     def test_chitchat_does_not_query_data(self) -> None:
         # 闲聊定义是「基于已有印象的轻松评价」，只保留记忆检索，
