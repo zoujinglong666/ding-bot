@@ -133,7 +133,10 @@ PLANNER_TOOL_HINTS = {
     "list_approvals": '查审批；参数 scope（pending/submitted/executed/cc）、keyword、days；仅管理员',
     "approval_detail": '读审批详情与当前待办任务；参数 instance_id',
     "handle_approval": '同意/拒绝审批；参数 instance_id、action（approve/reject）、task_id（可省）、remark；仅管理员',
-    "submit_leave": '发起请假审批；参数 leave_type、start、end、reason、agent（职务代理人）、hire_date、confirm（1=正式提交）；仅管理员',
+    "submit_leave": '发起请假审批；用户说「请假/休假/调休/病假/事假」时直接调用。'
+                    '参数 leave_type、start、end、reason、agent（职务代理人）、hire_date、confirm（1=正式提交）。'
+                    '字段不全就只传已知的，工具会追问并把已说过的记进草稿；'
+                    '用户补充「明天」「病假」这类短语时，原样作为参数调用即可，不要重复问类型/时间',
     "set_reminder": '定时提醒；参数 interval_minutes、times、text',
     "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）',
 }

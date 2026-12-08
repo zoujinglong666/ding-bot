@@ -270,6 +270,7 @@ from agent_intent import (
 from agent_planning import (
     PLANNER_SYSTEM, PLANNER_TOOL_HINTS,
 )
+from agent_core.intent_exemplars import format_exemplars
 from chat_analytics_tools import (
     CORRECTION_RE as CHAT_CORRECTION_RE, QUESTION_RE as MENTION_QUESTION_RE,
     extract_correction_hint, render_outsider_ranking,
@@ -1765,9 +1766,11 @@ TOOL_REGISTRY: dict[str, dict] = {
         "cache": None,
     },
     "submit_leave": {
-        "desc": "发起请假审批（先给方案，confirm=1 才正式提交；仅管理员）",
-        "params": {"leave_type": {"required": True, "type": "str"},
-                   "start": {"required": True, "type": "str"},
+        "desc": "发起请假审批：用户说要请假/休假/调休/病假/事假时调用，一句话就够；"
+                "先给方案，确认后 confirm=1 才正式提交（仅管理员）。字段不全时会追问，"
+                "不会重复问已经说过的信息；用户发来的病假条图片会自动附上",
+        "params": {"leave_type": {"required": False, "type": "str"},
+                   "start": {"required": False, "type": "str"},
                    "end": {"required": False, "type": "str"},
                    "reason": {"required": False, "type": "str"},
                    "agent": {"required": False, "type": "str"},
@@ -1775,7 +1778,10 @@ TOOL_REGISTRY: dict[str, dict] = {
                    # 这里显式声明，避免被当成幻觉参数留痕（实测 2026-12-08 事假提交）。
                    "agent_override": {"required": False, "type": "str"},
                    "hire_date": {"required": False, "type": "str"},
+                   "period": {"required": False, "type": "str"},
+                   "half_day": {"required": False, "type": "int"},
                    "confirm": {"required": False, "type": "int"},
+                   "cancel": {"required": False, "type": "int"},
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_submit_leave,
         "cache": None,
@@ -1928,7 +1934,10 @@ _WRITE_SEEN: dict[str, float] = {}
 
 
 def _write_fingerprint(name: str, args: dict, ctx: dict) -> str:
-    payload = json.dumps({"tool": name, "args": args or {}},
+    # 指纹带上用户原话：同一条消息重试才算「重复请求」，换一句话做同样的事不算。
+    # 否则「明天请病假」和「改成年假」会因为工具参数结构相同被误判成重复。
+    payload = json.dumps({"tool": name, "args": args or {},
+                          "q": str(ctx.get("question") or "")},
                          sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(
         f"{ctx.get('chat_id')}|{payload}".encode()).hexdigest()
@@ -3479,6 +3488,19 @@ async def describe_inbound_image(evt: dict) -> str | None:
         else:
             print(f"[IMG-IN] 非图片文件，跳过: {data[:8]!r}")
             return None
+        # 保留一份带正确后缀的副本，供后续写操作复用（请假单的图片控件）。
+        # 旧实现在 finally 里连临时目录一起删掉，模型只拿到一段文字描述，
+        # 病假条/就诊证明因此永远传不进审批单。
+        import media_registry
+        ext = {"image/png": ".png", "image/jpeg": ".jpg",
+               "image/gif": ".gif", "image/webp": ".webp"}.get(mime, ".img")
+        keep_dir = tempfile.mkdtemp(prefix="_inimg_keep_")
+        keep = os.path.join(keep_dir, f"img_{msg_id}{ext}")
+        shutil.copyfile(tmp, keep)
+        media_registry.register(
+            str(evt.get("conversation_id") or ""), keep,
+            str(evt.get("sender_open_dingtalk_id") or ""),
+            str(evt.get("sender") or ""))
         b64 = b64lib.b64encode(data).decode()
         content = [
             {"type": "text", "text": "简要客观描述这张图片的内容（150字内，突出文字/表格/人物/关键信息）"},
@@ -3832,12 +3854,22 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             f"- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
             "- 写操作（发消息、创建、删除、触发构建）必须先确认对象再 commit\n"
             "- 不得编造 current_input 中不存在的实体")
+        # 动态注入相似标注示例：用「问法 → intent」帮模型覆盖长尾说法，
+        # 而不是继续往规则层堆正则（借鉴 semantic-router 的 utterance 思路）。
+        exemplar_text = format_exemplars(ask, k=6)
+        examples_section = ""
+        if exemplar_text:
+            examples_section = (
+                "# 相似标注示例（人工标注，问法 → 意图，仅作参考）\n"
+                f"{exemplar_text}\n\n")
+            print(f"[INTENT] 注入相似标注示例 {len(exemplar_text.splitlines())} 条")
         user_text = (
             f"# current_input\n{q}\n\n"
             f"# recent_context\n{context or '（无）'}\n\n"
             f"# available_actions\n{actions_text}\n\n"
             f"# constraints\n{constraints_text}\n\n"
-            f"# 辅助信息\n"
+            + examples_section
+            + f"# 辅助信息\n"
             f"当前日期：{_now_str()}（今年是 {_current_dt().year} 年）\n"
             f"规则初判（仅参考，可推翻）：{hint}\n"
             + (f"明确线索（仅提示，不强制）：\n{cue_text}\n" if cue_text else ""))
@@ -3851,7 +3883,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
                         {"role": "system", "content": INTENT_SYSTEM_PROMPT},
                         {"role": "user", "content": user_text},
                     ],
-                    temperature=0.0, max_tokens=900,
+                    temperature=0.0, max_tokens=1200,
                 ), timeout=budget)
             content = resp.choices[0].message.content or ""
         journal_emit("model.called", purpose="intent", timeout=budget,
@@ -3868,7 +3900,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
                         {"role": "user", "content": user_text
                          + "\n\n只输出一个 JSON 对象，不要任何解释文字，不要代码块围栏。"},
                     ],
-                    temperature=0.0, max_tokens=900,
+                    temperature=0.0, max_tokens=1200,
                 ), timeout=max(5.0, budget))
             obj = _parse_json_obj(retry.choices[0].message.content or "")
         if not obj:
@@ -5773,6 +5805,131 @@ async def outbox_reconcile_loop() -> None:
         await asyncio.sleep(V2_OUTBOX_RECONCILE_SECONDS)
 
 
+# ==================== 请假草稿续跑（确定性快路径） ====================
+
+def _leave_args_from_text(text: str) -> dict:
+    """从一句回复里只提取「类型 / 时间 / 半天」这类确定字段。
+
+    事由不从这里取：缺事由时会按假期类型给默认值。宁可给默认值，也不能把
+    用户一句无关闲聊误存成请假事由（「今天天气怎么样」不能变成请假理由）。
+    """
+    try:
+        import leave_flow
+        # 入站图片的描述会拼在问题末尾，解析前先去掉，避免被当成事由/日期
+        clean = re.sub(r"\n?（用户随消息发了.*?）\s*$", "", str(text or ""), flags=re.S)
+        parsed = leave_flow.parse_leave_request(clean)
+    except Exception:
+        return {}
+    args: dict = {}
+    if parsed.get("leave_type"):
+        args["leave_type"] = parsed["leave_type"]
+    # 没有明确日期时不取 start：parse 会拿今天兜底，「改成下午」会因此改错日期
+    if parsed.get("start") and leave_flow.has_date(clean):
+        args["start"] = parsed["start"]
+        args["end"] = parsed.get("end") or parsed["start"]
+    if parsed.get("half_day"):
+        args["half_day"] = 1
+        args["period"] = parsed.get("period") or ""
+    return args
+
+
+async def _leave_fast_run(args: dict, ctx: dict) -> str:
+    """走通用执行器跑 submit_leave，但把原始工具文本直接回给用户。
+
+    通过 _run_tool_impl 是为了照常经过权限、写操作闸门与审计；
+    这里没有意图模型，所以不能把结构化回喂文本原样丢给用户。
+    """
+    text, obs = await _run_tool_impl("submit_leave", args, ctx, timeout=180)
+    if isinstance(obs, dict) and obs.get("raw"):
+        return str(obs["raw"])
+    if text.startswith(TOOL_GUARD_PREFIX):
+        return text[len(TOOL_GUARD_PREFIX):].strip()
+    return text
+
+
+async def maybe_continue_leave(chat_id: str, sender: str, sender_id: str,
+                               question: str) -> str | None:
+    """有未完成的请假草稿时，确认/补充/修改直接续跑，不再走意图模型。
+
+    为什么需要这条路：草稿已经记住类型和时间，用户回「明天」「病假」
+    「确认提交」这类短语时，意图模型看不到草稿就会重新问一遍或答非所问，
+    这正是线上「要问好几遍」的来源。这里按字段解析续跑，最快 1 次调用就提交。
+    """
+    import leave_flow
+    key = leave_flow.draft_key(chat_id, sender_id, sender)
+    draft = leave_flow.load_draft(key)
+    if not draft:
+        return None
+    ukey = str(sender_id or sender or "").strip()
+    text = re.sub(r"\n?（用户随消息发了.*?）\s*$", "",
+                  str(question or ""), flags=re.S).strip()
+    if not text:
+        return None
+    if leave_flow.detect_cancel(text):
+        leave_flow.drop_draft(key)
+        return "好的，这次请假先不提交了。"
+    ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+           "question": text}
+    has_plan = bool(draft.get("req_json"))
+    parsed = leave_flow.parse_leave_request(text)
+    # 补入职日期/代理人：这两个字段首次请假必填，问过一次就会记住
+    need_hire = not leave_flow.user_default(ukey, "hire_date")
+    need_agent = not leave_flow.user_default(ukey, "agent")
+    extra = {}
+    if need_hire or need_agent:
+        extra = leave_flow.parse_leave_supplement(
+            text, need_hire=need_hire, need_agent=need_agent)
+        if not (extra.get("hire_date") or extra.get("agent")):
+            extra = {}
+    # 只接管「纯碎补字段」的短回复：整句去掉类型/时间/时段后不应剩下实义内容。
+    # 否则「明天天气怎么样」也会被当成请假续跑。
+    pure_slot = (not str(parsed.get("reason") or "").strip()
+                 or bool(re.search(r"全天|整天|一整天", text)))
+    if extra and (pure_slot or not str(extra.get("rest") or "").strip()):
+        # 用去掉「入职日期/代理人」片段后的剩余文字解析请假槽位，
+        # 否则「入职日期2020-03-01」里的日期会被当成请假开始时间。
+        args = _leave_args_from_text(str(extra.get("rest_text") or ""))
+        args.update({k: v for k, v in extra.items()
+                     if k not in ("rest", "rest_text") and v})
+        return await _leave_fast_run(args, ctx)
+    if has_plan:
+        if not leave_flow.detect_confirm(text):
+            # 已有完整方案：只有明确在改「类型/时间/时段」时才接管，避免把闲聊卷进来
+            editable = (parsed.get("leave_type") or parsed.get("start")
+                        or re.search(r"全天|整天|上午|下午|晚上", text))
+            if not editable or not pure_slot:
+                return None
+            return await _leave_fast_run(_leave_args_from_text(text), ctx)
+        # 确认：带上 start 让写操作指纹与这一次请假绑定，避免被幂等去重误吞
+        return await _leave_fast_run(
+            {"confirm": 1, "start": str(draft.get("start") or "")}, ctx)
+    args = _leave_args_from_text(text)
+    if not args or not pure_slot:
+        return None
+    return await _leave_fast_run(args, ctx)
+
+
+async def maybe_attach_leave_photo(chat_id: str, sender: str,
+                                   sender_id: str) -> str | None:
+    """方案已生成、用户只补发一张图片（病假条）时，把图并进方案重新预览。
+
+    旧行为是「图片没读懂」或者直接走意图模型，图片控件依然空着；
+    这里只更新方案、不提交，用户仍要说「确认提交请假」才真正发单。
+    """
+    import leave_flow
+    import media_registry
+    key = leave_flow.draft_key(chat_id, sender_id, sender)
+    draft = leave_flow.load_draft(key)
+    if not draft or not draft.get("req_json"):
+        return None
+    recent = media_registry.recent_path(chat_id, sender_id, sender)
+    if not recent or recent in (draft.get("images") or []):
+        return None
+    ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+           "question": "补充请假材料图片"}
+    return await _leave_fast_run({}, ctx)
+
+
 async def _handle_event_impl(evt: dict, question: str):
     """处理一条已通过路由与清洗的提问（在 worker 协程内执行，同群串行）"""
     chat_id = str(evt.get("conversation_id") or "")
@@ -5785,6 +5942,7 @@ async def _handle_event_impl(evt: dict, question: str):
     sender_id = str(evt.get("sender_open_dingtalk_id") or "")
     admin = is_admin(sender_id, sender)
     media_only = bool(evt.get("_media_only"))
+    raw_text = question.strip()
     deadline = time.monotonic() + max(30, HANDLE_TIMEOUT - 15)
 
     async def reply_with_history(answer: str, tag: str):
@@ -5824,6 +5982,36 @@ async def _handle_event_impl(evt: dict, question: str):
     elif media_only:
         await send_reply(chat_id, "图片/文件没读懂，可以补一句文字说明想让我做什么吗？🙏")
         return
+    # 请假草稿续跑：草稿已记住类型/时间，用户回「明天」「病假」「确认提交」
+    # 直接续跑，比走意图模型快一个数量级，也避免模型重新问一遍。
+    if admin:
+        # 只发了一张图（多半是补病假条）：草稿已出方案就直接并进去重新预览
+        if img_desc and not raw_text:
+            leave_reply = await maybe_attach_leave_photo(chat_id, sender, sender_id)
+            if leave_reply:
+                await reply_with_history(leave_reply, "LEAVE")
+                return
+        leave_reply = await maybe_continue_leave(chat_id, sender, sender_id, question)
+        if leave_reply:
+            await reply_with_history(leave_reply, "LEAVE")
+            return
+        # 首次请假请求：窄口径规则命中就直接进工具，省掉一轮意图模型。
+        # 只覆盖「明确在为自己发起请假」的说法，制度/查询类由 is_leave_request 挡掉。
+        # raw_text 为空说明只发了一张图：图片描述里的「请假」字样不能被当成用户请求。
+        import leave_flow
+        if raw_text and leave_flow.is_leave_request(question):
+            if leave_flow.detect_confirm(question):
+                # 没有草稿却收到「确认提交」：多半是重复确认或已超时，别新建一单
+                await reply_with_history(
+                    "现在没有待提交的请假方案（可能已经提交，或草稿超过 15 分钟失效了）。"
+                    "要请假直接说一句「明天请一天病假」就行。", "LEAVE")
+                return
+            leave_reply = await _leave_fast_run(
+                _leave_args_from_text(question),
+                {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+                 "question": question})
+            await reply_with_history(leave_reply, "LEAVE")
+            return
     # 显式 URL + 总结要求：直接抓原文，不走 search_web 猜主题。
     if await maybe_summarize_url(
             chat_id, sender, sender_id, question, deadline, reply_with_history):

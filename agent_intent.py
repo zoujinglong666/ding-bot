@@ -1,3 +1,4 @@
+import difflib
 import os
 import re
 
@@ -1021,19 +1022,119 @@ def _normalize_ambiguity(raw) -> dict:
     return {"type": kind, "detail": str(raw.get("detail") or "").strip()[:160]}
 
 
+# 模型偶尔吐出「接近但未注册」的意图名（persona / personal_profile / chat_profile）。
+# 直接丢弃等于把一次正确的语义判断退化成规则兜底，所以先做受控归一：
+# 1) 精确命中别名表；2) 词元覆盖率（下划线语义）；3) 字符序列相似度兜底。
+# 阈值偏高是刻意的：宁可退回规则，也不要把模型的意思硬塞进一个错误意图。
+# 已知不收敛：members / person / group 这类太泛的词一律拒绝。
+INTENT_ALIASES = {
+    "persona": "person_profile",
+    "personal_profile": "person_profile",
+    "chat_profile": "person_profile",
+    "user_profile": "person_profile",
+    "profile": "person_profile",
+    "role": "role_members",
+    "department": "dept_members",
+    "dept": "dept_members",
+    "org": "whole_org",
+    "company": "whole_org",
+    "search": "web_search",
+    "web": "web_search",
+    "doc": "document_qa",
+    "docs": "document_qa",
+    "document": "document_qa",
+    "meeting": "minutes",
+    "meeting_minutes": "minutes",
+    "todo": "action",
+    "ci": "build",
+    "image": "image_gen",
+    "draw": "image_gen",
+    "chat": "chitchat",
+    "smalltalk": "chitchat",
+    "contact": "contact_info",
+    "exec": "executives",
+    "leave": "action",
+    "self": "self_attribute",
+    "coding": "code_qa",
+}
+# 两道门槛：先比词元（下划线语义），再退回字符序列相似度。
+INTENT_TOKEN_MIN_SCORE = 0.8
+INTENT_NAME_MIN_SIMILARITY = 0.75
+
+
+def _name_tokens(name: str) -> list[str]:
+    return [t for t in name.split("_") if t]
+
+
+def _token_matches(a: str, b: str) -> bool:
+    """词元相等，或长度≥3 时互为前缀（document ↔ doc、person ↔ personal）。"""
+    if a == b:
+        return True
+    return len(a) >= 3 and len(b) >= 3 and (a.startswith(b) or b.startswith(a))
+
+
+def _token_score(key: str, intent: str) -> float:
+    """词元覆盖率：按两边的最大词元数归一，避免「members」硬贴到 dept_members。"""
+    ka, kb = _name_tokens(key), _name_tokens(intent)
+    if not ka or not kb:
+        return 0.0
+    used: set[int] = set()
+    matched = 0
+    for token in ka:
+        for i, other in enumerate(kb):
+            if i in used or not _token_matches(token, other):
+                continue
+            used.add(i)
+            matched += 1
+            break
+    return matched / max(len(ka), len(kb))
+
+
+def _coerce_intent_name(name: str) -> str:
+    """把模型的意图名归一到 ALLOWED_INTENTS；做不到时返回空串。"""
+    raw = str(name or "").strip().lower()
+    if not raw:
+        return ""
+    key = re.sub(r"[\s\-/]+", "_", raw).strip("_")
+    if key in ALLOWED_INTENTS:
+        return key
+    if key in INTENT_ALIASES:
+        return INTENT_ALIASES[key]
+    best, best_score = "", 0.0
+    for intent in ALLOWED_INTENTS:
+        score = _token_score(key, intent)
+        if score > best_score:
+            best, best_score = intent, score
+    if best_score >= INTENT_TOKEN_MIN_SCORE:
+        return best
+    best, best_ratio = "", 0.0
+    for intent in ALLOWED_INTENTS:
+        ratio = difflib.SequenceMatcher(None, key, intent).ratio()
+        if ratio > best_ratio:
+            best, best_ratio = intent, ratio
+    if best_ratio >= INTENT_NAME_MIN_SIMILARITY:
+        return best
+    return ""
+
+
 def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
                              context: str = "") -> dict:
     """校验/归一化大模型返回的意图 JSON；字段缺失时用规则初判补齐。"""
     if not isinstance(obj, dict):
         return {**fallback, "source": "rule-fallback"}
     intent = str(obj.get("intent") or "").strip()
-    # 模型给出非法意图名时，意图实际来自规则初判，来源必须如实标注。
+    # 模型给出非法意图名时，先尝试受控归一（别名/近邻），归不了再用规则初判。
     # 此前仍标 source="llm"，下游按「可信模型结果」放行一个规则兜底结果，
-    # 并会写入 300s 意图缓存。
+    # 并会写入 300s 意图缓存，这里一并按真实来源标注。
     intent_from_model = intent in ALLOWED_INTENTS
     if not intent_from_model:
-        print(f"[INTENT] 非法意图名 {intent!r}，降级规则初判 {fallback['intent']!r}")
-        intent = fallback["intent"]
+        coerced = _coerce_intent_name(intent)
+        if coerced:
+            print(f"[INTENT] 意图名归一 {intent!r} -> {coerced!r}")
+            intent, intent_from_model = coerced, True
+        else:
+            print(f"[INTENT] 非法意图名 {intent!r}，降级规则初判 {fallback['intent']!r}")
+            intent = fallback["intent"]
     # 岗位+人数查询不能被「我们公司」带偏成 whole_org：它问的是「符合岗位/
     # 性别条件的人有几个」，whole_org 只会答成全公司总人数（实测 badcase：
     # 「我们公司有几个女运维」被答成「全集团 710 人」的部门明细）。

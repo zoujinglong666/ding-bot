@@ -26,6 +26,7 @@ histories.json
 metrics.json
 ratings.json
 runtime_state.json
+leave_defaults.json
 product_links.json
 
 # 从生产日志挖掘的候选样本：本地评测候选样本，不入库

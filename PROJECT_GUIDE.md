@@ -147,6 +147,18 @@ IntentDecision {
 
 **澄清体系**：模糊请求给带选项的 A2UI 卡片，点选即可继续；自由文本回答也能被消费；非提问者回复静默忽略，避免多机器人互相接话。
 
+**从开源项目借鉴的三件事**（只借思路，不引入重依赖）：
+
+| 来源 | 做法 | 本系统落地 |
+|---|---|---|
+| `aurelio-labs/semantic-router` 的 route utterances | 用「问法示例」表达意图，而不是把每条说法写成正则 | `agent_core/intent_exemplars.py`：按字符 bigram 检索 top-k 示例注入 LLM prompt，覆盖长尾说法 |
+| 同一项目的 margin 思想 | 两个候选分差过小说明"两可"，此时给对比信息最有效 | `ambiguous_intents()`：分差 ≤0.06 时追加「易混淆对比」块，明确 unspoken/speaker_stats、person_profile/self_attribute 等边界 |
+| Rasa / Outlines 的 schema 容错 | 模型输出未注册标签不应直接丢弃 | `_coerce_intent_name()`：别名表 + 词元覆盖率 + 字符相似度受控归一，太泛的名字（members/person）一律拒绝并退回规则 |
+
+三条都遵循同一原则：**示例与容错只影响提示与归一，不改变安全边界**——写操作、越权、隐私仍由 `WRITE_TOOLS` / `OWNER_ONLY_TOOLS` 与澄清层把关。
+
+`evals/check_exemplars.py` 是这套机制的门禁：每个意图至少 2 条示例、必须有一句话区分说明、标注集 `hit@6 ≥ 0.95`。注意它度量的是**覆盖**（示例本来就取自标注集，存在泄漏），泛化准确率只能用生产日志 promote 出的留出集来量。
+
 ### 4.3 规划与执行层
 
 **TaskSpec（统一中间表示）**：把散落在 `intent / slots / prompt / 正则` 里的信息收敛成一个结构：
@@ -303,6 +315,39 @@ TaskSpec {
 - **不交给 LangChain 的部分**（安全底线）：写操作网关、Outbox 幂等、V2 任务状态机、策略路由、隐私与证据门禁；
 - LangGraph 只用于有状态、有条件分支、可能循环的流程（构建排障、ReAct 循环），不用于普通线性链。
 
+### 6.3 请假流程：确定性草稿 + 单次确认
+
+线上反馈「请假太慢、要问好几遍、病假条传不上去」。根因不是模型不会，而是**状态没被保存**：
+每轮补充信息都要从零重跑「模板 → 表单结构 → 服务端时长 → 提交前校验 → 流程预演」，
+且入职日期/职务代理人每次重新问，图片控件（`DDPhotoField`）直接判「暂不支持」。
+
+现在的分工：
+
+| 模块 | 职责 |
+|---|---|
+| `leave_flow.py` | 纯逻辑：中文口语 → 假期类型/起止/半天/事由；草稿（TTL 15min）；按用户记住入职日期与代理人 |
+| `office_tools._tool_submit_leave` | 组装请求：模板/表单/本人部门职位/图片上传各自缓存；互不依赖的 dws 调用并行；确认时复用已预演请求 |
+| `media_registry.py` | 记住用户刚发的图片本地路径（TTL 15min），供写操作复用；过期自动清理 |
+| `reply_bot.maybe_continue_leave` | 确定性续跑：确认/补日期/补入职日期与代理人/改时段不再经过意图模型 |
+| `reply_bot.maybe_attach_leave_photo` | 草稿已出方案、用户只补发一张图片时并进方案重新预览（不提交） |
+
+关键约束：
+
+- **续跑只接管「纯补字段」的短回复**：整句去掉类型/时间/时段后必须没有实义内容，
+  否则「明天天气怎么样」会被误当成请假续跑；
+- **没有明确日期时不用「今天」兜底**：`leave_flow.has_date()` 区分「改成后天下午」和「改成下午」，
+  后者沿用草稿里的日期，只改钟点；
+- **补入职日期/代理人时，那个日期不是请假日期**：`strip_supplement()` 先把这段话里的
+  入职日期与代理人剥掉再解析，否则「入职日期 2020-03-01」会把请假时间改到 2020 年；
+- **确认句本身不是事由**：「确认提交请假」不能覆盖已确定的事由，也不能把结束时间压成开始时间
+  （`_leave_bounds` 对「开始=结束」按当天 18:30 收口，避免时长算成 0）；
+- **只补一张图也能接住**：草稿已出方案时用户单发病假条照片，直接并进方案重新预览，不提交；
+- **写操作仍走通用执行器**：续跑通过 `_run_tool_impl` 调用，权限、写闸门、审计、幂等一个都不少；
+  幂等指纹带上用户原话，避免「换一句话做同样的操作」被误判成重复请求。
+
+实测（本机，第一次/缓存后）：生成方案约 7.9s → 4.5s；确认提交只发 `create-instance` + 回读。
+图片走 `dws oa approval image upload` 取 `mediaIdV2`，按 `DDPhotoField` 的「数组转义字符串」写入。
+
 ---
 
 ## 7. 质量体系：怎么保证不乱答
@@ -323,6 +368,7 @@ python -X utf8 tests/run_verified.py --kinds unit --quiet
 ```bash
 python -X utf8 evals/task_dataset.py --check          # 50 条任务集结构
 python -X utf8 evals/prompt_baseline.py --check       # 提示词 hash 漂移
+python -X utf8 evals/check_exemplars.py               # 意图示例覆盖 + 区分说明完整性
 python -X utf8 tests/run_verified.py --quiet          # 证据化测试
 python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金集评测（报告含混淆矩阵）
 ```
@@ -346,6 +392,10 @@ python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金�
 | `test_rule_confidence.py` | 规则层置信度是手写魔数，改规则后不随实测精度变化 |
 | `test_evals_confusion.py` | 评测混淆矩阵行列颠倒 / 弃权污染矩阵 / 错误去向丢失 |
 | `test_intent_routing_badcase.py` | 「我们公司有几个女运维」被答成全集团人数；低置信 general 在工具白名单上 fail-open，绕过安全集去查通讯录，把「分析某人性格画像」答成职位卡 |
+| `test_intent_exemplars.py` | 长尾说法在 prompt 里拿不到相似示例；两可问题缺对比提示；示例表与意图枚举脱节 |
+| `test_intent_name_coercion.py` | 模型吐出 persona / wether_search 这类近似意图名被直接丢弃，正确语义退化成规则兜底 |
+| `test_leave_flow.py` | 请假要问好几遍、确认时整条链路重算、病假条图片传不进 `DDPhotoField` |
+| `test_leave_continuation.py` | 请假草稿续跑把「明天天气怎么样」这类闲聊误当成补字段 |
 
 **新增 badcase 必须新增测试**，禁止直接往主链路加 `if`。
 

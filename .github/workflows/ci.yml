@@ -63,6 +63,9 @@ jobs:
       - name: Gate - prompt baseline
         run: python -X utf8 evals/prompt_baseline.py --check
 
+      - name: Gate - intent exemplar coverage
+        run: python -X utf8 evals/check_exemplars.py
+
       - name: Unit - gate self tests
         run: |
           python -X utf8 -m unittest discover -s tests -p test_task_dataset.py -v
@@ -88,6 +91,11 @@ jobs:
           python -X utf8 -m unittest discover -s tests -p test_rule_confidence.py -v
           python -X utf8 -m unittest discover -s tests -p test_intent_routing_badcase.py -v
           python -X utf8 -m unittest discover -s tests -p test_leave_agent.py -v
+          python -X utf8 -m unittest discover -s tests -p test_leave_flow.py -v
+          python -X utf8 -m unittest discover -s tests -p test_leave_continuation.py -v
+          python -X utf8 -m unittest discover -s tests -p test_intent_exemplars.py -v
+          python -X utf8 -m unittest discover -s tests -p test_intent_name_coercion.py -v
+          python -X utf8 -m unittest discover -s tests -p test_intent_precision.py -v
 
       - name: Gate - verified evidence tests
         run: python -X utf8 tests/run_verified.py --quiet --report tests/verified_report.md

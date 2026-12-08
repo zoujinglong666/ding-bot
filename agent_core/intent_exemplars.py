@@ -1,0 +1,259 @@
+# -*- coding: utf-8 -*-
+"""意图标注示例检索（借鉴 semantic-router 的 utterance / Rasa 的训练样例）。
+
+LLM 意图分类器每轮只看当前问题，遇到长尾说法容易漂移。这里维护一组
+「问法 → intent」短示例，按字符 n-gram 相似度检索 top-k 注入 prompt，
+让模型看到相似说法的标注，而不是继续往规则层堆正则。
+
+为什么不用 embedding 检索：
+- 意图识别本身已经要调一次 LLM，再加一次 embedding 会抬高延迟；
+- 示例都是短句，字符 bigram 足够区分，且完全离线、可单测、无外部依赖；
+- 相似度只用于「挑示例」，不直接决定意图，误召回不会越权。
+
+与 semantic-router 的关系：
+- 它用 route utterances + 向量索引做 fast route；
+- 这里把同一套「用示例表达意图」的思路用在 LLM prompt 上，
+  规则/向量层仍然是快路径，开放语义仍由 LLM 最终裁决。
+"""
+from __future__ import annotations
+
+import re
+
+_TOKEN_RE = re.compile(r"[\u4e00-\u9fa5A-Za-z0-9]+")
+
+# 每个意图保留少量高覆盖问法。新增 badcase 时优先补这里，而不是加正则。
+INTENT_EXEMPLARS: dict[str, tuple[str, ...]] = {
+    "person_profile": (
+        "张三是什么职位", "李四在哪个部门", "王五是谁",
+        "陈潘的性格画像", "根据聊天记录评价一下某人", "吴十是不是老板",
+        "陈七是干什么的", "李四是负责人吗",
+    ),
+    "role_members": (
+        "行政主管是谁", "有哪些前端工程师", "产品经理有哪几位",
+        "我们公司有几个女运维", "公司有多少个女产品经理", "谁在做运维",
+        "谁是HRBP", "谁是法务专员", "谁是数据分析师", "后端负责人是哪位",
+    ),
+    "dept_members": (
+        "研发中心有哪些人", "市场部有多少人", "前端组有谁", "财务部成员名单",
+        "运维中心都有谁", "测试组有哪些成员",
+    ),
+    "executives": (
+        "高管有哪些", "管理层都有谁", "领导班子成员", "决策层都是谁",
+        "公司的高管全部列出来",
+    ),
+    "leader": (
+        "我的主管是谁", "张三的上级是谁", "我的汇报线是什么", "李四归谁管",
+        "赵六的部门负责人是谁",
+    ),
+    "relationship": (
+        "王五是不是我的上级", "我是不是张三的上级", "李四算不算我的主管",
+    ),
+    "self_attribute": (
+        "我的部门是什么", "我的职位", "我的工号是多少", "我在哪个部门",
+    ),
+    "document_qa": (
+        "找一下排期文档", "总结一下这份需求文档", "把文档链接发群里", "读一下验收标准",
+    ),
+    "calendar": (
+        "我今天有什么日程", "明天几点开会", "帮我约个会", "查一下本周日程",
+    ),
+    "minutes": (
+        "上周产品评审会的结论", "找一下会议纪要", "昨天评审会说了什么",
+    ),
+    "knowledge": (
+        "报销流程是什么", "请假制度怎么规定的", "年假有几天", "公司的安全规范",
+        "绩效问题应该问哪个HR",
+    ),
+    "contact_info": (
+        "张三的手机号", "李四的邮箱发我", "他的联系方式", "高管的联系电话",
+    ),
+    "action": (
+        "帮我建个待办", "把结果发到群里", "帮我请假", "给张三发个私聊",
+    ),
+    "chitchat": (
+        "你好", "谢谢", "今天好累啊", "吐槽一下某人", "开个玩笑",
+        "晚安，好梦",
+    ),
+    "general": (
+        "你怎么看这件事", "帮我分析一下", "这个方案有什么风险", "解释一下这个概念",
+        "最近做了什么",
+    ),
+    "web_search": (
+        "搜一下最新新闻", "今天天气怎么样", "帮我百度一下", "查一下最新政策",
+    ),
+    "code_qa": (
+        "PlusTable 怎么用", "v-hasPermi 用法", "PlusPage 分页参数",
+        "DataSelect 怎么配置", "公共组件有哪些",
+    ),
+    "image_gen": (
+        "画一只猫", "生成一张海报", "帮我做个头像", "画一幅未来城市",
+        "来一张养眼的图片",
+    ),
+    "image_batch": (
+        "给群里每个人生成头像", "按成员画像批量生成图片",
+    ),
+    "build": (
+        "构建 dev", "重新构建", "跑一下流水线", "发布到测试环境",
+    ),
+    "multi_task": (
+        "先查文档再总结", "1. 解释原理 2. 画个图 请回答以上问题",
+    ),
+    "unspoken": (
+        "今天谁没发言", "谁在潜水", "谁没冒泡", "哪些人一直没说话",
+    ),
+    "speaker_stats": (
+        "今天谁发言最多", "统计一下大家的发言数", "谁最活跃", "每个人发言几条",
+    ),
+    "redpacket": (
+        "谁发了红包", "红包记录", "今天谁发红包", "红包名单",
+    ),
+    "whole_org": (
+        "全集团多少人", "全公司有多少人", "全员名单", "公司一共多少人",
+    ),
+    "group_members": (
+        "群里几个人", "本群多少人", "群里有谁", "这个群多少人",
+        "群成员有哪些",
+    ),
+}
+
+
+def _grams(text: str) -> tuple[set[str], set[str]]:
+    """返回 (1-gram, 2-gram) 集合，与语义路由层保持同样的中文近似方式。"""
+    uni: set[str] = set()
+    bi: set[str] = set()
+    for token in _TOKEN_RE.findall((text or "").lower()):
+        for ch in token:
+            uni.add(ch)
+        for i in range(len(token) - 1):
+            bi.add(token[i:i + 2])
+    return uni, bi
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def similarity(a: str, b: str) -> float:
+    """2-gram 为主、1-gram 兜底；短问句里 2-gram 更贴近语义。"""
+    ua, ba = _grams(a)
+    ub, bb = _grams(b)
+    return 0.7 * _jaccard(ba, bb) + 0.3 * _jaccard(ua, ub)
+
+
+# 一句话区分，仅在「两个意图得分接近」时注入，避免模型靠字面重叠乱猜。
+# 覆盖全部意图是为了让易混淆提示不必为缺失定义做特判。
+INTENT_HINTS: dict[str, str] = {
+    "unspoken": "找没发言/潜水的人（否定语义）",
+    "speaker_stats": "统计发言量、活跃度、排名（肯定语义）",
+    "person_profile": "某人的身份/职位/部门/是否领导，或依据群聊评价其人",
+    "self_attribute": "提问者本人的部门/职位/工号/主管",
+    "leader": "某人的上级、汇报线、部门负责人",
+    "relationship": "两个人之间是否上下级",
+    "role_members": "按岗位找人（谁在做 X / 有几个 X）",
+    "dept_members": "按部门找人（X 部有哪些人 / 多少人）",
+    "executives": "高管、管理层、领导班子这类职位集合",
+    "group_members": "本群成员或群人数",
+    "whole_org": "全集团/全公司的总人数或全员名单",
+    "contact_info": "手机号、邮箱、联系方式",
+    "knowledge": "公司制度、流程、规定类问答",
+    "minutes": "会议纪要、评审结论",
+    "document_qa": "具体某份文档的查找、总结、导出",
+    "code_qa": "前端仓库组件/指令/hook 的用法与参数",
+    "general": "开放问题，需要自行决定查什么证据再分析",
+    "chitchat": "闲聊、情绪表达，不需要查数据",
+    "web_search": "需要联网检索的公开信息",
+    "calendar": "日程、会议、闲忙",
+    "action": "发消息、建待办、请假、触发构建等写操作",
+    "build": "Jenkins 构建的触发与查询",
+    "image_gen": "生成一张或多张图片",
+    "image_batch": "按群成员批量生成图片",
+    "multi_task": "一句话里有多个独立诉求，需要拆解",
+    "redpacket": "群红包记录与名单",
+}
+
+# 「易混淆」判定的两个阈值：分数差与最低分
+AMBIGUOUS_MARGIN = 0.06
+AMBIGUOUS_MIN_SCORE = 0.12
+
+
+def _best_per_intent(question: str,
+                     min_score: float = 0.12) -> list[tuple[float, str, str]]:
+    """每个意图只保留最高分示例，按分数降序返回 [(score, intent, example)]。"""
+    q = (question or "").strip()
+    if not q:
+        return []
+    scored: list[tuple[float, str, str]] = []
+    for intent, examples in INTENT_EXEMPLARS.items():
+        best, best_example = 0.0, ""
+        for example in examples:
+            score = similarity(q, example)
+            if score > best:
+                best, best_example = score, example
+        if best >= min_score:
+            scored.append((best, intent, best_example))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return scored
+
+
+def retrieve_examples(question: str, k: int = 6, max_per_intent: int = 1,
+                      min_score: float = 0.12) -> list[tuple[str, str]]:
+    """按相似度返回 [(问法, intent)]，每个意图最多取 max_per_intent 条。
+
+    低于 min_score 的示例不注入：宁可少给，不要把不相关示例塞进 prompt
+    把模型带偏。
+    """
+    if k <= 0:
+        return []
+    scored = _best_per_intent(question, min_score=min_score)
+    picked: list[tuple[str, str]] = []
+    per_intent: dict[str, int] = {}
+    for score, intent, example in scored:
+        if per_intent.get(intent, 0) >= max_per_intent:
+            continue
+        per_intent[intent] = per_intent.get(intent, 0) + 1
+        picked.append((example, intent))
+        if len(picked) >= k:
+            break
+    return picked
+
+
+def ambiguous_intents(question: str, margin: float = AMBIGUOUS_MARGIN,
+                      min_score: float = AMBIGUOUS_MIN_SCORE,
+                      limit: int = 3) -> list[tuple[str, str]]:
+    """返回与最高分咬得很紧的意图 [(intent, 区分说明)]，供 prompt 做对比。
+
+    借鉴 semantic-router 的 margin 思想：分差太小说明「这句话两可」，
+    此时把两者的区别点摆给模型看，比塞更多正面示例更有效。
+    """
+    scored = _best_per_intent(question, min_score=min_score)
+    if len(scored) < 2:
+        return []
+    top = scored[0][0]
+    near = [(intent, score) for score, intent, _ in scored
+            if top - score <= margin and score >= min_score]
+    if len(near) < 2:
+        return []
+    out: list[tuple[str, str]] = []
+    for intent, _ in near[:limit]:
+        hint = INTENT_HINTS.get(intent)
+        if hint:
+            out.append((intent, hint))
+    return out
+
+
+def format_exemplars(question: str, k: int = 6) -> str:
+    """格式化为 prompt 片段：相似示例 + 必要时追加易混淆对比。
+
+    无匹配返回空串（不注入空标题，避免 prompt 里出现空段落）。
+    """
+    items = retrieve_examples(question, k=k)
+    if not items:
+        return ""
+    lines = [f"- {example} → {intent}" for example, intent in items]
+    rivals = ambiguous_intents(question)
+    if len(rivals) >= 2:
+        lines.append("易混淆对比（本题两者得分接近，按语义选一个）：")
+        lines += [f"- {intent}：{hint}" for intent, hint in rivals]
+    return "\n".join(lines)
