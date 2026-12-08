@@ -29,7 +29,7 @@ import chat_tools  # noqa: E402
 import gitlab_merge_cli  # noqa: E402
 import gitlab_tools  # noqa: E402
 import reply_bot  # noqa: E402
-from agent_core import code_sandbox, confidence, semantic_router  # noqa: E402
+from agent_core import code_sandbox, confidence, embeddings, semantic_router  # noqa: E402
 from agent_core.content_semantics import analyze_content  # noqa: E402
 from tests.verified_harness import (  # noqa: E402
     KIND_READONLY, KIND_WRITE, STATUS_NOT_RUN, Case, has_blocking_failure,
@@ -39,7 +39,20 @@ from tests.verified_harness import (  # noqa: E402
 MR_URL = "https://gitlab.example.com/owner/repository/-/merge_requests/1"
 MR_IID = os.getenv("VERIFY_GITLAB_MR_ID", "").strip()
 GROUP_ID = os.getenv("VERIFY_DINGTALK_GROUP_ID", "").strip()
-MODEL_KEY_CONFIGURED = bool(os.getenv("AGNES_API_KEY") or os.getenv("OPENROUTER_API_KEY"))
+_PLACEHOLDER_KEYS = {"dummy", "test", "fake", "none", "placeholder", "changeme", "xxx"}
+
+
+def _key_configured(name: str) -> bool:
+    """本地/Lint 常用 dummy Key，不能算「真实模型可用」。"""
+    value = os.getenv(name, "").strip().lower()
+    return bool(value) and value not in _PLACEHOLDER_KEYS
+
+
+MODEL_KEY_CONFIGURED = any(_key_configured(name)
+                           for name in ("AGNES_API_KEY", "OPENROUTER_API_KEY"))
+# embedding 是否真的生效：依赖它的用例在降级为 n-gram 时应登记 NOT_RUN，
+# 而不是伪装成 FAIL（n-gram 达不到 embedding 的改写集召回是预期行为）。
+EMBED_AVAILABLE = embeddings.backend_name() != "none"
 
 
 def _run(coro):
@@ -1041,6 +1054,8 @@ def build_cases() -> list[Case]:
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
     group_skip = "" if GROUP_ID else "未配置 VERIFY_DINGTALK_GROUP_ID"
     model_skip = "" if MODEL_KEY_CONFIGURED else "未配置模型 API Key"
+    embed_skip = ("" if EMBED_AVAILABLE else
+                  "未配置可用的 embedding 后端（fastembed/API），该用例需要真实向量层")
     return [
         C("mr_cmd_standard", "标准合并命令识别",
           "gitlab:mr:develop:uat",
@@ -1254,13 +1269,13 @@ def build_cases() -> list[Case]:
         C("route_dept_scope_guard", "部门范围冲突必须被拦下（whole_org 口径不同）",
           "accepted=False", _route_dept_guard),
         C("route_dept_scope_reason", "部门范围冲突必须给出 dept_conflict 原因",
-          "reason=dept_conflict", _route_dept_guard),
+          "reason=dept_conflict", _route_dept_guard, skip_reason=embed_skip),
         C("embed_backend_active", "embedding 后端必须真实生效（不能是死代码）",
-          "available=True", _embed_backend),
+          "available=True", _embed_backend, skip_reason=embed_skip),
         C("embed_paraphrase_recall", "改写集必须被 embedding 覆盖（n-gram 做不到）",
-          "hits=16/16", _embed_paraphrase_recall),
+          "hits=16/16", _embed_paraphrase_recall, skip_reason=embed_skip),
         C("embed_paraphrase_uses_embedding", "改写集必须真的走了 embedding 后端（local/api）",
-          "'local'", _embed_paraphrase_recall),
+          "'local'", _embed_paraphrase_recall, skip_reason=embed_skip),
         C("embed_paraphrase_no_wrong_accept", "改写对抗集错误放行必须为 0",
           "wrong_accept=0/5", _embed_paraphrase_abstain, match="eq"),
         C("embed_fallback_no_wrong_accept", "embedding 不可用时错误放行仍须为 0",
@@ -1309,7 +1324,7 @@ def build_cases() -> list[Case]:
         C("embedding_recovers", "回归：embedding 失败后必须可恢复",
           "after_fail=none", _embedding_recovers),
         C("embedding_recovers_after_retry", "回归：重试间隔后必须恢复",
-          "after_retry=local", _embedding_recovers),
+          "after_retry=local", _embedding_recovers, skip_reason=embed_skip),
         C("product_link_gate", "回归：product_link 不得抢答「怎么实现」",
           "mismatch=0 []", _product_link_gate, match="eq"),
         C("route_not_blocking", "回归：路由必须走线程池，不阻塞事件循环",

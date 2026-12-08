@@ -27,7 +27,7 @@ def check() -> list[str]:
         if len(want) != len(have):
             problems.append(f"{scale} 分桶数量 {len(have)} != 实测 {len(want)}")
             continue
-        for i, (a, b) in enumerate(zip(want, have)):
+        for i, (a, b) in enumerate(zip(want, have, strict=True)):
             for key in ("lo", "hi", "accuracy", "n"):
                 if abs(float(a[key]) - float(b[key])) > TOL:
                     problems.append(

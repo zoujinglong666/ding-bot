@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+from collections import OrderedDict
 
 from agent_core import embeddings
 
@@ -283,6 +284,13 @@ def _embed_route(q: str) -> dict | None:
     return {**result, "accepted": True, "reason": "accepted"}
 
 
+# 同一句话在群里反复出现很常见：路由结果只依赖 (问题, 阈值, 后端)，
+# 加一个有界 LRU 避免重复做 n-gram/embedding 计算。后端变化时 key 随之变化。
+_ROUTE_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_ROUTE_LOCK = threading.Lock()
+_ROUTE_CACHE_MAX = int(os.getenv("ROUTE_CACHE_MAX", "512"))
+
+
 def route(question: str, *, accept_threshold: float | None = None,
           margin_threshold: float | None = None,
           use_embedding: bool = True) -> dict:
@@ -300,16 +308,30 @@ def route(question: str, *, accept_threshold: float | None = None,
         return empty
     accept = ACCEPT_THRESHOLD if accept_threshold is None else accept_threshold
     margin_min = MARGIN_THRESHOLD if margin_threshold is None else margin_threshold
+    key = (q, accept, margin_min, use_embedding, embeddings.backend_name())
+    with _ROUTE_LOCK:
+        hit = _ROUTE_CACHE.get(key)
+        if hit is not None:
+            _ROUTE_CACHE.move_to_end(key)
+            return dict(hit)
+
+    def finish(result: dict) -> dict:
+        with _ROUTE_LOCK:
+            _ROUTE_CACHE[key] = dict(result)
+            _ROUTE_CACHE.move_to_end(key)
+            while len(_ROUTE_CACHE) > _ROUTE_CACHE_MAX:
+                _ROUTE_CACHE.popitem(last=False)
+        return result
 
     ng = _ngram_route(q, accept, margin_min)
     if ng["accepted"]:
-        return {**ng, "backend": "ngram", "neg_margin": 0.0}
+        return finish({**ng, "backend": "ngram", "neg_margin": 0.0})
     if not use_embedding:
-        return {**ng, "backend": "ngram", "neg_margin": 0.0}
+        return finish({**ng, "backend": "ngram", "neg_margin": 0.0})
     er = _embed_route(q)
     if er is None:
-        return {**ng, "backend": "ngram", "neg_margin": 0.0}
-    return er
+        return finish({**ng, "backend": "ngram", "neg_margin": 0.0})
+    return finish(er)
 
 
 def warmup() -> None:
@@ -328,3 +350,5 @@ def reset_cache() -> None:
     with _VEC_LOCK:
         _EX_VECS = None
         _NEG_VECS = None
+    with _ROUTE_LOCK:
+        _ROUTE_CACHE.clear()

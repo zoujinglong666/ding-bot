@@ -65,7 +65,7 @@ def calibrated_score(raw: float, scale: str) -> float:
         return points[0][1]
     if raw >= points[-1][0]:
         return points[-1][1]
-    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+    for (x0, y0), (x1, y1) in zip(points, points[1:], strict=False):
         if x0 <= raw <= x1:
             t = (raw - x0) / (x1 - x0) if x1 > x0 else 0.0
             return _clamp(y0 + t * (y1 - y0))
@@ -143,6 +143,8 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     band = BAND_HIGH if score >= _HIGH else BAND_MID if score >= _MID else BAND_LOW
 
     candidates = [str(c.get("intent") or "") for c in competing if c.get("intent")]
+    weak_count = len([c for c in competing
+                      if not isinstance(c, dict) or not str(c.get("why_rejected") or "").strip()])
     # 可执行性优先于形式标签：模型给出执行 plan 与「动作/领域」槽位时，说明它
     # 确实知道怎么做，形式上的 ask_clarify / missing_slot 不应触发卡片。
     # 但 person/target 只是指代对象，不代表知道做什么——「吐槽一下某人」也会
@@ -164,6 +166,10 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
         or (next_action in ("ask_clarify", "abort") and not actionable)
         or (len(candidates) >= 2 and score < _HIGH
             and next_action != "commit" and not actionable)
+        # 两个以上「连排除理由都写不出来」的竞争意图：模型并没有真的做决定，
+        # 即使标了 commit 也不能直接执行。有可执行 plan 时仍优先执行，
+        # 避免重新引入「先挂卡再出答案」的双回复。
+        or (weak_count >= 2 and score < _HIGH and not actionable)
     )
     if should_clarify:
         reasons.append(f"clarify(next={next_action},band={band})")

@@ -12,6 +12,9 @@ SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
 
 _GROUP_CUES = re.compile(r"(本群|当前群|群里|群内|群成员|这个群|咱们群|本群成员)")
 _ORG_CUES = re.compile(r"(全集团|全公司|全员|整个集团|整个公司|集团全体|我们公司|咱们公司|我们集团|咱们集团|本公司)")
+# 裸「公司/集团 + 人数/名单」也是全组织口径（「帮我查一下公司有多少人」）。
+# 不写进 _ORG_CUES 是为了避免把「公司文档在哪」之类的句子也判成 org。
+_BARE_ORG_RE = re.compile(r"(公司|集团).{0,8}(多少人|几个人|几人|多少号人|人数|全员名单|有谁)")
 # 只认「明确指向提问者本人」的措辞。
 # 裸「我」会把「我们公司有多少人」「帮我查一下公司多少人」判成 scope=self，
 # 覆盖模型/向量层给出的 org，导致路由正确却被强制澄清（实测复现）。
@@ -141,6 +144,8 @@ def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) ->
     if _GROUP_CUES.search(q):
         return "group"
     if _ORG_CUES.search(q):
+        return "org"
+    if _BARE_ORG_RE.search(q):
         return "org"
     # 「我的部门 / 我们团队 / 我所在中心」：宾语是部门，不能因为「我的」判 self
     if _SELF_DEPT_RE.search(q):
