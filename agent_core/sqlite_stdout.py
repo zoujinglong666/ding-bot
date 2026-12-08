@@ -19,7 +19,7 @@ _ORIGINAL_MARK = "_agent_original_print"
 
 def install_sqlite_stdout(log_store: Any, enabled: bool = True) -> Callable[..., None]:
     """安装 print → SQLite 包装；重复调用返回同一个包装函数，不重复落库。"""
-    current = getattr(builtins, "print")
+    current = builtins.print
     if getattr(current, _MARK, False):
         return current
 

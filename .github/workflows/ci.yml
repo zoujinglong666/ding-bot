@@ -60,6 +60,9 @@ jobs:
       - name: Gate - rule confidence vs measurement
         run: python -X utf8 evals/check_confidence.py
 
+      - name: Gate - confidence buckets vs labelled data
+        run: python -X utf8 evals/check_calibration.py
+
       - name: Gate - prompt baseline
         run: python -X utf8 evals/prompt_baseline.py --check
 
@@ -96,9 +99,34 @@ jobs:
           python -X utf8 -m unittest discover -s tests -p test_intent_exemplars.py -v
           python -X utf8 -m unittest discover -s tests -p test_intent_name_coercion.py -v
           python -X utf8 -m unittest discover -s tests -p test_intent_precision.py -v
+          python -X utf8 -m unittest discover -s tests -p test_intent_abstain.py -v
+          python -X utf8 -m unittest discover -s tests -p test_intent_consistency.py -v
+          python -X utf8 -m unittest discover -s tests -p test_confidence_calibration.py -v
 
       - name: Gate - verified evidence tests
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
         run: python -X utf8 tests/run_verified.py --quiet --report tests/verified_report.md
+
+      # 真实模型意图用例需要 API Key：有 Key 的仓库/Fork 才跑只读用例，
+      # 写操作用例（integration-write）一律不进 CI。
+      - name: Gate - LLM intent cases (key configured only)
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+        run: |
+          if [ -z "$AGNES_API_KEY" ]; then
+            echo "[LLM] 未配置 AGNES_API_KEY，跳过真实模型意图用例"
+            exit 0
+          fi
+          python -X utf8 tests/run_verified.py --quiet \
+            --kinds unit,integration-readonly \
+            --report tests/verified_llm_report.md
+
+      - name: Gate - rule layer precision
+        run: python -X utf8 evals/run_evals.py --layer rule --min-rule-precision 0.95
+
+      - name: Check embedding backend (deployment readiness)
+        run: python -X utf8 evals/check_embed_backend.py
 
       - name: Gate - golden intent eval
         run: python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9 --report evals/latest_eval.md

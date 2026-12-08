@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "note": "由 evals/calibrate_confidence.py 从标注集生成，勿手改",
+  "rule": [
+    {
+      "lo": 0.85,
+      "hi": 0.9,
+      "accuracy": 1.0,
+      "n": 6
+    },
+    {
+      "lo": 0.9,
+      "hi": 0.95,
+      "accuracy": 1.0,
+      "n": 98
+    }
+  ],
+  "vector": [
+    {
+      "lo": 0.5,
+      "hi": 0.7,
+      "accuracy": 1.0,
+      "n": 6
+    },
+    {
+      "lo": 0.7,
+      "hi": 0.85,
+      "accuracy": 1.0,
+      "n": 1
+    },
+    {
+      "lo": 0.95,
+      "hi": 1.0,
+      "accuracy": 1.0,
+      "n": 38
+    }
+  ]
+}

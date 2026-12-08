@@ -222,9 +222,7 @@ def _times_in(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int, s
         hour = int(m.group("h"))
         minute = int(m.group("m") or m.group("m2") or 0)
         period = m.group("period") or ""
-        if period in ("下午", "晚上") and hour < 12:
-            hour += 12
-        elif period == "中午" and hour < 12:
+        if (period in ("下午", "晚上") or period == "中午") and hour < 12:
             hour += 12
         if hour > 23 or minute > 59:
             continue

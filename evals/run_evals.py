@@ -76,10 +76,10 @@ def _abstain_applies(case: dict, layer: str) -> bool:
 
 
 def _is_abstained(pred: str | None, raw: dict | None, layer: str) -> bool:
-    """非向量层：落到 general 或要求澄清都算正确弃权。"""
+    """非向量层：落到 general/abstain 或要求澄清都算正确弃权。"""
     if layer == "vector":
         return pred is None
-    if not pred or str(pred) == "general":
+    if not pred or str(pred) in ("general", "abstain"):
         return True
     return bool((raw or {}).get("need_clarify"))
 
@@ -96,6 +96,7 @@ def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
     abstain_ok = 0
     wrong_accept: list[dict] = []
     backends: dict[str, int] = {}
+    backend_stats: dict[str, dict[str, int]] = {}
 
     for case in (cases if cases is not None else GOLD_CASES):
         gold = case["intent"]
@@ -103,13 +104,12 @@ def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
         if expect_abstain and not _abstain_applies(case, layer):
             continue
         pred, raw = predict(case["q"])
-        if _is_abstained(pred, raw, layer):
+        abstained = _is_abstained(pred, raw, layer)
+        if abstained:
             abstain += 1
         backend = str((raw or {}).get("backend") or "")
-        if backend:
-            backends[backend] = backends.get(backend, 0) + 1
         if expect_abstain:
-            ok = _is_abstained(pred, raw, layer)
+            ok = abstained
             if ok:
                 abstain_ok += 1
             else:
@@ -117,20 +117,28 @@ def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
                                      "note": case.get("note", "")})
             details.append({"q": case["q"], "gold": f"{gold}（应弃权）",
                             "pred": pred or "（弃权）",
-                            "ok": ok, "raw": raw})
-            continue
-        stat = per.setdefault(gold, {"tp": 0, "fp": 0, "fn": 0})
-        if pred == gold:
-            stat["tp"] += 1
+                            "ok": ok, "raw": raw, "expect_abstain": True})
         else:
-            stat["fn"] += 1
-            if pred:
-                per.setdefault(pred, {"tp": 0, "fp": 0, "fn": 0})["fp"] += 1
-        pred_label = pred or "（弃权）"
-        row = confusion.setdefault(gold, {})
-        row[pred_label] = row.get(pred_label, 0) + 1
-        details.append({"q": case["q"], "gold": gold, "pred": pred or "（弃权）",
-                        "ok": pred == gold, "raw": raw})
+            stat = per.setdefault(gold, {"tp": 0, "fp": 0, "fn": 0})
+            if pred == gold:
+                stat["tp"] += 1
+            else:
+                stat["fn"] += 1
+                if pred:
+                    per.setdefault(pred, {"tp": 0, "fp": 0, "fn": 0})["fp"] += 1
+            pred_label = pred or "（弃权）"
+            row = confusion.setdefault(gold, {})
+            row[pred_label] = row.get(pred_label, 0) + 1
+            ok = pred == gold
+            details.append({"q": case["q"], "gold": gold, "pred": pred or "（弃权）",
+                            "ok": ok, "raw": raw, "expect_abstain": False})
+        if backend:
+            backends[backend] = backends.get(backend, 0) + 1
+            bs = backend_stats.setdefault(
+                backend, {"total": 0, "correct": 0, "abstain": 0})
+            bs["total"] += 1
+            bs["correct"] += int(ok)
+            bs["abstain"] += int(abstained)
 
     metrics = {}
     for intent, s in per.items():
@@ -147,7 +155,15 @@ def evaluate(layer: str, cases: list[dict] | None = None) -> dict:
             "accuracy": round(correct / total, 4) if total else 0.0,
             "abstain": abstain, "abstain_rate": round(abstain / total, 4) if total else 0.0,
             "abstain_ok": abstain_ok, "metrics": metrics, "details": details,
-            "wrong_accept": wrong_accept, "backends": backends, "confusion": confusion}
+            "wrong_accept": wrong_accept, "backends": backends,
+            "backend_stats": backend_stats, "confusion": confusion}
+
+
+def paraphrase_recall(rep: dict) -> float:
+    """改写集正向样本召回（应弃权样本不计入，否则弃权正确会被误算成命中）。"""
+    positive = [d for d in rep.get("details", []) if not d.get("expect_abstain")]
+    return (round(sum(1 for d in positive if d["ok"]) / len(positive), 4)
+            if positive else 0.0)
 
 
 def evaluate_paraphrase(layer: str = "vector") -> dict:
@@ -216,6 +232,13 @@ def render(rep: dict, min_precision: float, min_accuracy: float) -> str:
         if backends:
             lines.append("- 决策后端分布："
                          + "，".join(f"{k}={v}" for k, v in sorted(backends.items())))
+        for backend, s in sorted((rep.get("backend_stats") or {}).items()):
+            lines.append(f"- 后端 {backend}：{s['correct']}/{s['total']} 正确，"
+                         f"弃权 {s['abstain']}")
+        positive = [d for d in rep["details"] if not d.get("expect_abstain")]
+        if positive:
+            lines.append(f"- 正向样本召回：{sum(1 for d in positive if d['ok'])}/"
+                         f"{len(positive)}")
     lines += ["", "## 每意图准确率 / 召回率", "",
               "| 意图 | TP | FP | FN | precision | recall | F1 |",
               "|---|---|---|---|---|---|---|"]
@@ -236,7 +259,9 @@ def render(rep: dict, min_precision: float, min_accuracy: float) -> str:
 
 
 def gate(rep: dict, min_precision: float, min_accuracy: float,
-         extra_reports: list[dict] | None = None) -> list[str]:
+         extra_reports: list[dict] | None = None,
+         min_rule_precision: float = 0.95,
+         min_paraphrase_recall: float = 0.6) -> list[str]:
     problems: list[str] = []
     if rep["layer"] == "vector":
         if rep["wrong_accept"]:
@@ -252,12 +277,31 @@ def gate(rep: dict, min_precision: float, min_accuracy: float,
             if extra["wrong_accept"]:
                 problems.append(
                     f"改写集存在 {len(extra['wrong_accept'])} 条错误放行（必须为 0）")
+            recall = paraphrase_recall(extra)
+            # 只有 embedding 真的生效时才卡改写集召回：n-gram 降级模式下
+            # 改写集大量弃权是预期行为（会回落到 LLM），不该把 CI 卡死。
+            backends = set(extra.get("backends") or {}) | set(rep.get("backends") or {})
+            if backends & {"local", "api"} and recall < min_paraphrase_recall:
+                problems.append(
+                    f"改写集召回={recall} < {min_paraphrase_recall}（embedding 后端）")
     else:
         # 规则/LLM 层同样禁止「该弃权却给出高置信意图」：这类错误会被直接拿去做工具调用
         if rep["wrong_accept"]:
             problems.append(
                 f"存在 {len(rep['wrong_accept'])} 条错误放行（该弃权却给出确定意图，必须为 0）")
-        if rep["accuracy"] < min_accuracy:
+        if rep["layer"] == "rule":
+            # 规则层的 general 是「没认出来」的弃权桶，不是可执行意图。
+            # 用总 accuracy 卡它等于惩罚「老实承认没听懂」，所以只看真正
+            # 被规则判出过的意图的 precision（它们才是下游会直接执行的）。
+            covered = {i: m for i, m in rep["metrics"].items()
+                       if i != "general" and (m["tp"] + m["fp"]) > 0}
+            if not covered:
+                problems.append("规则层没有覆盖任何意图，无法验证 precision")
+            for intent, m in sorted(covered.items()):
+                if m["precision"] < min_rule_precision:
+                    problems.append(
+                        f"规则层 {intent} precision={m['precision']} < {min_rule_precision}")
+        elif rep["accuracy"] < min_accuracy:
             problems.append(f"accuracy={rep['accuracy']} < {min_accuracy}")
     return problems
 
@@ -267,6 +311,10 @@ def main() -> int:
     ap.add_argument("--layer", default="vector", choices=sorted(PREDICTORS))
     ap.add_argument("--min-precision", type=float, default=0.9)
     ap.add_argument("--min-accuracy", type=float, default=0.8)
+    ap.add_argument("--min-rule-precision", type=float, default=0.95,
+                    help="规则层已覆盖意图的最低 precision（不再用总 accuracy）")
+    ap.add_argument("--min-paraphrase-recall", type=float, default=0.6,
+                    help="embedding 生效时改写集的最低召回")
     ap.add_argument("--report", default="")
     ap.add_argument("--no-paraphrase", action="store_true",
                     help="跳过改写集评测（embedding 层泛化度量）")
@@ -280,6 +328,7 @@ def main() -> int:
         extra_reports.append(para)
         text += "\n\n" + render(para, args.min_precision, args.min_accuracy)
         text += (f"\n\n## 改写集小结\n\n- 命中 {para['correct']}/{para['total']}"
+                 f"，正向召回 {paraphrase_recall(para)}"
                  f"，错误放行 {len(para['wrong_accept'])}"
                  f"，后端分布 {para.get('backends') or {}}")
     if args.report:
@@ -289,7 +338,9 @@ def main() -> int:
     else:
         print(text)
 
-    problems = gate(rep, args.min_precision, args.min_accuracy, extra_reports)
+    problems = gate(rep, args.min_precision, args.min_accuracy, extra_reports,
+                    min_rule_precision=args.min_rule_precision,
+                    min_paraphrase_recall=args.min_paraphrase_recall)
     if problems:
         print("\n[GATE] 未通过：")
         for p in problems:

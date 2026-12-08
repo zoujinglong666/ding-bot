@@ -2,6 +2,7 @@ import difflib
 import os
 import re
 
+from agent_core.intent_exemplars import ALLOWED_INTENTS
 from agent_core.intent_source import is_trusted_source
 from agent_core.rules import get as get_rule
 from dws_client import (
@@ -518,6 +519,33 @@ def _rule_conf(intent: str) -> float:
     return RULE_CONFIDENCE.get(intent, _DEFAULT_RULE_CONFIDENCE)
 
 
+ABSTAIN_INTENT = "abstain"
+ABSTAIN_CLARIFY = "这次我没太把握，能不能补充一下具体对象或范围？"
+
+
+def mark_abstain(result: dict) -> dict:
+    """把「不可信来源的 general 兜底」升级为显式弃权。
+
+    规则层的 general 只是「没认出来」，不是用户真的想聊开放话题。以前它
+    在 LLM 失败/限流时被当成有效意图送进工具链，模型会从全量只读工具里
+    随便挑一个查，答非所问且用户看不出机器人其实没理解。这里把它变成
+    一等状态：need_clarify + 最小澄清问句，下游统一不进工具链。
+    可信来源（llm/vector）给出的 general 是模型主动选择，不改写。
+    """
+    out = dict(result or {})
+    if str(out.get("intent") or "") != "general":
+        return out
+    if is_trusted_source(out.get("source")):
+        return out
+    out["intent"] = ABSTAIN_INTENT
+    out["confidence"] = 0.0
+    out["next_action"] = "ask_clarify"
+    out["need_clarify"] = True
+    out["clarify_question"] = ABSTAIN_CLARIFY
+    out["plan"] = []
+    return out
+
+
 def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dict:
     """统一意图层：先定意图和槽位，再交给对应处理器。
 
@@ -764,14 +792,8 @@ INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确�
 - commit：意图已确定，交执行器
 - abort：越权、超范围或无意义"""
 
-ALLOWED_INTENTS = {
-    "person_profile", "role_members", "dept_members", "executives", "leader",
-    "relationship", "self_attribute", "document_qa", "calendar", "minutes",
-    "knowledge", "contact_info", "action", "chitchat", "general", "web_search", "code_qa",
-    "image_gen", "image_batch", "build", "multi_task", "unspoken", "speaker_stats",
-    "redpacket", "whole_org",
-    "group_members",
-}
+# 唯一数据源在 agent_core.intent_exemplars（示例表）；这里只做重导出，
+# 避免「prompt 里有的标签、工具白名单里没有」这类多份清单漂移。
 # 意图 → 规划器可见工具：每轮只暴露该领域的 2~6 个工具，避免 26 个工具互相干扰。
 # 未列出的意图 / 低置信 / 需澄清 / 复合问题一律 fail-open 回全量。
 INTENT_TOOLS: dict[str, set[str]] = {
@@ -800,7 +822,9 @@ INTENT_TOOLS: dict[str, set[str]] = {
                   "gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
     "minutes": {"search_minutes", "read_minutes"},
     "web_search": {"search_web"},
-    "chitchat": {"memory_search", "search_chat", "search_web"},
+    # 闲聊只凭已有印象回应，不给群消息/联网检索：否则「吐槽一下某人」
+    # 会被规划器拿去查通讯录或搜聊天记录，答非所问。
+    "chitchat": {"memory_search"},
     # general 是兜底桶，不开放 search_contact：真正查人的请求会判
     # person_profile/contact_info/role_members，靠 general 兜底查人只会答非所问
     # （如「吐槽一下某人」被误判 general 后去搜通讯录当素材）。

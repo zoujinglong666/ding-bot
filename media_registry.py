@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 
@@ -21,18 +22,13 @@ def _key(chat_id: str, sender_id: str = "", sender: str = "") -> str:
 
 
 def _remove(path: str) -> None:
-    try:
+    with contextlib.suppress(OSError):
         if path and os.path.exists(path):
             os.remove(path)
         # 这些文件都放在 _inimg_keep_ 临时目录里，顺手把空目录清掉
         parent = os.path.dirname(path or "")
         if parent and os.path.basename(parent).startswith("_inimg_keep_"):
-            try:
-                os.rmdir(parent)
-            except OSError:
-                pass
-    except OSError:
-        pass
+            os.rmdir(parent)
 
 
 def _sweep(now: float | None = None) -> None:

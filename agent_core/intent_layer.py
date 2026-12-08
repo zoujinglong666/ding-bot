@@ -41,7 +41,7 @@ _INTENT_SCOPE = {
 
 _INTENT_TOOLS = {
     "group_members": ("list_group_members",),
-    "whole_org": ("org_member_stats",),
+    "whole_org": ("search_contact", "list_group_members"),
     "dept_members": ("search_contact", "list_group_members"),
     "unspoken": ("search_chat", "list_group_members"),
     "redpacket": ("search_chat",),

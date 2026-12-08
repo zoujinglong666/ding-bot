@@ -220,13 +220,13 @@ def _example_vectors():
             vecs = embeddings.embed(list(examples))
             if vecs is None:
                 return None, None
-            ex[intent] = list(zip(examples, vecs))
+            ex[intent] = list(zip(examples, vecs, strict=False))
         neg: dict[str, list[tuple[str, tuple[float, ...]]]] = {}
         for intent, examples in ROUTE_NEGATIVES.items():
             vecs = embeddings.embed(list(examples))
             if vecs is None:
                 return None, None
-            neg[intent] = list(zip(examples, vecs))
+            neg[intent] = list(zip(examples, vecs, strict=False))
         _EX_VECS, _NEG_VECS = ex, neg
         return _EX_VECS, _NEG_VECS
 

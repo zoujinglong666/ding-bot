@@ -169,7 +169,7 @@ def embed(texts) -> list[tuple[float, ...]] | None:
             if len(vecs) != len(missing):
                 _mark_failed(f"向量数量不匹配：{len(vecs)} != {len(missing)}")
                 return None
-            for text, vec in zip(missing, vecs):
+            for text, vec in zip(missing, vecs, strict=False):
                 _CACHE[text] = tuple(float(x) for x in vec)
             while len(_CACHE) > max(1, CACHE_SIZE):
                 _CACHE.popitem(last=False)
@@ -183,7 +183,7 @@ def embed(texts) -> list[tuple[float, ...]] | None:
 def cosine(a, b) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
     na = sum(x * x for x in a) ** 0.5
     nb = sum(y * y for y in b) ** 0.5
     return dot / (na * nb) if na and nb else 0.0
