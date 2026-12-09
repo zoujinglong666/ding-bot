@@ -180,6 +180,24 @@ TaskSpec {
 - 多任务按 `Plan-and-Solve` 逐个子问题求解再汇总；
 - 写操作不进初始 DAG，单独经写网关提交。
 
+意图阶段的自主计划由 `agent_core/planning/plan.py` 统一归一化（参考 OpenAI tool_use / Claude tool_use
+的做法），`_plan_from_intent` 只做委托：
+
+1. **先校验再执行**：用 `ToolRegistry.validate_params` 校验每个步骤的参数，
+   含 `$N` 引用的步骤留到执行阶段；非法步骤整体放弃，交回规划器；
+2. **DAG 与并行**：`depends_on` / `$1.字段` 反推依赖，拓扑分批，同批步骤 `asyncio.gather` 并行；
+3. **指代单点解析**：「我们部门 / 本组」由 `needs_self_resolution()` 标记，执行前用本人档案
+   替换成真实部门；同样的判断不再散落在 role / profile / search_contact 各处；
+4. **有界修复**：工具失败时把 `tool / args / 原始返回` 回灌规划器只改一步（整轮最多一次），
+   失败步骤留痕而不静默 `break`；步骤绑定 `sub_id`，供覆盖验收核对子问题。
+5. **先路由再规划**：自指岗位查询（`role` + 「我们部门」）先交给 `role_members` 确定性 handler，
+   由它解析本人真实部门并沿组织层级向上找；模型漏给 `subtasks` 时由契约层按原文补两个诉求，
+   避免整句被单点规划器吞掉（旧的「答成前端组 4 个无关成员」）。
+
+黄金用例在 `tests/run_verified.py`：`plan_contract_rejects_bad_args` /
+`plan_self_reference_flagged` / `plan_run_resolves_self` / `plan_parallel_waves` /
+`plan_repair_once`。它们先于实现写并跑出失败基线，再随实现转绿。
+
 ### 4.4 工具层（标准化四步）
 
 ```text

@@ -484,7 +484,10 @@ def _extract_dept_query(question: str) -> str:
 
 _SEQ_TASK_RE = re.compile(r"^(.{2,80}?)\s*(?:再|然后|接着)\s*(.{2,80}?)$")
 _TASK_ACTION_RE = re.compile(
-    r"(查|找|检索|搜索|分析|总结|整理|生成|画|写|列出|统计|计算|预测|做|制作|给)")
+    r"(查|找|检索|搜索|分析|总结|整理|生成|画|写|列出|统计|计算|预测|做|制作|给|"
+    r"分别是|是哪|有哪些|都有谁)")
+# 第二段明确引用第一段的「他们/这些/上面」时，即使没写「再/然后」也是两个诉求
+_TASK_DEPEND_RE = re.compile(r"(根据|基于|按|结合|用|参考)?\s*(他们|她们|它们|这些|那些|上面|刚才|前面|前述|其)")
 
 
 def _fallback_multi_tasks(question: str) -> list[str]:
@@ -498,17 +501,24 @@ def _fallback_multi_tasks(question: str) -> list[str]:
                  for p in re.split(r"(?:^|\s)\d+[.、)]\s*", q) if p.strip()]
         if len(parts) >= 2:
             return [p[:120] for p in parts]
+    def _two_tasks(first: str, second: str) -> bool:
+        return (len(first) >= 2 and len(second) >= 2
+                and bool(_TASK_ACTION_RE.search(first))
+                and bool(_TASK_ACTION_RE.search(second))
+                and bool(_TASK_DEPEND_RE.search(second)))
+
     m = _SEQ_TASK_RE.match(q)
-    if not m:
+    if m:
+        first = m.group(1).strip(" ，,。；;！!？?")
+        second = m.group(2).strip(" ，,。；;！!？?")
+        if _two_tasks(first, second):
+            return [first[:120], second[:120]]
         return []
-    first = m.group(1).strip(" ，,。；;！!？?")
-    second = m.group(2).strip(" ，,。；;！!？?")
-    dependent = re.search(
-        r"(根据|基于|按|结合|用|参考).{0,6}(上面|刚才|前面|画像|结果|它|这|那些)", second)
-    if (len(first) >= 2 and len(second) >= 2
-            and _TASK_ACTION_RE.search(first) and _TASK_ACTION_RE.search(second)
-            and dependent):
-        return [first[:120], second[:120]]
+    # 模型常把「查名单 按姓氏写歌」这类空格分隔的两个诉求丢给单点规划器；
+    # 后一段明确依赖前一段（他们/这些/上面）时才拆，普通带空格的单问不拆。
+    parts = [p.strip(" ，,。；;！!？?") for p in re.split(r"\s+", q) if p.strip()]
+    if len(parts) == 2 and _two_tasks(parts[0], parts[1]):
+        return [p[:120] for p in parts]
     return []
 
 
@@ -1230,6 +1240,12 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
     if intent == fallback["intent"]:
         for k, v in fallback.get("slots", {}).items():
             slots.setdefault(k, v)
+    # 多任务模型常只给 goal，不给 subtasks；这里从原文补出两个诉求，
+    # 让 Plan-and-Solve 分别走确定性路由，而不是被单点规划器吞掉（I2）。
+    if intent == "multi_task" and len(slots.get("subtasks") or []) < 2:
+        tasks = _fallback_multi_tasks(question)
+        if len(tasks) >= 2:
+            slots["subtasks"] = tasks
     # 岗位人数守卫：即使模型漏填 role/gender，也用原文补上，避免下游按空岗位查
     if role_guard:
         slots.setdefault("role", role_guard)

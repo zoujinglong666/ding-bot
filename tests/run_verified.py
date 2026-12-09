@@ -1427,6 +1427,134 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_plan_contract_rejects_bad_args() -> str:
+    """P0 黄金：计划参数在执行前必须过工具参数契约，不能等工具报错。"""
+    decision = {"plan": [{"action": "probe_data", "purpose": "查群消息",
+                          "input": {"tool": "search_chat", "days": "二"}}]}
+    return str(reply_bot._plan_from_intent(decision, None))
+
+
+def _golden_plan_self_reference_resolved() -> str:
+    """P0 黄金：「我们部门」必须在执行前解析成本人真实部门。"""
+    from agent_core.planning import plan as planmod
+
+    decision = {"goal": "查产品经理", "slots": {"dept": "我们部门", "role": "产品经理"},
+                "plan": [{"step": 1, "purpose": "按部门查岗位",
+                          "input": {"tool": "search_contact", "dept": "我们部门",
+                                    "role": "产品经理"}}]}
+    p = planmod.from_intent(decision, None)
+    if not p:
+        return "no_plan"
+    step = p.steps[0]
+    return f"resolve_self={step.resolve_self} waves={len(p.waves())}"
+
+
+def _golden_plan_run_resolves_self() -> str:
+    """P0 黄金：执行阶段必须调用统一指代解析器，而不是把「我们部门」发给工具。"""
+    from agent_core.planning import plan as planmod
+
+    decision = {"plan": [{"input": {"tool": "search_contact", "dept": "我们部门"}}]}
+    p = planmod.from_intent(decision, None)
+    seen: dict = {}
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        seen["args"] = args
+        return ("查到 4 位", {"ok": True})
+
+    async def fake_resolve(ctx, budget):
+        return "创通易购-数据信息中心"
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        obs = _run(reply_bot._run_plan(
+            planmod.to_dict(p), "cid", "邹京龙", "oid", time.monotonic() + 30,
+            "我们部门的产品经理", resolve_self=fake_resolve))
+    return f"dept={seen.get('args', {}).get('dept')} obs={len(obs)}"
+
+
+def _golden_plan_parallel_waves() -> str:
+    """P1 黄金：无依赖步骤必须一批并行执行；串行会在这条用例上超时。"""
+    plan = {"need_tools": True, "goal": "g", "steps": [
+        {"tool": "search_contact", "args": {"name": "A"}, "depends_on": []},
+        {"tool": "search_chat", "args": {"days": 7}, "depends_on": []},
+    ]}
+    started: list[str] = []
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        started.append(tool)
+        while len(started) < 2:
+            await asyncio.sleep(0.01)
+        return ("ok", {"ok": True})
+
+    try:
+        with patch.object(reply_bot, "run_tool_structured", fake_run):
+            obs = _run(asyncio.wait_for(
+                reply_bot._run_plan(plan, "cid", "张三", "oid",
+                                    time.monotonic() + 30, "问题"), 3))
+    except (TimeoutError, asyncio.TimeoutError):
+        return "timeout"
+    return f"parallel={len(started)} obs={len(obs)}"
+
+
+def _golden_plan_repair_once() -> str:
+    """P2 黄金：工具失败后定向修复一次，不整轮重来、不无限重试。"""
+    plan = {"need_tools": True, "goal": "g", "steps": [
+        {"tool": "search_contact", "args": {"dept": "我们部门"}, "purpose": "查岗位"}]}
+    calls: list[tuple] = []
+    repairs: list[int] = []
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        calls.append((tool, args.get("dept")))
+        if args.get("dept") == "我们部门":
+            return ("没有找到「我们部门」", None)
+        return ("查到 4 位", {"ok": True})
+
+    async def fake_repair(step, obs, deadline):
+        repairs.append(1)
+        return {"tool": "search_contact",
+                "args": {"dept": "创通易购-数据信息中心"}, "purpose": "修正部门后重试"}
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        obs = _run(reply_bot._run_plan(
+            plan, "cid", "邹京龙", "oid", time.monotonic() + 30, "问题",
+            repair=fake_repair))
+    success = sum(1 for o in obs if o.get("structured"))
+    return f"repairs={len(repairs)} calls={calls} success={success}"
+
+
+def _golden_multi_task_subtasks_filled() -> str:
+    """P1 黄金：模型漏给 subtasks 时，契约层必须按原文补出两个诉求。"""
+    obj = {"intent": "multi_task", "goal": "查产品经理并写歌",
+           "slots": {"role": "产品经理", "dept": "我们部门"}}
+    out = agent_intent._normalize_intent_result(
+        obj, {"intent": "general"},
+        "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌")
+    return f"n={len(out.get('slots', {}).get('subtasks') or [])}"
+
+
+def _golden_plan_routes_self_role_step() -> str:
+    """P1 黄金：自指 + 岗位查询必须先走确定性 handler，不能裸调 search_contact。"""
+    plan = {"need_tools": True, "goal": "g", "steps": [
+        {"tool": "search_contact", "args": {"dept": "我们部门", "role": "产品经理"},
+         "purpose": "查岗位"}]}
+    calls: list[str] = []
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        calls.append(tool)
+        return ("ok", {"ok": True})
+
+    async def fake_route(step, ctx, dl):
+        return {"tool": "role_members", "args": step["args"],
+                "result": "查到 4 位产品经理",
+                "structured": {"ok": True, "tool": "role_members"},
+                "routed": "ROLE"}
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        obs = _run(reply_bot._run_plan(
+            plan, "cid", "邹京龙", "oid", time.monotonic() + 30, "问题",
+            route_step=fake_route))
+    return f"tools={calls} routed={obs[0].get('routed')} obs={len(obs)}"
+
+
 def _plan_ref_matrix() -> str:
     """P0 黄金：上一步结构化字段必须能被 $1.字段 引用；引用不到必须留痕，不能静默丢弃。"""
     with_fields = {"ok": True, "tool": "user_detail",
@@ -1723,6 +1851,21 @@ def build_cases() -> list[Case]:
           "None", _plan_from_intent_rejects_unknown, match="eq"),
         C("intent_plan_reject_not_allowed", "不在本次允许清单内的工具必须放弃",
           "None", _plan_from_intent_rejects_not_allowed, match="eq"),
+        C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
+          "None", _golden_plan_contract_rejects_bad_args, match="eq"),
+        C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",
+          "resolve_self=True waves=1", _golden_plan_self_reference_resolved, match="eq"),
+        C("plan_run_resolves_self", "执行前把「我们部门」解析成本人真实部门",
+          "dept=创通易购-数据信息中心 obs=1", _golden_plan_run_resolves_self, match="eq"),
+        C("plan_parallel_waves", "无依赖步骤必须一批并行执行",
+          "parallel=2 obs=2", _golden_plan_parallel_waves, match="eq"),
+        C("plan_repair_once", "工具失败后定向修复一次，不整轮重来",
+          "repairs=1 calls=[('search_contact', '我们部门'), ('search_contact', '创通易购-数据信息中心')] success=1",
+          _golden_plan_repair_once, match="eq"),
+        C("multi_task_subtasks_filled", "模型漏给 subtasks 时按原文补出两个诉求",
+          "n=2", _golden_multi_task_subtasks_filled, match="eq"),
+        C("plan_routes_self_role_step", "自指岗位查询先走确定性 handler 而非裸查通讯录",
+          "tools=[] routed=ROLE obs=1", _golden_plan_routes_self_role_step, match="eq"),
         C("run_plan_intent_decision", "回归：_run_plan 必须能拿到 intent_decision",
           "obs=1 ctx_intent=speaker_stats", _run_plan_with_intent_decision, match="eq",
           repro="曾因 _run_plan 缺 intent_decision 参数导致 NameError"),
