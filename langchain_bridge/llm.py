@@ -16,6 +16,9 @@ def get_chat_model(*, temperature: float = 0.0, max_tokens: int = 500,
     """惰性创建模型；参数与现有 AsyncOpenAI 调用保持一致。"""
     from langchain_openai import ChatOpenAI
 
+    # 模型链由 model_gateway 的 OpenAI SDK 路径负责切换；LangChain 链只认单个模型名。
+    if isinstance(model, (list, tuple)):
+        model = model[0] if model else None
     name = model or model_name()
     key = (name, temperature, max_tokens, timeout, top_p)
     if key not in _model_cache:

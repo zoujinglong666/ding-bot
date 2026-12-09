@@ -59,7 +59,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
 4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 114 例）。
 5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
-6. **重启验证**：`reply_bot.py`、`push_bot.py` 两个进程都要重启，确认真实链路生效。
+6. **重启验证**：重启 `reply_bot.py`，确认真实链路生效。
 
 ### 2.3 允许的例外（可以不重构）
 
@@ -194,8 +194,8 @@ python -X utf8 tests/run_verified.py --kinds unit
 # 语法/导入自检
 python -X utf8 -c "import reply_bot"
 
-# 重启（两个进程都要）
-# 终止匹配 reply_bot.py / push_bot.py 的 python.exe，再以 -X utf8 -u 启动
+# 重启
+# 终止匹配 reply_bot.py 的 python.exe，再以 -X utf8 -u 启动（不要备份日志）
 # 校验：health.json 的 pid 与 heartbeat 必须更新（心跳 30s 一次，勿以 20s 未变判故障）
 ```
 
@@ -209,7 +209,7 @@ python -X utf8 -c "import reply_bot"
 - 需要手工隔离/搬移时设 `AGENT_STATE_DIR=<目录>`；单文件仍可用 `AGENT_LOG_DB` 等原有变量覆盖。
 - **禁止**在任何模块里重新 `os.getenv(...) or ROOT / "xxx.sqlite"` 拼路径——那正是 2026-12-08
   自检把 `agent_logs.sqlite` 写满 7MB、`histories.json` 混进 `测试用户` 会话的原因。
-- 手工清理：`DELETE FROM` 各表后 `VACUUM`；先停掉 `reply_bot.py` / `push_bot.py`，否则进程内的
+- 手工清理：`DELETE FROM` 各表后 `VACUUM`；先停掉 `reply_bot.py`，否则进程内的
   会话缓存会在下一次写入时把清掉的 `histories.json` 又刷回来。
 
 ---

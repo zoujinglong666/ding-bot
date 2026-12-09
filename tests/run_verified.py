@@ -557,8 +557,9 @@ def _norm_full_fields() -> str:
 
 def _prompt_structure() -> str:
     p = agent_intent.INTENT_SYSTEM_PROMPT
-    keys = ("自主规划", "行动", "输入边界", "置信度标定", "硬约束",
-            "next_action", "evidence", "competing_intents", "plan", "reasoning")
+    keys = ("<task>", "<intents>", "<rules>", "<confidence>", "<output>",
+            "<examples>", "next_action", "evidence", "competing_intents",
+            "plan", "reasoning")
     missing = [k for k in keys if k not in p]
     return "MISSING=" + ",".join(missing) if missing else "ALL_PRESENT"
 
@@ -766,9 +767,262 @@ def _gateway_single_model() -> str:
 
     has_backup = any(hasattr(model_gateway, name) for name in
                      ("backup_model", "backup_is_cooling", "_cool_backup"))
-    return (f"model={model_gateway.primary_model()} "
-            f"base={model_gateway.primary_base()} "
-            f"has_backup={has_backup}")
+    # 具体模型名可由 .env 调整，用例只锁定「单一 provider + 模型非空」这一不变量。
+    nonempty = bool(model_gateway.primary_model())
+    return (f"base={model_gateway.primary_base()} "
+            f"has_backup={has_backup} nonempty={str(nonempty).lower()}")
+
+
+def _gateway_intent_model() -> str:
+    """意图识别走独立小模型（默认 Qwen3-8B），与主对话模型解耦且可 env 覆盖。"""
+    import os
+    import model_gateway
+    import reply_bot
+
+    saved = os.environ.get("INTENT_MODEL")
+    saved_multi = os.environ.get("INTENT_MODELS")
+    try:
+        os.environ.pop("INTENT_MODEL", None)
+        os.environ.pop("INTENT_MODELS", None)
+        default = model_gateway.intent_model()
+        primary = model_gateway.primary_model()
+        bound = reply_bot.INTENT_MODEL
+        os.environ["INTENT_MODEL"] = "test/intent-override"
+        override = model_gateway.intent_model()
+    finally:
+        for key, value in (("INTENT_MODEL", saved), ("INTENT_MODELS", saved_multi)):
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    # 导入时的绑定值：复数链首优先，其次单项变量，最后代码默认。
+    expected_bound = (saved_multi or "").split(",")[0].strip() or saved or default
+    bound_ok = bound == expected_bound
+    ok = (default == "Qwen/Qwen3-8B" and bound_ok
+          and default != primary and override == "test/intent-override")
+    # 具体模型名由 .env 决定，只输出不变量，避免换模型就误报失败。
+    return (f"default={default} bound_ok={bound_ok} "
+            f"override={override} ok={str(ok).lower()}")
+
+
+def _gateway_model_failover() -> str:
+    """模型链：报错与超时都切下一个、可配任意多个、切换必须可观测。"""
+    import asyncio
+    import os
+    import model_gateway as mg
+
+    calls: list[str] = []
+    events: list[str] = []
+    timeouts: list[float | None] = []
+
+    class _Completions:
+        async def create(self, *, model=None, messages=None, timeout=None, **kwargs):
+            calls.append(str(model))
+            timeouts.append(timeout)
+            if model == "bad/model":
+                raise RuntimeError("model unavailable")
+            if model == "hang/model":
+                # 模拟 SDK 在单候选超时后抛 TimeoutError
+                await asyncio.sleep(0.01)
+                raise asyncio.TimeoutError("simulated timeout")
+            return "ok"
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    saved_hook = mg._failover_hook
+    saved_multi = os.environ.get("LLM_MODELS")
+    try:
+        mg.set_failover_hook(lambda src, dst, exc: events.append(f"{src}->{dst}"))
+        result = asyncio.run(mg.create_with_failover(
+            _Client(), models=["bad/model", "good/model", "third/model"],
+            messages=[], kwargs={}))
+        error_calls = list(calls)
+        calls.clear()
+        timeouts.clear()
+        timeout_result = asyncio.run(mg.create_with_failover(
+            _Client(), models=["hang/model", "good/model"],
+            messages=[], kwargs={}, attempt_timeout_s=0.05))
+        timeout_calls = list(calls)
+        timeout_passed = all(t == 0.05 for t in timeouts)
+        os.environ["LLM_MODELS"] = "m1,m2,m3"
+        three = mg.primary_models()
+    finally:
+        mg.set_failover_hook(saved_hook)
+        if saved_multi is None:
+            os.environ.pop("LLM_MODELS", None)
+        else:
+            os.environ["LLM_MODELS"] = saved_multi
+
+    expanded_same = mg.chain_for(mg.primary_model()) == mg.primary_models()
+    ok = (result == "ok" and timeout_result == "ok"
+          and error_calls == ["bad/model", "good/model"]
+          and timeout_calls == ["hang/model", "good/model"]
+          and timeout_passed
+          and events == ["bad/model->good/model", "hang/model->good/model"]
+          and three == ["m1", "m2", "m3"] and expanded_same)
+    return (f"result={result} timeout_result={timeout_result} "
+            f"calls={','.join(error_calls)} timeout_calls={','.join(timeout_calls)} "
+            f"timeout_passed={timeout_passed} events={','.join(events)} "
+            f"three={','.join(three)} expanded={expanded_same} ok={str(ok).lower()}")
+
+
+def _intent_failover_no_abstain() -> str:
+    """首候选卡住时网关切到下一个，用户拿到的仍是正常 LLM 答案而非弃权/澄清。"""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import model_gateway as mg
+    import reply_bot as rb
+
+    calls: list[str] = []
+    payload = ('{"intent":"speaker_stats","confidence":0.95,"evidence":'
+               '[{"quote":"今天谁发言最多","supports":"原文"}],'
+               '"plan":[],"next_action":"commit"}')
+
+    class _Completions:
+        async def create(self, *, model=None, messages=None, **kwargs):
+            calls.append(str(model))
+            if len(calls) == 1:
+                raise asyncio.TimeoutError("simulated hang")
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=payload))])
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    class _Cache:
+        def get(self, key):
+            return None
+
+        def set(self, key, value, ttl):
+            return None
+
+    fake_gateway = mg.ModelClient(primary=_Client())
+    q = f"今天谁发言最多 无感切换{time.time_ns()}"
+    with patch.object(rb, "ai_client", fake_gateway), \
+            patch.object(rb, "CACHE", _Cache()), \
+            patch.object(rb, "_model_blocked", lambda chat_id: False):
+        out = asyncio.run(rb.classify_intent_llm(q, "测试", "无感-oid"))
+
+    ok = (len(calls) == 2 and str(out.get("source") or "").startswith("llm")
+          and out.get("intent") == "speaker_stats" and not out.get("need_clarify"))
+    return (f"calls={len(calls)} source={out.get('source')} "
+            f"intent={out.get('intent')} clarify={out.get('need_clarify')} "
+            f"ok={str(ok).lower()}")
+
+
+def _intent_prompt_compact_contract() -> str:
+    """压缩后的意图提示词必须保住关键规则，且仍允许稀疏 JSON 输出。"""
+    import agent_intent as ai
+
+    prompt = ai.INTENT_SYSTEM_PROMPT
+    required = (
+        "speaker_stats", "unspoken", "role_members", "chitchat", "multi_task",
+        "code_qa", "leave_query", "document_send", "time_of_day", "ask_clarify",
+        "evidence", "trigger_build", "search_chat", "sub_questions",
+    )
+    missing = [name for name in required if name not in prompt]
+    compact = len(prompt) < 6000
+    sparse_schema = '"slots":{}' in prompt
+    no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
+
+    sparse = {
+        "intent": "speaker_stats", "confidence": 0.95,
+        "evidence": [{"quote": "今天谁发言最多", "supports": "最多+发言"}],
+        "slots": {"time": "今天"}, "next_action": "commit",
+    }
+    out = ai._normalize_intent_result(
+        sparse, {"intent": "general", "slots": {}}, "今天谁发言最多", "")
+    normalized = (out.get("intent") == "speaker_stats"
+                  and out.get("source") == "llm"
+                  and out.get("confidence") == 0.95
+                  and out.get("slots", {}).get("time") == "今天")
+
+    ok = compact and sparse_schema and no_ignored_keys and not missing and normalized
+    return (f"chars={len(prompt)} compact={compact} sparse_schema={sparse_schema} "
+            f"no_ignored={no_ignored_keys} missing={','.join(missing) or '-'} "
+            f"normalized={normalized} ok={str(ok).lower()}")
+
+
+def _jenkins_no_false_queue_timeout() -> str:
+    """队列项被消费但构建已完成时，不得误报「排队超时」。"""
+    import asyncio
+    from unittest.mock import patch
+
+    import pipeline_service as ps
+
+    async def no_sleep(_):
+        return None
+
+    def run_with(last_ts_ms: int) -> list[str]:
+        sent: list[str] = []
+
+        async def fake_send(chat_id, text):
+            sent.append(text)
+            return True
+
+        ticks = [1000.0]
+
+        def fake_time() -> float:
+            ticks[0] += 120
+            return ticks[0]
+
+        async def fake_api(url: str) -> dict:
+            if "queue" in url:
+                return {}  # 构建已开始后 Jenkins 会删除队列项
+            return {"lastBuild": {"number": 2912, "timestamp": last_ts_ms,
+                                  "building": False, "result": "SUCCESS",
+                                  "url": "https://jenkins/job/x/2912/"}}
+
+        with patch.object(ps, "_jenkins_api_json", fake_api), \
+                patch.object(ps, "send_reply", fake_send), \
+                patch.object(ps.asyncio, "sleep", no_sleep), \
+                patch.object(ps.time, "time", fake_time):
+            asyncio.run(ps._watch_jenkins_build(
+                "https://jenkins/queue/item/1/", branch="test"))
+        return sent
+
+    finished = run_with(2_000_000)   # 构建在排队之后开始并结束
+    stalled = run_with(0)            # 只有旧构建，确实没开始
+    no_false = not any("排队超时" in text for text in finished)
+    real_timeout = any("排队超时" in text for text in stalled)
+    ok = no_false and real_timeout
+    return (f"finished_msgs={len(finished)} no_false={no_false} "
+            f"stalled_msgs={len(stalled)} real_timeout={real_timeout} "
+            f"ok={str(ok).lower()}")
+
+
+def _daily_report_filters_merges() -> str:
+    """日报只统计实质性提交：分支合并记录不得进入条目与计数。"""
+    import pipeline_service as ps
+
+    def commit(title: str, author: str, short: str) -> dict:
+        return {"title": title, "author_name": author, "short_id": short,
+                "id": short * 8, "web_url": f"https://gitlab.local/{short}"}
+
+    commits = [
+        commit("fix(wms): 修复中转仓列表", "邹京龙", "cde1f33e"),
+        commit("Merge branch 'dev-zjl-bhfh-1106' into test", "邹京龙", "a8af5a62"),
+        commit("feat(ColConfig): 支持字段插入", "laifubin", "ba931cf9"),
+        commit("Merge pull request #12 from lfb-purchase into 'test'", "赖福彬", "bbeaceb2"),
+        commit("Merge branch 'yzq-int-13' of https://gitlab.dev into test", "叶智强", "a5a00b20"),
+    ]
+    report = ps._render_daily_report("2026-12-08", commits)
+    has_merge = "Merge" in report or "分支合并" in report
+    count_ok = "共 **2 次提交**" in report and "来自 **2 位同事**" in report
+    detail_ok = "cde1f33e" in report and "ba931cf9" in report
+    ok = not has_merge and count_ok and detail_ok
+    return (f"merge_in_report={has_merge} count_ok={count_ok} detail_ok={detail_ok} "
+            f"ok={str(ok).lower()}")
 
 
 def _gateway_thinking_body() -> str:
@@ -1458,7 +1712,7 @@ def build_cases() -> list[Case]:
           skip_reason=model_skip,
           repro="需要模型 API Key；429/超时会如实记为 FAIL/ERROR"),
 
-        C("prompt_structure", "新提示词必须包含推理/行动/规划/依据/硬约束各段",
+        C("prompt_structure", "提示词必须包含任务/意图/规则/置信度/输出/示例各段",
           "ALL_PRESENT", _prompt_structure, match="eq"),
         C("intent_plan_ok", "意图阶段计划可转成执行计划且参数正确",
           "need_tools=True tools=['search_chat'] args={'days': 1}",
@@ -1562,9 +1816,31 @@ def build_cases() -> list[Case]:
         C("rate_limit_daily_reset_wait", "reply_bot 层只做短冷却，长冷却会封停主模型",
           "fixed=True no_primary_block=True", _rate_limit_daily_reset),
         C("gateway_single_model", "网关只有 SiliconFlow 单一 provider，已移除备用",
-          "model=deepseek-ai/DeepSeek-V4-Flash base=https://api.siliconflow.cn/v1 "
-          "has_backup=False",
+          "base=https://api.siliconflow.cn/v1 has_backup=False nonempty=true",
           _gateway_single_model, match="eq"),
+        C("gateway_intent_model", "意图识别专用模型默认 Qwen3-8B，可 env 覆盖且不同于主模型",
+          "default=Qwen/Qwen3-8B bound_ok=True "
+          "override=test/intent-override ok=true",
+          _gateway_intent_model, match="eq"),
+        C("gateway_model_failover", "模型链报错/超时都切换、可配多个、切换写入 trace",
+          "result=ok timeout_result=ok calls=bad/model,good/model "
+          "timeout_calls=hang/model,good/model timeout_passed=True "
+          "events=bad/model->good/model,hang/model->good/model "
+          "three=m1,m2,m3 expanded=True ok=true",
+          _gateway_model_failover, match="eq"),
+        C("intent_failover_no_abstain", "首候选卡住切下一个后，用户拿到正常答案而非弃权",
+          "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
+          _intent_failover_no_abstain, match="eq"),
+        C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
+          "chars=5790 compact=True sparse_schema=True no_ignored=True "
+          "missing=- normalized=True ok=true",
+          _intent_prompt_compact_contract, match="eq"),
+        C("daily_report_filters_merges", "日报过滤分支合并记录，只保留实质提交",
+          "merge_in_report=False count_ok=True detail_ok=True ok=true",
+          _daily_report_filters_merges, match="eq"),
+        C("jenkins_no_false_queue_timeout", "队列项消失但构建已完成时不得误报排队超时",
+          "finished_msgs=0 no_false=True stalled_msgs=1 real_timeout=True ok=true",
+          _jenkins_no_false_queue_timeout, match="eq"),
         C("gateway_thinking_body", "思考链必须显式走 extra_body 且默认关闭",
           "default_off=True on=True off_body={'enable_thinking': False} "
           "on_body={'enable_thinking': True}",

@@ -2,8 +2,8 @@
 """统一触发层：把「可能让机器人开口的理由」归一成结构化事件。
 
 第一阶段只做观测，零行为改变：emit_trigger 只记录事件，不触发任何回复。
-事件写入 journal_events（SQLite，跨进程共享），同时广播到进程内 EventBus
-供后续 SpeakGate 订阅；push_bot / reply_bot 两个独立进程通过同一张表互通。
+事件写入 journal_events（SQLite），同时广播到进程内 EventBus
+供后续 SpeakGate 订阅。
 
 事件带 salience（固有显著度）和 evidence（可追溯来源），
 不做正则判定——「要不要说」留给后续的 状态 + LLM 决策层。

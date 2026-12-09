@@ -76,7 +76,7 @@ from agent_core.router import PolicyRouter
 from agent_core.semantic import resolve_semantic
 from agent_core.tool_result import ToolResult
 from agent_core.triggers import (
-    TRIGGER_CLOCK, TRIGGER_MESSAGE, TRIGGER_REMINDER, TRIGGER_RELEVANCE,
+    TRIGGER_MESSAGE, TRIGGER_REMINDER, TRIGGER_RELEVANCE,
     emit_trigger, recent_triggers,
 )
 from agent_core.web_fetch import fetch_url
@@ -316,7 +316,10 @@ from message_delivery import (
     send_action_card, send_reply,
 )
 import dm_entry
-from model_gateway import DualModelClient, primary_model
+from model_gateway import (
+    DualModelClient, intent_model, intent_models, intent_thinking_enabled,
+    primary_model, set_failover_hook,
+)
 from office_tools import (
     _tool_approval_detail,
     _tool_create_calendar_event, _tool_create_todo, _tool_handle_approval,
@@ -359,7 +362,15 @@ _SQLITE_STDOUT_ENABLED = os.getenv("AGENT_SQLITE_STDOUT", "1") != "0"
 # 避免链式包装造成日志双写与无限递归（2026-12-04 SQLite 日志确认）。
 _sqlite_print = install_sqlite_stdout(log_store, enabled=_SQLITE_STDOUT_ENABLED)
 
-AGNES_MODEL = primary_model()  # 可被 AGNES_MODEL 环境变量覆盖
+AGNES_MODEL = primary_model()  # 可被 LLM_MODEL 环境变量覆盖
+# 意图识别用独立小模型（默认 Qwen/Qwen3-8B），与主对话模型解耦：
+# 分类调用远多于回答调用，小模型压低延迟与成本；配置仍收敛在 model_gateway。
+INTENT_MODEL = intent_model()
+# 显式传链：即使某天意图链首与主链首同名，也不会误用主链做故障切换。
+INTENT_MODELS = intent_models()
+# 意图是结构化分类，必须独立于主模型的思考链开关。
+# 实测 Qwen3-8B 开思考 16.9s（超过 INTENT_TIMEOUT=15s），关思考 0.59s。
+INTENT_EXTRA_BODY = {"enable_thinking": intent_thinking_enabled()}
 
 # 过滤自己的 openDingTalkId（防止自己 @ 自己造成的循环）
 OWN_OPEN_ID = os.getenv("OWN_OPEN_ID", "")
@@ -398,7 +409,7 @@ def is_group_allowed(cid: str) -> bool:
     return _inbound_gateway().is_group_allowed(cid)
 
 MAX_ROUNDS = 10  # 每个群保留的对话轮数
-# 主模型 429 时网关在同一次请求内自动切到备用模型；调用方接口与 AsyncOpenAI 一致。
+# 模型链在网关内按序故障切换；调用方接口与 AsyncOpenAI 一致。
 ai_client = DualModelClient()
 
 # 单条提问处理的整体预算（秒）：超时强制释放同群锁并给兜底回复
@@ -701,6 +712,20 @@ def _trace_add(key: str, n: int = 1) -> None:
     d[key] = int(d.get(key) or 0) + n
 
 
+def _on_model_failover(src: str, dst: str, exc: BaseException) -> None:
+    """模型链切换写入 trace，保证「这句是谁答的」可追溯（I3 故障必告）。
+
+    切换成功时不写 MODEL_TURN_ERROR：那会给正常答复误加「模型连接中断」提示。
+    链内全灭时由各调用点既有的异常分支如实告知用户。
+    """
+    _trace_add("model_failover", 1)
+    _trace_set("model_failover_last", f"{src}->{dst}:{type(exc).__name__}")
+    _trace_set("model_failover_chain", f"{src}->{dst}")
+
+
+set_failover_hook(_on_model_failover)
+
+
 def _langchain_trace(key: str, value) -> None:
     """把 LangChain 回调写入现有 request_trace 字段。"""
     if key == "lc_tokens" and isinstance(value, dict):
@@ -817,13 +842,14 @@ async def _intent_warm_once() -> bool:
             f"# constraints\n{constraints_text}\n\n")
     await asyncio.wait_for(
         ai_client.chat.completions.create(
-            model=AGNES_MODEL,
+            model=INTENT_MODELS,
             messages=[
                 {"role": "system", "content": INTENT_SYSTEM_PROMPT},
                 {"role": "user",
                  "content": head + "# current_input\n（缓存预热，无需回答）\n"},
             ],
             temperature=0.0, max_tokens=8,
+            extra_body=INTENT_EXTRA_BODY,
         ), timeout=25)
     return True
 
@@ -852,8 +878,10 @@ async def _health_loop() -> None:
     while True:
         _write_health()
         await asyncio.sleep(30)
-# 全量意图识别预算（秒）：每条消息先让大模型理解意图，超时则用规则兜底
+# 单个模型候选的预算（秒）：网关在自己的超时后切下一个候选。
 INTENT_TIMEOUT = float(os.getenv("INTENT_TIMEOUT", "15.0"))
+# 整条意图链的预算：给足 N 倍，网关内部超时切换才不会被外层 wait_for 提前取消。
+INTENT_CHAIN_TIMEOUT = min(60.0, INTENT_TIMEOUT * max(1, len(INTENT_MODELS)))
 
 # 实现细节一律不外泄：识别已迁至 ContentSemantics.risk_flags。
 _IMPL_REFUSAL = "这个我不方便透露哈，可以问我能帮你做什么。"
@@ -2122,7 +2150,7 @@ def _mark_write(name: str, args: dict, ctx: dict) -> None:
 
 # ==================== 临时定时提醒（PRD P2 写操作，管理员门禁） ====================
 # 进程内 asyncio 定时器：每 N 分钟向创建群发一条提醒，发满 M 次自动关闭。
-# 与 push_bot 的 .env cron 体系独立；重启进程后未发完的提醒会丢失（轻量定位）。
+# 重启进程后未发完的提醒会丢失（轻量定位）。
 
 ADMIN_IDS = [
     x.strip() for x in os.getenv("ADMIN_OPEN_DINGTALK_IDS", "").replace("；", ";").split(";")
@@ -4167,7 +4195,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         print("[MODEL] 限流冷却中，意图识别走规则兜底 -> 显式弃权")
         return mark_abstain(fallback)
     try:
-        budget = min(INTENT_TIMEOUT, _remaining(deadline))
+        budget = min(INTENT_CHAIN_TIMEOUT, _remaining(deadline))
         hint = json.dumps({"intent": fallback["intent"], "slots": fallback["slots"],
                            "confidence": fallback["confidence"]}, ensure_ascii=False)
         # 显式线索只作为模型输入提示，不再事后改写模型结论。
@@ -4225,16 +4253,18 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             f"规则初判（仅参考，可推翻）：{hint}\n"
             + (f"明确线索（仅提示，不强制）：\n{cue_text}\n" if cue_text else ""))
         content = await _langchain_text(
-            "intent", system=INTENT_SYSTEM_PROMPT, user=user_text, timeout=budget)
+            "intent", system=INTENT_SYSTEM_PROMPT, user=user_text, timeout=budget,
+            model=INTENT_MODELS)
         if content is None:
             resp = await asyncio.wait_for(
                 ai_client.chat.completions.create(
-                    model=AGNES_MODEL,
+                    model=INTENT_MODELS,
                     messages=[
                         {"role": "system", "content": INTENT_SYSTEM_PROMPT},
                         {"role": "user", "content": user_text},
                     ],
                     temperature=0.0, max_tokens=1200,
+                    extra_body=INTENT_EXTRA_BODY,
                 ), timeout=budget)
             content = resp.choices[0].message.content or ""
         journal_emit("model.called", purpose="intent", timeout=budget,
@@ -4245,13 +4275,14 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             print("[INTENT] 首次返回非 JSON，严格重试一次")
             retry = await asyncio.wait_for(
                 ai_client.chat.completions.create(
-                    model=AGNES_MODEL,
+                    model=INTENT_MODELS,
                     messages=[
                         {"role": "system", "content": INTENT_SYSTEM_PROMPT},
                         {"role": "user", "content": user_text
                          + "\n\n只输出一个 JSON 对象，不要任何解释文字，不要代码块围栏。"},
                     ],
                     temperature=0.0, max_tokens=1200,
+                    extra_body=INTENT_EXTRA_BODY,
                 ), timeout=max(5.0, budget))
             obj = _parse_json_obj(retry.choices[0].message.content or "")
         if not obj:
@@ -8044,42 +8075,6 @@ async def _observe_ignored(decision_id: int, scenario: str, signal: str,
         print(f"[FEEDBACK] 无人理观察失败: {type(exc).__name__}: {exc}")
 
 
-async def _poll_cross_process_triggers() -> None:
-    """轮询 SQLite 里的跨进程触发（push_bot 独立进程发不出内存事件）。
-
-    push_bot 用 emit_trigger 写 journal_events，本进程把它读回并推进主动队列；
-    已处理的用指纹去重，避免重启后重放历史事件。
-    """
-    seen: set[str] = set()
-    # 启动时先把当前已有的 clock 事件标记为已见，避免重放旧推送
-    for row in recent_triggers(50, kind="clock"):
-        seen.add(f"{row.get('ts')}|{(row.get('evidence') or {}).get('task')}")
-    while True:
-        await asyncio.sleep(10)
-        try:
-            rows = recent_triggers(30, kind="clock")
-        except Exception:
-            continue
-        for row in reversed(rows):
-            fp = f"{row.get('ts')}|{(row.get('evidence') or {}).get('task')}"
-            if fp in seen:
-                continue
-            seen.add(fp)
-            if len(seen) > 500:
-                seen = set(list(seen)[-200:])
-            payload = {
-                "kind": TRIGGER_CLOCK, "source": row.get("source") or "push_bot",
-                "chat_id": row.get("chat_id") or "", "actor": row.get("actor") or "",
-                "salience": row.get("salience") or 0.3,
-                "ts": row.get("ts") or "", "evidence": row.get("evidence") or {},
-            }
-            if not payload["chat_id"]:
-                payload["chat_id"] = BOT_GROUP_ID or (GROUP_IDS[0] if GROUP_IDS else "")
-            if payload["chat_id"]:
-                _proactive_queue.put_nowait(payload)
-                print(f"[PROACTIVE] 捕获跨进程推送触发: {(row.get('evidence') or {}).get('task')}")
-
-
 def _enqueue_proactive(topic: str, payload: dict) -> None:
     """EventBus handler：clock/reminder/relevance 三类触发进主动队列。"""
     with contextlib.suppress(Exception):
@@ -8166,7 +8161,6 @@ async def app():
         BUS.subscribe("trigger.reminder", _enqueue_proactive)
         BUS.subscribe("trigger.relevance", _enqueue_proactive)
         spawn(supervise("主动触发消费", proactive_loop))
-        spawn(supervise("跨进程触发轮询", _poll_cross_process_triggers))
         print("[BOOT] 主动触发已启用（仅群内发言，写操作/私聊在工具闸门硬拒）")
     else:
         print("[BOOT] 主动触发已关闭（PROACTIVE_ENABLED=0）")

@@ -132,6 +132,9 @@ def _commit_line(c: dict) -> str:
 _MERGE_BRANCH_RE = re.compile(
     r"Merge (?:remote-tracking )?branch ['\"]?([^'\"\s]+)['\"]? into (\S+)", re.I)
 _MERGE_PR_RE = re.compile(r"Merge pull request #\d+ from ([^\s]+) into (\S+)", re.I)
+# 日报过滤用：GitLab 合并标题形态很多（branch / PR / remote-tracking / of <url> into），
+# 统一按开头 Merge 识别，避免某个变体漏进日报。
+_MERGE_TITLE_RE = re.compile(r"^Merge\b", re.I)
 
 
 def _commit_summary(c: dict) -> str:
@@ -496,13 +499,30 @@ async def _jenkins_log_answer(ref: str = "") -> str:
     return f"{head}\n```\n{tail}\n```\n[查看完整日志]({build_url.rstrip('/')}/console)"
 
 
+def _build_started_since(last_build: dict, queued_at: float) -> bool:
+    """job 侧是否出现了本次排队之后的新构建。
+
+    Jenkins 在构建开始后会删除队列项，继续轮询 queue URL 只会拿到 404/空对象。
+    此时必须回看 job.lastBuild，否则会把「已经成功」误报成「排队超时」。
+    """
+    build = last_build or {}
+    if not build.get("number"):
+        return False
+    try:
+        started = float(build.get("timestamp") or 0) / 1000
+    except (TypeError, ValueError):
+        return False
+    return started >= queued_at - 5
+
+
 async def _watch_jenkins_build(queue_url: str, retry_left: int = JENKINS_RETRY_TIMES,
                                branch: str | None = None) -> None:
     """排队 → 开始 → 结束；完成后把结果发到群里，失败时附原因"""
     branch = branch or GITLAB_BRANCH
     job_url = _job_url_for_branch(branch)
     number, build_url = None, ""
-    deadline = time.time() + 600  # 排队最多等 10 分钟
+    queued_at = time.time()
+    deadline = queued_at + 600  # 排队最多等 10 分钟
     while time.time() < deadline:
         url = queue_url.rstrip("/") + "/api/json?tree=executable[number,url],cancelled,why"
         info = await _jenkins_api_json(url) or {}
@@ -514,6 +534,12 @@ async def _watch_jenkins_build(queue_url: str, retry_left: int = JENKINS_RETRY_T
         if exe.get("number"):
             number, build_url = exe["number"], exe.get("url") or ""
             break
+        # 队列项已被消费：构建其实已经开始/结束，结果由 _build_report_loop 兜底回传。
+        # 这里直接退出，避免 10 分钟后发出「排队超时」的假警报。
+        job_info = await _jenkins_api_json(_job_api_for_branch(branch)) or {}
+        if _build_started_since(job_info.get("lastBuild") or {}, queued_at):
+            print(f"[JENKINS] 队列项已消失但 job 侧已有新构建，跳过排队超时误报")
+            return
         await asyncio.sleep(5)
     if not number:
         await send_reply("", f"⌛ `{branch}` 分支构建排队超时（10 分钟未开始），请到 Jenkins 查看：{job_url}")
@@ -670,10 +696,21 @@ async def trigger_jenkins_build(retry_left: int = JENKINS_RETRY_TIMES,
 
 
 
+def _is_merge_commit(commit: dict) -> bool:
+    """日报只统计实质性提交：分支合并/MR 合并不算一次独立工作。"""
+    c = commit or {}
+    parents = c.get("parent_ids")
+    if isinstance(parents, list) and len(parents) > 1:
+        return True
+    title = str(c.get("title") or "").strip().replace("\n", " ")
+    return bool(_MERGE_TITLE_RE.match(title))
+
+
 def _render_daily_report(day: str, commits: list[dict]) -> str:
+    commits = [c for c in commits if not _is_merge_commit(c)]
     if not commits:
         return (f"### 📊 测试分支工作日报 · {day}\n\n"
-                f"今天 `{GITLAB_BRANCH}` 分支暂无提交，大家辛苦了～")
+                f"今天 `{GITLAB_BRANCH}` 分支暂无实质性提交，大家辛苦了～")
     by_author: dict[str, list[dict]] = {}
     for c in commits:
         by_author.setdefault((c.get("author_name") or "未知").strip(), []).append(c)
@@ -708,7 +745,7 @@ async def _maybe_daily_report(state: dict) -> None:
     if await send_reply("", _render_daily_report(today, ordered)):
         state["last_report"] = today
         _save_gitlab_state(state)
-        print(f"[GITLAB] {today} 工作日报已发送（{len(commits)} 次提交）")
+        print(f"[GITLAB] {today} 工作日报已发送（已过滤分支合并记录）")
 
 
 def _branch_state(state: dict, branch: str) -> dict:

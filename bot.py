@@ -20,8 +20,6 @@ import time
 import aiohttp
 from aiohttp import web
 from dotenv import load_dotenv
-from openai import AsyncOpenAI
-
 import model_gateway
 
 # override=True：.env 优先于系统环境变量（避免系统中残留的旧 Key 干扰）
@@ -46,7 +44,6 @@ DM_MIRROR_MEMBERS = os.getenv("DM_MIRROR_MEMBERS", "0") == "1"
 # Outgoing 回调是否也处理群消息（默认关：群消息由 reply_bot 处理，避免重复回复）
 BOT_HANDLE_GROUP = os.getenv("BOT_HANDLE_GROUP", "0") == "1"
 
-AGNES_BASE_URL = model_gateway.primary_base()
 AGNES_MODEL = model_gateway.primary_model()
 
 SYSTEM_PROMPT = (
@@ -58,7 +55,7 @@ SYSTEM_PROMPT = (
 MAX_HISTORY = 10
 _conversations: dict[str, list[dict]] = {}
 
-ai_client = AsyncOpenAI(api_key=model_gateway.api_key(), base_url=AGNES_BASE_URL)
+ai_client = model_gateway.ModelClient()
 
 # 已处理消息去重（钉钉超时会重试，避免重复回复）
 processed_msg_ids: OrderedDict[str, None] = OrderedDict()

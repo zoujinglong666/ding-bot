@@ -29,7 +29,7 @@ _TEST_STATE_DIR: str | None = None
 def _is_test_process() -> bool:
     """入口是不是测试/自检进程。
 
-    生产入口固定是 reply_bot.py / push_bot.py / bot.py，判定不会误伤。
+    生产入口固定是 reply_bot.py / bot.py，判定不会误伤。
     必须同时覆盖 `python tests/xxx.py`、`python -m unittest ...` 与 pytest：
     2026-12-09 属性测试用 `python -m unittest` 启动，argv[0] 是标准库里的
     unittest/__main__.py，只看脚本名会漏判，结果又往生产库写了 1382 行日志。

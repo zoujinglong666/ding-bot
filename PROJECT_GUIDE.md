@@ -461,7 +461,6 @@ python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金�
 | 模块 | 职责 |
 |---|---|
 | `reply_bot.py` | 群聊主链路、事件接入、意图分流、大部分 handler |
-| `push_bot.py` | 主动推送、定时补偿、dreaming 调度 |
 | `bot.py` | 单聊链路 |
 | `agent_intent.py` | 意图提示词、置信度标定、子问题拆解与完成度校验 |
 | `agent_planning.py` | 规划器提示词 |
@@ -486,7 +485,6 @@ python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金�
 pip install -r requirements.txt
 cp .env.example .env   # 填写真实配置
 python -X utf8 -u reply_bot.py   # 群聊主服务
-python -X utf8 -u push_bot.py    # 主动推送 / 定时补偿 / dreaming
 ```
 
 运行后 `health.json` 可看心跳；日志统一写入 SQLite `agent_logs.sqlite`，不生成文本文件日志。
@@ -502,7 +500,7 @@ python memory_cli.py verify-procedure <id>    # 管理员验证 provisional 规�
 python memory_cli.py forget atom <id> --by admin --reason "用户请求遗忘"
 ```
 
-`.env` 设 `DREAM_TIME=03:30` 后 `push_bot.py` 每天定时巩固；`DREAM_DECAY_DAYS` 控制陈旧记忆观察期。
+`DREAM_DECAY_DAYS` 控制陈旧记忆观察期；定时任务用 `python memory_cli.py dream` 手动执行或交由外部调度。
 
 ### GitLab 合并请求
 

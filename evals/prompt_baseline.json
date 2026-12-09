@@ -18,10 +18,6 @@
       "sha256": "5270203c798316664d44a065b12f65ce11d00e8d694f1b406b291075f96acc55",
       "chars": 63
     },
-    "push_bot.py:run_task:real_prompt": {
-      "sha256": "30b09140c0cd89a37d54de5f40c561035e5273f6aa4358579c836d09d381805b",
-      "chars": 60
-    },
     "reply_bot.py:<module>:_BATCH_AVATAR_SYSTEM": {
       "sha256": "4931f81fbf7ffad02edcba618820dd09d6db43b547f3bf2cda10b0a838aa4e4e",
       "chars": 183
