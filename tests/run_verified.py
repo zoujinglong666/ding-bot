@@ -31,6 +31,7 @@ import gitlab_tools  # noqa: E402
 import reply_bot  # noqa: E402
 from agent_core import code_sandbox, confidence, embeddings, semantic_router  # noqa: E402
 from agent_core.content_semantics import analyze_content  # noqa: E402
+from agent_core.delivery import render as agent_core_render  # noqa: E402
 from agent_core.state_paths import state_dir  # noqa: E402
 
 # state_paths 会把「测试进程」的落盘文件自动放到临时目录；这里显式打出来，
@@ -1588,6 +1589,25 @@ def _golden_handoff_skips_profile() -> str:
     return f"intent={out.get('intent')}"
 
 
+def _golden_single_person_coverage() -> str:
+    """P0 黄金：单人问句给出一个人名就算覆盖，不能追加「没拿到可靠信息」。"""
+    answer = "公司老板是 **Kevin（窦凯）**，职位为 **董事长**。"
+    subs = [{"text": "公司老板是谁", "answer_type": "list"}]
+    missing = agent_intent.verify_task_completion(answer, subs)
+    out = _run(agent_core_render.ensure_answer_complete(
+        "cid", "邹京龙", "公司老板是谁", answer,
+        {"intent": "executives", "sub_questions": subs},
+        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions, {}))
+    return f"missing={len(missing)} notice={'没拿到可靠信息' in out}"
+
+
+def _golden_real_list_still_missing() -> str:
+    """反向保护：真正要名单的问题，只给一个人名仍必须判漏答。"""
+    answer = "公司是 Kevin（窦凯）。"
+    subs = [{"text": "公司有哪些高管", "answer_type": "list"}]
+    return f"missing={len(agent_intent.verify_task_completion(answer, subs))}"
+
+
 def _plan_ref_matrix() -> str:
     """P0 黄金：上一步结构化字段必须能被 $1.字段 引用；引用不到必须留痕，不能静默丢弃。"""
     with_fields = {"ok": True, "tool": "user_detail",
@@ -1907,6 +1927,10 @@ def build_cases() -> list[Case]:
           _golden_handoff_self_role_multi, match="eq"),
         C("handoff_skips_profile", "画像类问题不得被 handoff 成岗位查询",
           "intent=person_profile", _golden_handoff_skips_profile, match="eq"),
+        C("single_person_coverage", "单人问句给出人名后不得追加没拿到信息的免责声明",
+          "missing=0 notice=False", _golden_single_person_coverage, match="eq"),
+        C("real_list_still_missing", "真正要名单的问题单人回答仍判漏答",
+          "missing=1", _golden_real_list_still_missing, match="eq"),
         C("run_plan_intent_decision", "回归：_run_plan 必须能拿到 intent_decision",
           "obs=1 ctx_intent=speaker_stats", _run_plan_with_intent_decision, match="eq",
           repro="曾因 _run_plan 缺 intent_decision 参数导致 NameError"),

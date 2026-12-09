@@ -980,7 +980,18 @@ def _answer_covers_subquestion(answer: str, sq: dict) -> bool:
         if len(bullets) >= 2:
             return True
         tail = ans.split("：", 1)[-1]
-        return bool(tail.count("、") >= 2 and re.search(r"[\u4e00-\u9fa5]{2,}", tail))
+        if tail.count("、") >= 2 and re.search(r"[\u4e00-\u9fa5]{2,}", tail):
+            return True
+        # 单人问句（老板/负责人/群主/主管是谁）一个人名 + 职位就是完整答案。
+        # 「哪些/分别/都有/名单/列出」仍是真名单，不放宽；查不到也不能算覆盖。
+        q = str(sq.get("text") or "")
+        singular = (r"(是谁|叫什么|名字|老板|负责人|主管|群主|董事长|总经理|"
+                    r"领导|谁)")
+        if (not re.search(r"(哪些|分别|都有|名单|列出|列一下|几位|几个|成员|团队)", q)
+                and re.search(singular, q) and not _NOT_FOUND_RE.search(ans)):
+            return bool(re.search(r"[\u4e00-\u9fa5A-Za-z·（）()]{2,}", ans)
+                        and re.search(r"(是|叫|为|：|职位|担任)", ans))
+        return False
     return True  # text 类型不强制校验
 
 
