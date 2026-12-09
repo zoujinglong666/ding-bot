@@ -419,9 +419,25 @@ python -X utf8 tests/run_verified.py --kinds unit --quiet
 python -X utf8 evals/task_dataset.py --check          # 50 条任务集结构
 python -X utf8 evals/prompt_baseline.py --check       # 提示词 hash 漂移
 python -X utf8 evals/check_exemplars.py               # 意图示例覆盖 + 区分说明完整性
+python -X utf8 evals/run_answer_evals.py selftest     # 答案级判分器自检（无网络）
 python -X utf8 tests/run_verified.py --quiet          # 证据化测试
 python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金集评测（报告含混淆矩阵）
 ```
+
+**真实答案级评测**（不靠 mock，直接回放生产日志里 `turn.answered` 的真实答复）：
+
+```bash
+python -X utf8 evals/run_answer_evals.py capture --since 2026-12-09 \
+  --out evals/real_answers_20261209.jsonl
+python -X utf8 evals/run_answer_evals.py score \
+  --answers evals/real_answers_20261209.jsonl --out evals/real_report_20261209.json
+```
+
+`evals/answer_cases.json` 的每条用例给出 `must_facts` / `must_not` / `must_cover` /
+`expect_abstain`，全部先由代码判分，不把语义判断再交给模型。
+为保证「真实答复」不是半截，`_recording_send_reply` 会把一轮内所有 `send_reply`
+内容累计进 `TURN_ANSWER`，`turn.answered` 才落库；`EVAL_CAPTURE_CHARS` 默认 4000。
+事故答复回填为用例，禁止项违规率必须为 0，其它指标观察不降。
 
 ### 7.3 badcase 回归文化
 

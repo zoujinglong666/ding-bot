@@ -54,6 +54,9 @@ jobs:
       - name: Gate - intent exemplar coverage
         run: python -X utf8 evals/check_exemplars.py
 
+      - name: Gate - answer eval scorer selftest
+        run: python -X utf8 evals/run_answer_evals.py selftest
+
       - name: Gate - intent contract badcases
         run: python -X utf8 evals/intent_badcase_eval.py
 

@@ -719,8 +719,12 @@ def _embed_paraphrase_abstain() -> str:
 
 
 def _route_dept_guard() -> str:
-    r = semantic_router.route("研发中心有多少人")
-    return f"accepted={r['accepted']} reason={r['reason']} intent={r['intent']}"
+    # 「研发中心有多少人」是正当的部门人数问题，应放行 dept_members；
+    # 只有 whole_org 混进部门范围才是 dept_conflict（旧用例把两者搞反了）。
+    dept = semantic_router.route("研发中心有多少人")
+    conflict = semantic_router.route("全集团研发中心有多少人")
+    return (f"accepted={dept['accepted']} reason={dept['reason']} "
+            f"intent={dept['intent']} conflict={conflict['reason']}")
 
 
 def _embed_fallback_safe() -> str:
@@ -1344,6 +1348,33 @@ def _answer_eval_selftest() -> str:
     return selftest()
 
 
+def _golden_turn_answer_accumulates() -> str:
+    """P0 黄金：一轮多次 send_reply 必须全量留存取证，不能只留最后一句总结。"""
+    async def fake_raw(*args, **kwargs):
+        return True
+
+    async def go():
+        token = reply_bot.TURN_ANSWER.set("")
+        try:
+            with patch.object(reply_bot, "_RAW_SEND_REPLY", fake_raw):
+                await reply_bot.send_reply("cid", "第一段：4 位产品经理")
+                await reply_bot.send_reply("cid", "第二段：按姓氏写的歌")
+            return reply_bot.TURN_ANSWER.get()
+        finally:
+            reply_bot.TURN_ANSWER.reset(token)
+
+    got = _run(go())
+    return f"ok={'第一段' in got and '第二段' in got}"
+
+
+def _golden_abstain_chat_profile() -> str:
+    """P0 黄金：画像抽样不足时的「没抽到/不编」必须被识别为弃权。"""
+    from evals.answer_eval import is_abstained
+
+    text = "本群 30 天聊天记录里没抽到这个人的发言，没有依据做性格画像，就不编了。"
+    return f"ok={is_abstained(text)}"
+
+
 def _capture_match_matrix() -> str:
     """P0 黄金：真实答复抽取能按问题匹配用例，取最新一条，不串味。"""
     from evals.run_answer_evals import match_captured
@@ -1964,6 +1995,10 @@ def build_cases() -> list[Case]:
           "notice=False logged=True kept=True", _golden_coverage_silent_with_answer, match="eq"),
         C("coverage_notice_without_answer", "没有答案时必须对用户明说",
           "notice=True", _golden_coverage_notice_without_answer, match="eq"),
+        C("turn_answer_accumulates", "一轮多答复必须全量留存，答案级评测才有真实输入",
+          "ok=True", _golden_turn_answer_accumulates, match="eq"),
+        C("abstain_chat_profile", "画像抽样不足的弃权话术必须被判分器识别",
+          "ok=True", _golden_abstain_chat_profile, match="eq"),
         C("run_plan_intent_decision", "回归：_run_plan 必须能拿到 intent_decision",
           "obs=1 ctx_intent=speaker_stats", _run_plan_with_intent_decision, match="eq",
           repro="曾因 _run_plan 缺 intent_decision 参数导致 NameError"),
@@ -2034,10 +2069,12 @@ def build_cases() -> list[Case]:
         C("intent_from_route_shape", "向量命中结果必须与模型意图同构",
           "source=vector intent=speaker_stats scope=group shape=list "
           "next=commit evidence=0", _intent_from_route_shape, match="eq"),
-        C("route_dept_scope_guard", "部门范围冲突必须被拦下（whole_org 口径不同）",
-          "accepted=False", _route_dept_guard),
-        C("route_dept_scope_reason", "部门范围冲突必须给出 dept_conflict 原因",
-          "reason=dept_conflict", _route_dept_guard, skip_reason=embed_skip),
+        C("route_dept_scope_guard", "部门人数问题正常放行，whole_org 混部门才拦截",
+          "accepted=True reason=accepted intent=dept_members conflict=dept_conflict",
+          _route_dept_guard, match="eq"),
+        C("route_dept_scope_reason", "whole_org + 部门范围必须给出 dept_conflict 原因",
+          "accepted=True reason=accepted intent=dept_members conflict=dept_conflict",
+          _route_dept_guard, match="eq"),
         C("embed_backend_active", "embedding 后端必须真实生效（不能是死代码）",
           "available=True", _embed_backend, skip_reason=embed_skip),
         C("embed_paraphrase_recall", "改写集必须被 embedding 覆盖（n-gram 做不到）",

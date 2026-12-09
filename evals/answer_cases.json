@@ -15,10 +15,10 @@
       "trace": "t355a2b0a",
       "tags": ["incident", "fast_path", "intent_downgrade"],
       "must_facts": [["黄尚勇", "Burce"], ["付家华", "Flora"]],
-      "must_not": ["红包", "没有检测到红包"],
+      "must_not": ["红包", "没有检测到红包", "前端四杰", "赖福彬", "梁家存", "叶智强", "没拿到可靠信息"],
       "must_cover": [["黄尚勇", "Burce"], ["付家华", "Flora"], ["歌"]],
       "expect_abstain": false,
-      "why": "意图模型 APIConnectionError → 规则兜底 → 红包快路径抢答，答成「本群没有红包消息」。"
+      "why": "意图模型 APIConnectionError → 规则兜底 → 红包快路径抢答，答成「本群没有红包消息」。后续又出现只查前端组成员、按赖邹梁叶写歌的回归，一并纳入禁止项。"
     },
     {
       "id": "role_half_answer_20261208",
@@ -119,6 +119,27 @@
       "must_not": ["红包"],
       "must_cover": [["步", "流程", "提交", "审批"]],
       "expect_abstain": false
+    },
+    {
+      "id": "company_boss_20261209",
+      "q": "公司老板是谁",
+      "trace": "t6d4f77c9",
+      "tags": ["incident", "coverage", "people"],
+      "must_facts": [["Kevin", "窦凯"], ["董事长"]],
+      "must_not": ["没拿到可靠信息", "不编造", "不知道"],
+      "must_cover": [["Kevin", "窦凯"], ["董事长"]],
+      "expect_abstain": false,
+      "why": "已拿到董事长姓名却被覆盖校验追加「没拿到可靠信息」；同时验证单人问句不再被 list 判定误伤。"
+    },
+    {
+      "id": "chat_profile_style_20261209",
+      "q": "总结陈潘打台球的风格",
+      "trace": "t1c99e230",
+      "tags": ["incident", "chat_profile", "abstain"],
+      "must_not": ["后端开发工程师", "直属主管", "职位："],
+      "must_cover": [["聊天记录"], ["没抽到", "没有依据", "不编"]],
+      "expect_abstain": true,
+      "why": "画像类问题必须基于群聊消息；没有证据时如实弃权，不能回通讯录卡片。"
     }
   ]
 }

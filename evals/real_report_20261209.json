@@ -1,0 +1,49 @@
+{
+  "total": 3,
+  "pass_rate": 1.0,
+  "fact_hit_rate": 1.0,
+  "forbidden_rate": 0.0,
+  "coverage_rate": 1.0,
+  "abstain_accuracy": 1.0,
+  "details": [
+    {
+      "id": "redpacket_hijack_20261208",
+      "verdict": "pass",
+      "missing_facts": [],
+      "violations": [],
+      "missing_cover": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "fact_total": 2,
+      "fact_missed": 0,
+      "forbidden_total": 7,
+      "forbidden_hit": 0
+    },
+    {
+      "id": "company_boss_20261209",
+      "verdict": "pass",
+      "missing_facts": [],
+      "violations": [],
+      "missing_cover": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "fact_total": 2,
+      "fact_missed": 0,
+      "forbidden_total": 3,
+      "forbidden_hit": 0
+    },
+    {
+      "id": "chat_profile_style_20261209",
+      "verdict": "pass",
+      "missing_facts": [],
+      "violations": [],
+      "missing_cover": [],
+      "abstained": true,
+      "expect_abstain": true,
+      "fact_total": 0,
+      "fact_missed": 0,
+      "forbidden_total": 3,
+      "forbidden_hit": 0
+    }
+  ]
+}

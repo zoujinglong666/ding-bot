@@ -659,7 +659,7 @@ TURN_ANSWER: contextvars.ContextVar[str] = contextvars.ContextVar(
 # 评测取样开关与截断长度：评测需要「问题原文 + 答复原文」，此前日志只有长度与哈希，
 # 导致答案级评测只能靠手工粘贴。默认开启，可用 EVAL_CAPTURE=0 关闭。
 EVAL_CAPTURE = os.getenv("EVAL_CAPTURE", "1") != "0"
-EVAL_CAPTURE_CHARS = int(os.getenv("EVAL_CAPTURE_CHARS", "1200"))
+EVAL_CAPTURE_CHARS = int(os.getenv("EVAL_CAPTURE_CHARS", "4000"))
 
 # 评测取样：所有外发文案在统一包装层记录一次（compose 单出口落地前的唯一记录点）。
 # 注意：这只是观测，不参与任何判断；禁止在此处做业务分支。
@@ -668,7 +668,11 @@ _RAW_SEND_REPLY = send_reply
 
 async def _recording_send_reply(chat_id, text="", *args, **kwargs):
     try:
-        TURN_ANSWER.set(str(text or ""))
+        turn_answer = str(TURN_ANSWER.get() or "").strip()
+        piece = str(text or "").strip()
+        if piece:
+            turn_answer = f"{turn_answer}\n\n{piece}".strip() if turn_answer else piece
+        TURN_ANSWER.set(turn_answer)
     except Exception:
         pass
     return await _RAW_SEND_REPLY(chat_id, text, *args, **kwargs)
