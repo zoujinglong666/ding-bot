@@ -113,7 +113,9 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
         # LLM 标尺：信号只做「硬上限」，不再做 +0.05 / -0.1×n 的手调加减分；
         # 最终分数由分桶实测正确率决定。
         adjusted = raw
-        if not evidence:
+        # evidence_required 由意图归一化层结构化给出：开放问题不需要逐字引用原文，
+        # 只有人员/文档/构建这类事实意图才施加硬上限。缺省 True 保持旧行为。
+        if not evidence and bool(result.get("evidence_required", True)):
             adjusted = min(adjusted, 0.5)
             reasons.append("no_verifiable_evidence")
         else:

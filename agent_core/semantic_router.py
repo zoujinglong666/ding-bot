@@ -31,6 +31,7 @@ from collections import OrderedDict
 
 from agent_core import embeddings
 from agent_core.intent_exemplars import INTENT_EXEMPLARS
+from agent_core.intent_layer import has_external_scope
 
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fa5A-Za-z0-9]+")
 
@@ -116,6 +117,33 @@ EMBED_ACCEPT_THRESHOLD = float(os.getenv("ROUTE_EMBED_ACCEPT", "0.62"))
 EMBED_MARGIN_THRESHOLD = float(os.getenv("ROUTE_EMBED_MARGIN", "0.01"))
 EMBED_NEG_GAP = float(os.getenv("ROUTE_EMBED_NEG_GAP", "0.01"))
 
+# 门禁弃权与「分数够但被拦下」是两类信号：前者说明向量层主动认为不安全，
+# 后者才可用于跨层一致性校准。调用方不再手写一串 reason 排除名单。
+GATE_REASONS = frozenset({
+    "empty", "no_examples", "not_whitelisted", "scope_conflict",
+    "dept_conflict", "sensitive_role", "ambiguous", "unresolved_reference",
+    "external_scope_conflict",
+})
+
+
+def agreement_eligible(vr: dict | None) -> bool:
+    """这条向量弃权是否有资格参与模型一致性校准。
+
+    低分弃权（生产日志里 score=0.32~0.55）只是「没认出来」，拿它的 top 意图
+    去压低正确模型结论会把置信度误压到 0.6；门禁弃权同理。
+    """
+    if not vr:
+        return False
+    if vr.get("accepted"):
+        return True
+    if str(vr.get("reason") or "") in GATE_REASONS:
+        return False
+    floor = ACCEPT_THRESHOLD if vr.get("backend") == "ngram" else EMBED_ACCEPT_THRESHOLD
+    try:
+        return float(vr.get("score") or 0.0) >= floor
+    except (TypeError, ValueError):
+        return False
+
 # ---- 安全门禁（不是语义猜测）----
 # 相似度分不清「群里谁发言最多」和「全集团谁发言最多」，但后者若被放行，
 # 工具只会按本群统计，会给出错误答案——这类错误必须由门禁拦掉。
@@ -181,6 +209,10 @@ def guard_reason(question: str, intent: str) -> str:
         return "ambiguous"
     if intent in EXPANDED_ROUTE_INTENTS and any(m in q for m in _REFERENCE_MARKERS):
         return "unresolved_reference"
+    # 开放话题（新闻/天气/股价等）必须留给意图模型裁决并调用 search_web；
+    # 内部统计例句里的「今天」等高频词不能把这类问题抢进确定性路径。
+    if intent in SAFE_ROUTE_INTENTS and has_external_scope(q):
+        return "external_scope_conflict"
     return ""
 
 

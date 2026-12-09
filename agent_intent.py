@@ -3,6 +3,7 @@ import os
 import re
 
 from agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
+from agent_core.intent_layer import has_external_scope
 from agent_core.query_fragments import extract_fragments, merge_into_slots
 from agent_core.intent_contract import (
     apply_intent_contract, decide_gate, prompt_version, shadow_line,
@@ -134,18 +135,13 @@ def _parse_json_obj(text: str) -> dict | None:
     return extract_json_obj(text)
 
 
-# 显式联网诉求：出现这些词时强制走 search_web，不能被内部档案/文档 handler 吞掉
-WEB_CUE_RE = re.compile(
-    r"(网上|联网|上网|网络上|网络搜索|百度|谷歌|google|bing|必应|浏览器)", re.I)
-
-
+# 外部诉求的唯一口径在 agent_core.intent_layer.has_external_scope；
+# 这里只剩「引用消息取最后一行」这一层输入清洗，不再另维护一份词表。
 def _looks_like_web_search(question: str) -> bool:
     q = (question or "").strip()
     if q.startswith("[引用"):
         q = _ask_text(q)
-    if re.search(r"(?:不要|不用|无需|别|禁止)\s*(?:再|去|在)?\s*(?:联网|上网|网上|百度|谷歌|网络搜索)", q):
-        return False
-    return bool(WEB_CUE_RE.search(q))
+    return has_external_scope(q)
 
 
 def _web_query(question: str) -> str:
@@ -180,10 +176,6 @@ PROFILE_RE = re.compile(
     r"哪个部门|什么部门|的部门是哪个|的部门是什么|在哪个部门|"
     r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
     r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗)")
-# 「某人是不是高管」：先于职位集合判定，避免「孙二是不是高管」被答成高管名单
-_PERSON_TITLE_Q_RE = re.compile(
-    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是)\s*"
-    r"(?:老板|领导|主管|负责人|高管|高层|管理层)\s*吗?")
 LEADER_BLOCK_WORDS = ("文档", "表格", "日程", "会议", "提醒", "视频", "图片", "群消息", "纪要")
 GENERIC_PERSON_WORDS = ("部门", "公司", "团队", "我们", "大家", "谁", "哪", "这个", "那个",
                         "主管", "老板", "领导", "上级", "负责人", "同事",
@@ -444,10 +436,6 @@ _DEPT_MEMBERS_RE = re.compile(
 _SELF_DEPT_SUB_RE = re.compile(
     r"(?:我们|本|我所在|咱们)?\s*部门(?:里|中)?的\s*(?!男|女)([^\s的，。？?]{2,20}?)\s*"
     r"有\s*(?:哪|那)\s*几\s*(?:个|位)?\s*(?:人|成员)?")
-# 提问者自身属性：「我的部门是什么 / 我在哪个部门 / 我的工号」
-SELF_ATTR_RE = re.compile(
-    r"(?:我|本人)\s*(?:的|是|在|所在)?\s*(?:什么|哪个|哪一个)?\s*"
-    r"(部门|职位|岗位|职级|级别|工号|角色|身份|直属主管|主管|上级|领导|汇报线|联系方式|邮箱|电话)")
 # 汇报关系判断：「王五是不是我的上级 / 我是不是王五的上级」
 _RELATION_RE = re.compile(
     r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是|算不算)\s*"
@@ -523,8 +511,9 @@ def _fallback_multi_tasks(question: str) -> list[str]:
 
 
 _CONTACT_KEYWORDS = re.compile(r"(联系方式|联系电话|手机号|手机|电话|邮箱)")
+# 「的」不能当指向某人的线索：「邮箱的SMTP怎么配置」不是联系人查询。
 _CONTACT_CUES = re.compile(
-    r"(他|她|他们|她们|同事|高管|名单|上面|刚才|的|发我|给我|是多少|是什么)")
+    r"(他|她|他们|她们|同事|高管|名单|上面|刚才|发我|给我|是多少|是什么)")
 
 
 def _looks_like_contact_query(q: str) -> bool:
@@ -566,6 +555,14 @@ def _rule_conf(intent: str) -> float:
 
 ABSTAIN_INTENT = "abstain"
 ABSTAIN_CLARIFY = "这次我没太把握，能不能补充一下具体对象或范围？"
+
+# 只有「模型自报的事实依据」缺失时才压低置信度。开放问题/闲聊本身不需要
+# 逐字引用原文；旧逻辑一律压到 0.5，导致 knowledge/general 被误挂澄清卡。
+_EVIDENCE_BOUND_INTENTS = frozenset({
+    "person_profile", "role_members", "dept_members", "executives",
+    "leader", "relationship", "self_attribute", "contact_info",
+    "document_qa", "code_qa", "build",
+})
 
 
 def mark_abstain(result: dict) -> dict:
@@ -629,9 +626,8 @@ def _classify_intent_base(question: str, sender: str = "", sender_id: str = "") 
     if len(tasks) >= 2:
         return {"intent": "multi_task", "slots": {"subtasks": tasks},
                 "confidence": _rule_conf("multi_task"), "source": "rule"}
-    if _looks_like_web_search(q):
-        return {"intent": "web_search", "slots": {},
-                "confidence": _rule_conf("web_search"), "source": "rule"}
+    # 联网/文档/画像/关系这类语义交给模型：实测这些问句模型全部能判对并给出正确工具，
+    # 规则层再按关键词抢答只会把开放问题带偏。
     if (re.search(r"(群里|本群|当前群|这个群).{0,8}(几人|几个人|多少人|人数|有谁|成员)", q)
             and not re.search(r"(没发言|潜水|未冒泡|红包)", q)):
         return {"intent": "group_members", "slots": {},
@@ -640,23 +636,6 @@ def _classify_intent_base(question: str, sender: str = "", sender_id: str = "") 
     if _looks_like_contact_query(q):
         return {"intent": "contact_info", "slots": {},
                 "confidence": _rule_conf("contact_info"), "source": "rule"}
-    m = _RELATION_RE.search(q)
-    if m and _plausible_person_name(m.group(1).strip()):
-        return {"intent": "relationship",
-                "slots": {"person": m.group(1).strip(), "direction": "target_is_asker_leader"},
-                "confidence": _rule_conf("relationship"), "source": "rule"}
-    m = _RELATION_RE2.search(q)
-    if m and _plausible_person_name(m.group(1).strip()):
-        return {"intent": "relationship",
-                "slots": {"person": m.group(1).strip(), "direction": "asker_is_target_leader"},
-                "confidence": _rule_conf("relationship"), "source": "rule"}
-    m = _RELATION_RE3.search(q)
-    if m and _plausible_person_name(m.group(1).strip()) \
-            and _plausible_person_name(m.group(2).strip()):
-        return {"intent": "relationship",
-                "slots": {"person": m.group(1).strip(), "person_b": m.group(2).strip(),
-                          "direction": "peer_compare"},
-                "confidence": _rule_conf("relationship"), "source": "rule"}
     if SELF_LEADER_RE.search(q):
         return {"intent": "leader", "slots": {"target": "本人"},
                 "confidence": _rule_conf("leader"), "source": "rule"}
@@ -677,16 +656,7 @@ def _classify_intent_base(question: str, sender: str = "", sender_id: str = "") 
     if m and _plausible_person_name(m.group(1).strip()):
         return {"intent": "leader", "slots": {"target": m.group(1).strip()},
                 "confidence": _rule_conf("leader"), "source": "rule"}
-    # 具体某人 + 「是不是高管」先判 person_profile，再判高管集合，
-    # 否则「孙二是不是高管」会被 executives 抢先（答成高管名单）。
-    m = _PERSON_TITLE_Q_RE.search(q)
-    if m and _plausible_person_name(m.group(1).strip()):
-        return {"intent": "person_profile", "slots": {"target": m.group(1).strip()},
-                "confidence": _rule_conf("person_profile"), "source": "rule"}
-    m = TITLE_CLASS_RE.search(q)
-    if m:
-        return {"intent": "executives", "slots": {"category": m.group(1)},
-                "confidence": _rule_conf("executives"), "source": "rule"}
+    # 「孙二是不是高管」这类问法由模型判断，避免规则按局部词抢答成高管名单。
     m = PROFILE_RE.search(q)
     if m and _plausible_person_name(m.group(1).strip()):
         return {"intent": "person_profile", "slots": {"target": m.group(1).strip()},
@@ -695,14 +665,6 @@ def _classify_intent_base(question: str, sender: str = "", sender_id: str = "") 
     if dept:
         return {"intent": "dept_members", "slots": {"dept": dept},
                 "confidence": _rule_conf("dept_members"), "source": "rule"}
-    attr = SELF_ATTR_RE.search(q)
-    if attr:
-        return {"intent": "self_attribute", "slots": {"attribute": attr.group(1)},
-                "confidence": _rule_conf("self_attribute"), "source": "rule"}
-    doc_query = _extract_doc_query(q)
-    if doc_query and _is_doc_link_request(q):
-        return {"intent": "document_qa", "slots": {"doc": doc_query},
-                "confidence": _rule_conf("document_qa"), "source": "rule"}
     return {"intent": "general", "slots": {}, "confidence": 0.5, "source": "fallback"}
 
 
@@ -761,7 +723,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 16 关键槽位缺失且无法可靠推出 → next_action=ask_clarify、need_clarify=true，clarify_question 只问一个点。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
 18 写操作（发消息/创建/删除/触发构建）先确认对象再 commit。
-19 需要外部数据的意图必须在 plan 给工具步骤，tool 只能用注册名：search_contact/user_detail/search_chat/search_drive/memory_search/trigger_build/gitlab_search_code/image_gen；禁止写中文名（如 Jenkins），无工具需求时省略 plan。
+19 需要外部数据的意图必须在 plan 给工具步骤；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 </rules>
 
 <confidence>
@@ -1117,7 +1079,24 @@ INTENT_ALIASES = {
     "leave": "action",
     "self": "self_attribute",
     "coding": "code_qa",
+    # 模型常把文档复数写法吐成 documents；它是查询，不是「发文档」。
+    "documents": "document_qa",
 }
+# 动作族护栏：读/写模式不同的意图不能靠字符相似度互串。
+# 「document_search」字符上更像 document_send，但语义绝不能被升级成写操作。
+_ACTION_FAMILY = {
+    "send": "write", "create": "write", "submit": "write",
+    "trigger": "write", "delete": "write", "update": "write",
+    "qa": "read", "query": "read", "search": "read",
+    "read": "read", "lookup": "read", "get": "read",
+}
+
+
+def _intent_family(name: str) -> set[str]:
+    return {_ACTION_FAMILY[token] for token in _name_tokens(name)
+            if token in _ACTION_FAMILY}
+
+
 # 两道门槛：先比词元（下划线语义），再退回字符序列相似度。
 INTENT_TOKEN_MIN_SCORE = 0.8
 INTENT_NAME_MIN_SIMILARITY = 0.75
@@ -1161,15 +1140,21 @@ def _coerce_intent_name(name: str) -> str:
         return key
     if key in INTENT_ALIASES:
         return INTENT_ALIASES[key]
+    raw_family = _intent_family(key)
+    candidates = [
+        intent for intent in ALLOWED_INTENTS
+        if not (raw_family and _intent_family(intent)
+                and raw_family.isdisjoint(_intent_family(intent)))
+    ]
     best, best_score = "", 0.0
-    for intent in ALLOWED_INTENTS:
+    for intent in candidates:
         score = _token_score(key, intent)
         if score > best_score:
             best, best_score = intent, score
     if best_score >= INTENT_TOKEN_MIN_SCORE:
         return best
     best, best_ratio = "", 0.0
-    for intent in ALLOWED_INTENTS:
+    for intent in candidates:
         ratio = difflib.SequenceMatcher(None, key, intent).ratio()
         if ratio > best_ratio:
             best, best_ratio = intent, ratio
@@ -1210,15 +1195,8 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         else:
             print(f"[INTENT] 非法意图名 {intent!r}，降级规则初判 {fallback['intent']!r}")
             intent = fallback["intent"]
-    # 岗位+人数查询不能被「我们公司」带偏成 whole_org：它问的是「符合岗位/
-    # 性别条件的人有几个」，whole_org 只会答成全公司总人数（实测 badcase：
-    # 「我们公司有几个女运维」被答成「全集团 710 人」的部门明细）。
-    # 规则能确定识别时强制纠正，模型的高置信也要让位。
-    role_guard, gender_guard = _extract_role_count_query(question)
-    if role_guard and intent in ("whole_org", "general"):
-        print(f"[INTENT] 岗位人数查询纠正 {intent!r} -> role_members"
-              f"（role={role_guard} gender={gender_guard or '不限'}）")
-        intent = "role_members"
+    # 岗位人数修复已上移到 agent_core.intent_layer 的唯一裁决点；
+    # 这里不再按局部子串强改模型/向量结论，避免「有几个运维的绩效怎么算」被吞。
     raw_slots = obj.get("slots") if isinstance(obj.get("slots"), dict) else {}
     slots = {}
     for k in _SLOT_KEYS:
@@ -1257,11 +1235,6 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         tasks = _fallback_multi_tasks(question)
         if len(tasks) >= 2:
             slots["subtasks"] = tasks
-    # 岗位人数守卫：即使模型漏填 role/gender，也用原文补上，避免下游按空岗位查
-    if role_guard:
-        slots.setdefault("role", role_guard)
-        if gender_guard:
-            slots.setdefault("gender", gender_guard)
     criteria = obj.get("criteria") if isinstance(obj.get("criteria"), dict) else {}
     def terms(key):
         values = criteria.get(key, [])
@@ -1283,8 +1256,9 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         confidence = 0.7
     confidence = max(0.0, min(1.0, confidence))
     evidence = _normalize_evidence(obj.get("evidence"), question, context)
-    # 硬规则：没有可核验依据时置信度不得高于 0.5
-    if not evidence and confidence > 0.5:
+    evidence_required = intent in _EVIDENCE_BOUND_INTENTS
+    # 硬规则只约束需要模型给出事实依据的意图；开放问题不因没逐字引用被降级。
+    if evidence_required and not evidence and confidence > 0.5:
         confidence = 0.5
     need_clarify = str(obj.get("need_clarify", "")).strip().lower() in {"true", "1"}
     clarify_question = str(obj.get("clarify_question") or "").strip()[:120]
@@ -1347,6 +1321,7 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         "ambiguity": _normalize_ambiguity(obj.get("ambiguity")),
         "need_clarify": need_clarify,
         "clarify_question": clarify_question,
+        "evidence_required": evidence_required,
         "source": "llm" if intent_from_model else "rule-fallback",
     }, question)
 

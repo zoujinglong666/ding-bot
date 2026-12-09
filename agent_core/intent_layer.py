@@ -6,7 +6,7 @@
 """
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
 
@@ -27,7 +27,21 @@ _SELF_DEPT_RE = re.compile(
     r"(?:部门|中心|事业部|团队|小组|组里|组|科|室)")
 _SELF_NEGATIVE = re.compile(r"(我们|帮我|我帮|给我|我看看|我查|我想|我要|我先)")
 _DEPT_CUES = re.compile(r"(部门|中心|事业部|研发|财务|人力资源|运营|供应链|采购|产品中心|数据信息)")
-_EXTERNAL_CUES = re.compile(r"(网上|联网|百度|谷歌|搜索|天气|股价|新闻)")
+# 外部话题线索：只收明确的联网/公开信息主题。
+# 「搜索」本身不能算——「搜索群里的红包记录」仍是内部群聊查询。
+_EXTERNAL_CUES = re.compile(
+    r"(网上|联网|上网|百度|谷歌|google|bing|天气|股价|汇率|新闻|最新政策|赛事)", re.I)
+# 明确拒绝联网优先于话题词：「别在网上查，告诉我报销流程」仍是内部知识问题。
+_EXTERNAL_NEGATED_RE = re.compile(
+    r"(不要|不用|无需|别|禁止)\s*(再|去|在)?\s*(网上|联网|上网|百度|谷歌|网络搜索)", re.I)
+
+
+def has_external_scope(question: str) -> bool:
+    """唯一口径：问题原文是否明确指向联网/公开信息（含否定豁免）。"""
+    q = question or ""
+    if _EXTERNAL_NEGATED_RE.search(q):
+        return False
+    return bool(_EXTERNAL_CUES.search(q))
 
 _INTENT_SCOPE = {
     "group_members": "group",
@@ -41,6 +55,12 @@ _INTENT_SCOPE = {
     "self_attribute": "self",
     "web_search": "external",
 }
+
+# 允许在外部范围工作的意图；其余意图遇到外部话题统一交回 web_search。
+_EXTERNAL_CAPABLE_INTENTS = frozenset({
+    "web_search", "document_qa", "knowledge", "code_qa",
+})
+_HEADCOUNT_INTENTS = frozenset({"group_members", "whole_org", "dept_members"})
 
 _INTENT_TOOLS = {
     "group_members": ("list_group_members",),
@@ -78,9 +98,10 @@ class IntentDecision:
     rationale: str
     need_clarify: bool
     clarify_question: str
+    repaired_slots: dict = field(default_factory=dict)
 
     def apply_to(self, intent: dict) -> dict:
-        """把裁决结果写回旧 intent dict，保持下游函数签名不变。"""
+        """把裁决结果写回旧 intent dict（唯一的回写点）。"""
         updated = dict(intent or {})
         updated["intent"] = self.intent
         updated["scope"] = self.scope
@@ -88,6 +109,11 @@ class IntentDecision:
             updated["answer_shape"] = self.answer_shape
         if self.conflicts:
             updated["intent_layer_conflicts"] = list(self.conflicts)
+        if self.repaired_slots:
+            slots = dict(updated.get("slots") or {})
+            for key, value in self.repaired_slots.items():
+                slots.setdefault(key, value)
+            updated["slots"] = slots
         return updated
 
     def as_log_dict(self) -> dict:
@@ -128,37 +154,59 @@ def _goal_scope(goal: str) -> str:
     return ""
 
 
-def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) -> str:
-    """问题原文范围词优先；无范围词时用模型 scope，最后按意图常量兜底。
+def _question_explicit_scope(question: str) -> str:
+    """问题原文里明确写出的范围；没有就返回空串。
 
-    修复前的两个问题：
-    1. 裸「我」把「我们公司有多少人」判成 self，覆盖模型/向量层的 org，
-       路由正确却被强制澄清（实测复现）。
-    2. 无范围词时回退 goal，而「我的主管是谁」的 goal 常写成「查询…的部门」，
-       会误判成 dept。
-
-    修复 3：self 之前先识别「我的/我们 + 部门类名词」——宾语是部门时 scope=dept。
-    self 判定只看「我的部门」会把部门查询判成本人查询，进而走错工具。
+    所有范围词只在这一处判定，语义路由/意图层/向量门禁不再各维护一份。
     """
     q = question or ""
     if _GROUP_CUES.search(q):
         return "group"
-    if _ORG_CUES.search(q):
-        return "org"
-    if _BARE_ORG_RE.search(q):
+    if _ORG_CUES.search(q) or _BARE_ORG_RE.search(q):
         return "org"
     # 「我的部门 / 我们团队 / 我所在中心」：宾语是部门，不能因为「我的」判 self
     if _SELF_DEPT_RE.search(q):
         return "dept"
+    # 外部话题优先于 self：「我的股价」问的是公开行情，不是本人档案。
+    if has_external_scope(q):
+        return "external"
     if _self_cue_hit(q):
         return "self"
     if _DEPT_CUES.search(q):
         return "dept"
-    if _EXTERNAL_CUES.search(q):
-        return "external"
+    return ""
+
+
+def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) -> str:
+    """问题原文范围词优先；无范围词时用模型 scope，最后按意图常量兜底。"""
+    explicit = _question_explicit_scope(question)
+    if explicit:
+        return explicit
     if model_scope in SCOPES and model_scope != "unknown":
         return model_scope
     return _INTENT_SCOPE.get(raw_intent, "unknown")
+
+
+def role_count_repair(question: str, intent: dict | None) -> dict | None:
+    """「数量 + [性别] + 岗位」的唯一修复点，返回 {intent, slots} 或 None。
+
+    规则抽取器仍只有 agent_intent._extract_role_count_query 一份；这里只负责
+    把它变成裁决结果，不再由归一化层和 reply_bot 各自再判一次。
+    """
+    label = str((intent or {}).get("intent") or "")
+    if label not in {"whole_org", "general", "dept_members", "group_members"}:
+        return None
+    try:
+        from agent_intent import _extract_role_count_query
+        role, gender = _extract_role_count_query(question or "")
+    except Exception:
+        return None
+    if not role:
+        return None
+    slots = {"role": role}
+    if gender:
+        slots["gender"] = gender
+    return {"intent": "role_members", "slots": slots}
 
 
 def resolve_intent_decision(
@@ -171,6 +219,9 @@ def resolve_intent_decision(
     raw_intent = str(raw.get("intent") or "general").strip() or "general"
     goal = str(raw.get("goal") or "").strip()
     model_scope = str(raw.get("scope") or "").strip().lower()
+    # 自由文本 scope 只要不在受控枚举里就当没有，不再维护同义词别名表。
+    if model_scope not in SCOPES:
+        model_scope = ""  # 未知 scope 不当成范围冲突，交回问题原文裁决
     slots = raw.get("slots") if isinstance(raw.get("slots"), dict) else {}
     answer_shape = str(raw.get("answer_shape") or "text").strip() or "text"
     try:
@@ -181,10 +232,13 @@ def resolve_intent_decision(
     need_clarify = bool(raw.get("need_clarify"))
     clarify_question = str(raw.get("clarify_question") or "").strip()
 
-    scope = _infer_scope(question, raw_intent, model_scope, goal)
+    explicit_scope = _question_explicit_scope(question)
+    scope = explicit_scope or _infer_scope(question, raw_intent, model_scope, goal)
     conflicts: list[str] = []
 
-    if model_scope and model_scope != "unknown" and model_scope != scope:
+    # 原文已明确写出范围时，模型自由文本 scope 只是噪声，不能再据此挂澄清卡。
+    if (not explicit_scope and model_scope and model_scope != "unknown"
+            and model_scope != scope):
         conflicts.append(f"模型 scope={model_scope} 与问题范围 {scope} 冲突")
     goal_scope = _goal_scope(goal)
     if goal_scope and goal_scope != scope:
@@ -200,11 +254,25 @@ def resolve_intent_decision(
             final_intent = "dept_members"
     elif raw_intent == "group_members" and scope not in ("group", "unknown"):
         conflicts.append(f"intent=group_members 但范围={scope}")
-        final_intent = "general"
+        # 明确的人数/名单诉求不能因为范围不符就被抹成 general。
+        final_intent = ("whole_org" if scope == "org"
+                        else "dept_members" if scope == "dept"
+                        else "web_search" if scope == "external" else "general")
     elif raw_intent == "dept_members" and scope == "group":
         conflicts.append("问题指向本群，但 intent=dept_members")
         final_intent = "group_members"
 
+    repair = role_count_repair(question, {"intent": final_intent})
+    repaired_slots: dict = repair["slots"] if repair else {}
+    if repair:
+        conflicts.append(f"数量+岗位诉求覆盖 {final_intent}")
+        final_intent = repair["intent"]
+
+    # 外部话题是开放问题：内部统计/查人意图不能拿它去查群聊或通讯录，
+    # 统一落到 web_search，交规划器调用 search_web。
+    if scope == "external" and final_intent not in _EXTERNAL_CAPABLE_INTENTS:
+        conflicts.append(f"问题指向外部信息，但 intent={final_intent}")
+        final_intent = "web_search"
 
     if final_intent == "group_members" and answer_shape not in ("count", "list"):
         answer_shape = "count" if re.search(r"(几人|几个人|多少人|人数)", question or "") else "list"
@@ -217,7 +285,9 @@ def resolve_intent_decision(
     elif unresolved and confidence < 0.9:
         route = "clarify"
         need_clarify = True
-        clarify_question = clarify_question or "你是想查本群人数，还是全集团/某个部门人数？"
+        clarify_question = clarify_question or (
+            "你是想查本群人数，还是全集团/某个部门人数？"
+            if final_intent in _HEADCOUNT_INTENTS else "能补充一下你想查的具体范围吗？")
     elif final_intent in _FAST_PATH_INTENTS:
         route = "fast_path"
     else:
@@ -238,6 +308,7 @@ def resolve_intent_decision(
             rationale="INTENT_LAYER_ENABLED=0，回退旧链路",
             need_clarify=need_clarify,
             clarify_question=clarify_question,
+            repaired_slots=repaired_slots,
         )
 
     rationale = (
@@ -259,4 +330,5 @@ def resolve_intent_decision(
         rationale=rationale,
         need_clarify=need_clarify,
         clarify_question=clarify_question,
+        repaired_slots=repaired_slots,
     )

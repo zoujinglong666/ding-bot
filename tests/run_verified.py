@@ -513,10 +513,11 @@ def _norm_evidence_filters_fabricated() -> str:
 
 
 def _norm_confidence_cap_no_evidence() -> str:
-    obj = {"intent": "general", "confidence": 0.95, "evidence": [],
+    # 事实意图才需要逐字依据；开放问题不施加这个上限（见 ip05）。
+    obj = {"intent": "person_profile", "confidence": 0.95, "evidence": [],
            "next_action": "commit"}
     r = agent_intent._normalize_intent_result(
-        obj, {"intent": "general", "slots": {}}, "随便问问", "")
+        obj, {"intent": "person_profile", "slots": {}}, "张三是谁", "")
     return f"conf={r['confidence']} next={r['next_action']}"
 
 
@@ -1067,6 +1068,157 @@ def _scope_self_cue_fixed() -> str:
         if dec.need_clarify and q.startswith(("我们", "帮我")):
             bad.append(f"{q} 被强制澄清")
     return f"mismatch={len(bad)} {bad}"
+
+
+def _route_external_topic_abstain() -> str:
+    """回归：开放话题不能被内部统计例句抢走，必须弃权交回意图模型。"""
+    qs = ("想看今天的新闻", "今天天气怎么样", "搜一下最新新闻")
+    accepted = [q for q in qs if semantic_router.route(q)["accepted"]]
+    return f"accepted={len(accepted)} {accepted}"
+
+
+def _route_external_topic_reason() -> str:
+    r = semantic_router.route("想看今天的新闻")
+    return (f"intent={r['intent']} accepted={r['accepted']} reason={r['reason']}")
+
+
+def _intent_external_topic_decision() -> str:
+    """回归：外部范围必须落到 web_search，且绝不能用人数澄清卡挡住。"""
+    from agent_core.intent_layer import resolve_intent_decision
+
+    cases = (
+        ("想看今天的新闻", {"intent": "speaker_stats", "scope": "group",
+                        "confidence": 0.64}),
+        ("**中东冲突**", {"intent": "web_search", "scope": "global",
+                       "confidence": 0.85}),
+    )
+    out = []
+    for q, raw in cases:
+        d = resolve_intent_decision(q, raw)
+        out.append(f"{q}: intent={d.intent} scope={d.scope} route={d.route} "
+                   f"clarify={d.need_clarify} tools={','.join(d.preferred_tools) or '-'}")
+    return " | ".join(out)
+
+
+def _intent_headcount_clarify_kept() -> str:
+    """人数意图的真实范围冲突仍应保留人数澄清问句。"""
+    from agent_core.intent_layer import resolve_intent_decision
+
+    d = resolve_intent_decision(
+        "研发中心有多少人", {"intent": "dept_members", "scope": "group",
+                        "goal": "查本群人数", "confidence": 0.6})
+    return f"clarify={d.need_clarify} q={d.clarify_question}"
+
+
+# ---- 10 处意图不精准：先写失败用例，再改代码 ----
+
+def _ip01_external_cue_single_source() -> str:
+    from agent_core.intent_layer import has_external_scope
+
+    return (f"browser={agent_intent._looks_like_web_search('浏览器组件怎么调试')} "
+            f"negated={has_external_scope('别在网上查，告诉我报销流程')} "
+            f"news={has_external_scope('想看今天的新闻')}")
+
+
+def _ip02_contact_cue_not_too_wide() -> str:
+    r = agent_intent.classify_intent("邮箱的SMTP怎么配置")
+    return f"intent={r['intent']}"
+
+
+def _ip03_role_collection_not_hardcoded() -> str:
+    r = agent_intent.classify_intent("高管的薪资制度是什么")
+    return f"intent={r['intent']}"
+
+
+def _ip04_coerce_read_write_family() -> str:
+    return (f"search={agent_intent._coerce_intent_name('document_search')} "
+            f"plural={agent_intent._coerce_intent_name('documents')}")
+
+
+def _ip05_open_question_keeps_confidence() -> str:
+    fallback = {"intent": "general", "confidence": 0.5, "slots": {},
+                "source": "rule", "evidence": []}
+    out = agent_intent._normalize_intent_result(
+        {"intent": "knowledge", "confidence": 0.9, "next_action": "commit",
+         "evidence": []}, fallback, "解释一下这个概念有什么风险")
+    return f"conf={out['confidence']} next={out['next_action']}"
+
+
+def _ip06_explicit_scope_no_false_clarify() -> str:
+    from agent_core.intent_layer import resolve_intent_decision
+
+    d = resolve_intent_decision("全公司有多少人",
+                                {"intent": "whole_org", "scope": "group",
+                                 "confidence": 0.7})
+    return f"clarify={d.need_clarify} scope={d.scope}"
+
+
+def _ip07_scope_mismatch_keeps_people_count() -> str:
+    from agent_core.intent_layer import resolve_intent_decision
+
+    d = resolve_intent_decision("全公司有多少人",
+                                {"intent": "group_members", "scope": "org",
+                                 "confidence": 0.7})
+    return f"intent={d.intent} route={d.route}"
+
+
+def _ip08_role_count_guard_single_owner() -> str:
+    from agent_core.intent_layer import resolve_intent_decision
+
+    raw = {"intent": "whole_org", "scope": "org", "confidence": 0.9, "slots": {}}
+    d = resolve_intent_decision("我们公司有几个女运维", raw)
+    patched = d.apply_to(raw)
+    slots = patched.get("slots") or {}
+    return f"intent={d.intent} role={slots.get('role', '')} gender={slots.get('gender', '')}"
+
+
+def _ip09_vector_abstention_eligibility() -> str:
+    fn = getattr(semantic_router, "agreement_eligible", None)
+    if fn is None:
+        return "missing"
+    cases = (
+        ("low", {"score": 0.32, "reason": "below_threshold", "backend": "local"}),
+        ("gate", {"score": 0.64, "reason": "external_scope_conflict", "backend": "local"}),
+        ("near", {"score": 0.64, "reason": "below_threshold", "backend": "local"}),
+    )
+    return " ".join(f"{name}={fn(vr)}" for name, vr in cases)
+
+
+def _ip13_runtime_import_smoke() -> str:
+    """运行期符号必须真的导入：曾出现 NameError 导致整轮消息处理异常。"""
+    import pathlib
+
+    src = pathlib.Path(reply_bot.__file__).read_text(encoding="utf-8")
+    return (f"callable={callable(getattr(reply_bot, 'agreement_eligible', None))} "
+            f"stale_module_ref={'semantic_router.' in src}")
+
+
+def _ip10_tools_not_narrowed_by_rule_prior() -> str:
+    line = next((x for x in agent_intent.INTENT_SYSTEM_PROMPT.splitlines()
+                 if x.startswith("19 ")), "")
+    tools_fn = getattr(reply_bot, "_intent_prompt_tools", None)
+    prior = {"intent": "group_members", "slots": {}, "confidence": 0.88,
+             "source": "rule"}
+    tools = tools_fn(prior, "想看今天的新闻") if tools_fn else set()
+    return (f"search_web={'search_web' in tools} "
+            f"prompt_dynamic={'search_contact' not in line}")
+
+
+def _ip11_query_alias_keeps_read_tools() -> str:
+    intent = {"intent": "action", "intent_raw": "leave_query",
+              "confidence": 0.95, "slots": {}}
+    tools = reply_bot._intent_allowed_tools(intent, True, "查看我的请假") or set()
+    return (f"submit_leave={'submit_leave' in tools} "
+            f"list_approvals={'list_approvals' in tools}")
+
+
+def _ip12_link_pattern_not_definition() -> str:
+    from agent_core.fast_path import model_allows_fast_path
+
+    allowed = model_allows_fast_path(
+        "product_link", {"intent": "general", "source": "rule-fallback"},
+        "org", "这个原型图是什么")
+    return f"allowed={allowed}"
 
 
 def _count_speakers_day_offset() -> str:
@@ -2039,6 +2191,51 @@ def build_cases() -> list[Case]:
           "accepted=False", _route_ambiguous_abstain),
         C("route_vector_unknown", "无关闲聊必须弃权",
           "accepted=False", _route_unknown),
+        C("golden_external_topic_no_vector_hijack", "P0 黄金：开放话题不得被向量层抢走",
+          "accepted=0", _route_external_topic_abstain),
+        C("golden_external_topic_route_reason", "P0 黄金：新闻误命中 speaker_stats 必须被门禁拦下",
+          "intent=speaker_stats accepted=False reason=external_scope_conflict",
+          _route_external_topic_reason),
+        C("golden_external_topic_web_search", "P0 黄金：外部范围落到 web_search，不弹人数澄清卡",
+          "想看今天的新闻: intent=web_search scope=external route=planner clarify=False "
+          "tools=search_web | **中东冲突**: intent=web_search scope=external route=planner "
+          "clarify=False tools=search_web", _intent_external_topic_decision, match="eq"),
+        C("golden_headcount_clarify_kept", "P0 黄金：真实人数范围冲突仍给人数澄清",
+          "clarify=True q=你是想查本群人数，还是全集团/某个部门人数？",
+          _intent_headcount_clarify_kept),
+        C("ip01_external_cue_single_source", "P0 黄金：外部线索单一口径，浏览器不是联网线索",
+          "browser=False negated=False news=True", _ip01_external_cue_single_source,
+          match="eq"),
+        C("ip02_contact_cue_not_too_wide", "P0 黄金：邮箱配置不是联系人查询",
+          "intent=general", _ip02_contact_cue_not_too_wide, match="eq"),
+        C("ip03_role_collection_not_hardcoded", "P0 黄金：高管制度不是高管名单",
+          "intent=general", _ip03_role_collection_not_hardcoded, match="eq"),
+        C("ip04_coerce_read_write_family", "P0 黄金：读文档不能被归一成发文档",
+          "search=document_qa plural=document_qa", _ip04_coerce_read_write_family,
+          match="eq"),
+        C("ip05_open_question_keeps_confidence", "P0 黄金：开放问题不因缺逐字证据被压到澄清",
+          "conf=0.9 next=commit", _ip05_open_question_keeps_confidence, match="eq"),
+        C("ip06_explicit_scope_no_false_clarify", "P0 黄金：原文范围明确时不被模型 scope 带偏",
+          "clarify=False scope=org", _ip06_explicit_scope_no_false_clarify, match="eq"),
+        C("ip07_scope_mismatch_keeps_people_count", "P0 黄金：范围不符应改判对应人数意图而非 general",
+          "intent=whole_org route=fast_path", _ip07_scope_mismatch_keeps_people_count,
+          match="eq"),
+        C("ip08_role_count_guard_single_owner", "P0 黄金：岗位人数守卫由裁决层唯一写回",
+          "intent=role_members role=运维 gender=女", _ip08_role_count_guard_single_owner,
+          match="eq"),
+        C("ip09_vector_abstention_eligibility", "P0 黄金：低分/门禁弃权不参与一致性校准",
+          "low=False gate=False near=True", _ip09_vector_abstention_eligibility,
+          match="eq"),
+        C("ip13_runtime_import_smoke", "P0 黄金：运行期符号已导入，无遗留模块引用",
+          "callable=True stale_module_ref=False", _ip13_runtime_import_smoke, match="eq"),
+        C("ip10_tools_not_narrowed_by_rule_prior", "P0 黄金：开放问题不被规则初判裁掉联网工具",
+          "search_web=True prompt_dynamic=True", _ip10_tools_not_narrowed_by_rule_prior,
+          match="eq"),
+        C("ip11_query_alias_keeps_read_tools", "P0 黄金：查询别名不能拿到写工具",
+          "submit_leave=False list_approvals=True", _ip11_query_alias_keeps_read_tools,
+          match="eq"),
+        C("ip12_link_pattern_not_definition", "P0 黄金：定义型问题不能被产品链接快路径抢答",
+          "allowed=False", _ip12_link_pattern_not_definition, match="eq"),
         C("eval_vector_no_wrong_accept", "评测：错误放行必须为 0",
           "wrong_accept=0", _eval_vector_gate),
         C("eval_vector_precision", "评测：白名单意图最低精确率 ≥ 0.9",
@@ -2110,7 +2307,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=5790 compact=True sparse_schema=True no_ignored=True "
+          "chars=5689 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("daily_report_filters_merges", "日报过滤分支合并记录，只保留实质提交",

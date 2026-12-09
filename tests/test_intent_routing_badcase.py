@@ -27,10 +27,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import reply_bot  # noqa: E402
-from agent_core.intent_layer import _infer_scope  # noqa: E402
-from agent_intent import (  # noqa: E402
-    _extract_role_count_query, _normalize_intent_result, classify_intent,
-)
+from agent_core.intent_layer import _infer_scope, resolve_intent_decision  # noqa: E402
+from agent_intent import _extract_role_count_query, classify_intent  # noqa: E402
 
 
 class TestRoleCountBadcase(unittest.TestCase):
@@ -53,25 +51,24 @@ class TestRoleCountBadcase(unittest.TestCase):
 
     def test_llm_whole_org_is_corrected(self) -> None:
         """LLM 高置信判成 whole_org 也要被确定性的岗位人数纠正。"""
-        fallback = classify_intent("我们公司有几个女运维")
-        obj = {"intent": "whole_org", "confidence": 0.95,
+        raw = {"intent": "whole_org", "confidence": 0.95,
                "slots": {"category": "全员"}}
-        out = _normalize_intent_result(obj, fallback, "我们公司有几个女运维", "")
+        out = resolve_intent_decision("我们公司有几个女运维", raw).apply_to(raw)
         self.assertEqual(out["intent"], "role_members")
         self.assertEqual(out["slots"].get("role"), "运维")
         self.assertEqual(out["slots"].get("gender"), "女")
 
     def test_vector_whole_org_is_corrected(self) -> None:
-        """向量层直接放行 whole_org（跳过 LLM）时，守卫仍要纠正。"""
-        fixed = reply_bot._apply_role_count_guard(
-            "我们公司有几个女运维", {"intent": "whole_org", "slots": {}})
+        """向量层直接放行 whole_org（跳过 LLM）时，裁决层仍要纠正。"""
+        raw = {"intent": "whole_org", "slots": {}}
+        fixed = resolve_intent_decision("我们公司有几个女运维", raw).apply_to(raw)
         self.assertEqual(fixed["intent"], "role_members")
         self.assertEqual(fixed["slots"].get("role"), "运维")
         self.assertEqual(fixed["slots"].get("gender"), "女")
 
     def test_guard_leaves_plain_headcount(self) -> None:
-        same = reply_bot._apply_role_count_guard(
-            "我们公司有多少人", {"intent": "whole_org", "slots": {}})
+        raw = {"intent": "whole_org", "slots": {}}
+        same = resolve_intent_decision("我们公司有多少人", raw).apply_to(raw)
         self.assertEqual(same["intent"], "whole_org")
         self.assertEqual(same["slots"], {})
 

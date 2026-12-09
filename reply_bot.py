@@ -82,7 +82,7 @@ from agent_core.triggers import (
 from agent_core.web_fetch import fetch_url
 from agent_core.verifier import redact_unsupported, verify_answer_evidence
 from agent_core.confidence import calibrate as calibrate_intent
-from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
+from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS, agreement_eligible
 from agent_core.semantic_router import route as semantic_route
 from agent_core.semantic_router import warmup as semantic_router_warmup
 from agent_core.jev import jev_choice
@@ -2467,37 +2467,6 @@ def _clarify_slot_free(chat_id: str, evt: dict) -> bool:
     return False
 
 
-def _apply_role_count_guard(question: str, intent: dict) -> dict:
-    """「数量 + [男/女] + 岗位」必须判 role_members，不能被 whole_org/general 吞掉。
-
-    向量层可能直接把「我们公司有几个女运维」按 whole_org 放行（跳过 LLM），
-    LLM 也可能被「我们公司」带偏。这里在两条链路汇合处统一纠正，保证
-    岗位/性别筛选条件不丢，避免答成「全集团 710 人」的部门明细。
-    """
-    if not isinstance(intent, dict):
-        return intent
-    label = str(intent.get("intent") or "")
-    if label not in ("whole_org", "general", "dept_members"):
-        return intent
-    try:
-        from agent_intent import _extract_role_count_query
-        role, gender = _extract_role_count_query(question)
-    except Exception:
-        return intent
-    if not role:
-        return intent
-    fixed = dict(intent)
-    fixed["intent"] = "role_members"
-    slots = dict(fixed.get("slots") or {})
-    slots.setdefault("role", role)
-    if gender:
-        slots.setdefault("gender", gender)
-    fixed["slots"] = slots
-    print(f"[INTENT] 岗位人数守卫：{label} -> role_members"
-          f"（role={role} gender={gender or '不限'}）")
-    return fixed
-
-
 def _route_slots(question: str, intent: str) -> dict:
     """向量命中时补齐槽位：统计类给时间，人簇复用规则层的零成本槽位抽取。"""
     if intent in ("speaker_stats", "unspoken", "redpacket", "whole_org", "group_members"):
@@ -4255,7 +4224,9 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
             allowed -= OWNER_ONLY_TOOLS
         print(f"[INTENT] 开放语义 {label}：LLM 自选只读工具 {len(allowed)} 个")
         return allowed or None
-    tools = INTENT_TOOLS.get(label)
+    # 别名改写（leave_query -> action）只影响 handler 选择，不能改变工具白名单。
+    tool_label = str(intent.get("intent_raw") or label)
+    tools = INTENT_TOOLS.get(tool_label)
     if not tools:
         return None
     try:
@@ -4263,13 +4234,13 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
     except (TypeError, ValueError):
         conf = 0.0
     if ((conf < INTENT_TOOL_MIN_CONF or intent.get("need_clarify"))
-            and label not in LOW_CONF_SAFE_INTENTS):
+            and tool_label not in LOW_CONF_SAFE_INTENTS):
         # 低置信时不 fail-open 到全量工具：写操作/人员档案类先由澄清层问清对象，
         # 只读类保持自身白名单，避免误执行和答非所问。
         return None
     if len(intent.get("sub_questions") or []) > 1:
         return None  # 复合问题可能跨领域，保留全量
-    if label == "action" and question:
+    if tool_label == "action" and question:
         family: set[str] = set()
         for pat, names in _ACTION_TOOL_HINTS:
             if re.search(pat, question, re.I):
@@ -4286,6 +4257,23 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
 def _recent_context(chat_id: str, sender: str, limit: int = 2) -> str:
     """近期原文保真，较早内容只保留约束/对象/未决项摘要。"""
     return compact_history(list(histories.get((chat_id, sender), [])), recent=limit)
+
+
+def _intent_prompt_tools(fallback: dict | None, question: str) -> set[str]:
+    """给意图模型看的只读工具子集；规则初判不能替模型裁掉正确领域。
+
+    开放/外部问题必须保留 search_web 等只读工具，否则「浏览器组件怎么调试」
+    被规则误判成 web_search 后，模型连 gitlab_search_code 都看不到。
+    """
+    from agent_core.intent_layer import has_external_scope, resolve_intent_decision
+
+    label = str((fallback or {}).get("intent") or "")
+    tools = set(INTENT_TOOLS.get(label) or ()) or (
+        set(TOOL_REGISTRY) - WRITE_TOOLS - OWNER_ONLY_TOOLS)
+    if has_external_scope(question) or resolve_intent_decision(
+            question, fallback).scope == "external":
+        tools |= set(TOOL_REGISTRY) - WRITE_TOOLS - OWNER_ONLY_TOOLS
+    return tools & set(TOOL_REGISTRY)
 
 
 def _intent_static_head(tools: set[str] | None = None) -> tuple[str, str]:
@@ -4335,23 +4323,12 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         budget = min(INTENT_CHAIN_TIMEOUT, _remaining(deadline))
         hint = json.dumps({"intent": fallback["intent"], "slots": fallback["slots"],
                            "confidence": fallback["confidence"]}, ensure_ascii=False)
-        # 显式线索只作为模型输入提示，不再事后改写模型结论。
-        cues: list[str] = []
-        if _looks_like_web_search(q):
-            cues.append("用户明确要求联网/搜索外部信息，请优先考虑 web_search")
         ask = _ask_text(q) if q.startswith("[引用") else q
-        if re.search(r"(联系方式|联系电话|手机号|手机|电话|邮箱)", ask):
-            cues.append("用户明确要联系方式，请优先考虑 contact_info")
-        if fallback["intent"] == "document_qa":
-            cues.append("规则初步识别为文档诉求，请结合问题判断是否 document_qa")
-        cue_text = "\n".join(f"- {item}" for item in cues)
+        # 显式线索补丁已删：示例召回 + 规则初判提示足够，模型实测能自行判对这些领域。
         # 降本：按规则初判只暴露该领域工具，不再把全量 30 个工具名塞进 prompt。
         # 初判未命中（general）时给全部只读工具兜底，写操作/owner 工具不进 prompt：
         # 真正要写时下游仍有独立闸门，模型不该靠「看到工具名」去猜写操作。
-        prior_label = str(fallback.get("intent") or "")
-        prior_tools = set(INTENT_TOOLS.get(prior_label) or ()) or (
-            set(TOOL_REGISTRY) - WRITE_TOOLS - OWNER_ONLY_TOOLS)
-        prior_tools &= set(TOOL_REGISTRY)
+        prior_tools = _intent_prompt_tools(fallback, q)
         actions_text, constraints_text = _intent_static_head(prior_tools)
         # 用户身份是动态信息，放在静态段之后，避免污染供应商前缀缓存。
         constraints_text = (f"- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
@@ -4387,8 +4364,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             + f"# 辅助信息\n"
             f"当前日期：{_now_str()}（今年是 {_current_dt().year} 年）\n"
             f"当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
-            f"规则初判（仅参考，可推翻）：{hint}\n"
-            + (f"明确线索（仅提示，不强制）：\n{cue_text}\n" if cue_text else ""))
+            f"规则初判（仅参考，可推翻）：{hint}\n")
         content = await _langchain_text(
             "intent", system=INTENT_SYSTEM_PROMPT, user=user_text, timeout=budget,
             model=INTENT_MODELS)
@@ -6939,21 +6915,16 @@ async def _handle_event_impl(evt: dict, question: str):
         intent = await classify_intent_llm(
             question, sender, sender_id, deadline,
             context=_recent_context(chat_id, sender), chat_id=chat_id)
-        if vr.get("intent") and vr.get("reason") != "scope_conflict" \
-                and vr.get("reason") != "dept_conflict" \
-                and vr.get("reason") != "ambiguous":
-            # 只有「分数够但被阈值/负例拦下」的弃权才参与一致性校准。
-            # 门禁弃权（scope/dept/ambiguous）说明向量层主动认为不安全，
-            # 此时拿它的 top 意图去惩罚模型结论，会把正确的高置信结论压到 0.6。
+        # 只有「分数够但被阈值/负例拦下」的弃权才参与一致性校准；
+        # 门禁弃权与低分弃权的判定统一在 agreement_eligible。
+        if vr.get("intent") and agreement_eligible(vr):
             route_agreement = ("agree" if vr["intent"] == intent.get("intent")
                                else "disagree")
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 顶层={vr.get('intent')} "
                   f"score={vr.get('score')} 模型={intent.get('intent')} -> {route_agreement}")
         else:
-            print(f"[ROUTE] 向量层门禁弃权({vr.get('reason')})，不参与一致性校准")
-    # 岗位+人数守卫放在向量/LLM 汇合处：向量层可能直接把 whole_org 放行，
-    # 此时 LLM 根本没跑，「我们公司有几个女运维」会再次被答成全集团人数。
-    intent = _apply_role_count_guard(question, intent)
+            print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 不参与一致性校准")
+    # 岗位人数等修复只由 intent_layer 裁决并回写，主链路不再单独打补丁。
     semantics = analyze_content(question, evt, sender, sender_id, intent_decision=intent)
     decision = semantics.decision
     journal_emit("intent.decided", decision=decision.as_log_dict())
@@ -7019,6 +6990,9 @@ async def _handle_event_impl(evt: dict, question: str):
     raw_intent = str(intent.get("intent") or "")
     if raw_intent in ROUTE_ALIASES:
         _trace_set("intent_raw", raw_intent)
+        # 保留原始意图供工具收窄使用：leave_query -> action 后仍只能拿查询工具，
+        # 否则查询请求会突然看到 submit_leave/trigger_build 等写工具。
+        intent["intent_raw"] = raw_intent
         intent["intent"] = route_intent(raw_intent)
     # 2026-12-08 新增：闲聊域统一入口；吐槽继续走主对话，画像走群聊证据链路。
     if str(intent.get("intent") or "") == "chitchat":
