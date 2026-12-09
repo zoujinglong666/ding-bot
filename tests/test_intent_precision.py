@@ -88,10 +88,20 @@ class TestIntentPrecision(unittest.TestCase):
         self.assertTrue(reply_bot._intent_actionable(intent))
 
     def test_intent_prompt_defines_chitchat_and_social_rule(self) -> None:
-        self.assertIn("chitchat：寒暄、闲聊、吐槽、调侃", INTENT_SYSTEM_PROMPT)
-        self.assertIn("是 chitchat，不是 general，也不是 person_profile",
+        self.assertIn("chitchat：闲聊域", INTENT_SYSTEM_PROMPT)
+        self.assertIn("casual_mode 填 social/banter/persona_observation",
                       INTENT_SYSTEM_PROMPT)
+        self.assertIn("都属于 chitchat 闲聊域", INTENT_SYSTEM_PROMPT)
         self.assertIn("禁止把人名填进 person/target 后去查通讯录",
+                      INTENT_SYSTEM_PROMPT)
+
+    def test_intent_prompt_merges_casual_into_chitchat(self) -> None:
+        # 闲聊域必须只有一个入口：寒暄/情绪/吐槽/画像都进 chitchat，
+        # 不能继续留在 general 或 person_profile，否则工具链又会去查通讯录。
+        self.assertIn("闲聊域（唯一入口）", INTENT_SYSTEM_PROMPT)
+        self.assertIn("任何寒暄/闲聊/情绪/吐槽/人物性格画像都不要落在这里",
+                      INTENT_SYSTEM_PROMPT)
+        self.assertIn("问群主性格/脾气/偏好/印象属于 chitchat",
                       INTENT_SYSTEM_PROMPT)
 
 

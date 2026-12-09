@@ -68,6 +68,31 @@ class TestClarifyLoop(unittest.TestCase):
         weak["competing_intents"] = [{"intent": "chitchat", "why_rejected": ""}]
         self.assertGreater(calibrate(strong)["score"], calibrate(weak)["score"])
 
+    def test_two_weak_candidates_still_clarify_on_commit(self) -> None:
+        """证据化门禁：两个候选都没有拒绝理由时，commit 不能覆盖歧义。"""
+        intent = _intent("commit", 0.8)
+        intent["competing_intents"] = [
+            {"intent": "speaker_stats"},
+            {"intent": "unspoken"},
+        ]
+        out = calibrate(intent)
+        self.assertTrue(any("weak_competing=2" in r for r in out["reasons"]))
+        self.assertEqual(out["candidates"], ["speaker_stats", "unspoken"])
+        self.assertTrue(out["should_clarify"])
+
+    def test_actionable_plan_overrides_two_weak_candidates(self) -> None:
+        """有明确动作槽位和 plan 时仍直接执行，避免重复回答。"""
+        intent = _intent("ask_clarify", 0.8)
+        intent["competing_intents"] = [
+            {"intent": "speaker_stats"},
+            {"intent": "unspoken"},
+        ]
+        intent["plan"] = [{"step": 1, "action": "probe_data"}]
+        intent["slots"] = {"action": "query_leave"}
+        out = calibrate(intent)
+        self.assertIn("actionable_plan", out["reasons"])
+        self.assertFalse(out["should_clarify"])
+
     def test_missing_slot_without_plan_still_clarifies(self) -> None:
         intent = _intent("ask_clarify", 0.4, with_evidence=False)
         intent["ambiguity"] = {"type": "missing_slot", "detail": ""}

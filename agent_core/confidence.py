@@ -42,6 +42,13 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     competing = result.get("competing_intents") or []
     ambiguity = result.get("ambiguity") or {}
     next_action = str(result.get("next_action") or "commit")
+    # 没有拒绝理由的备选说明模型只是「列出了可能性」，并没有真正排除它；
+    # 这类弱竞争不能靠一句 next_action=commit 就放行，否则多候选歧义会被静默执行。
+    weak_competing = [c for c in competing
+                      if not isinstance(c, dict)
+                      or not str(c.get("why_rejected") or "").strip()]
+    weak_candidates = [str(c.get("intent") or "") for c in weak_competing
+                       if isinstance(c, dict) and str(c.get("intent") or "").strip()]
 
     if source == "vector":
         # 向量层：相似度本身即可信，不采信模型自报
@@ -65,12 +72,10 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
         if competing:
             # competing_intents 是模型「已经排除」的备选并附了拒绝理由，
             # 只给理由空泛的备选扣分；有明确区分依据的不该反过来惩罚判断。
-            weak = [c for c in competing
-                    if not isinstance(c, dict) or not str(c.get("why_rejected") or "").strip()]
-            penalty = min(0.2, 0.1 * len(weak))
+            penalty = min(0.2, 0.1 * len(weak_competing))
             if penalty:
                 score -= penalty
-                reasons.append(f"weak_competing={len(weak)} (-{penalty:.2f})")
+                reasons.append(f"weak_competing={len(weak_competing)} (-{penalty:.2f})")
             else:
                 reasons.append(f"competing={len(competing)} (理由明确，不扣分)")
         amb_type = str(ambiguity.get("type") or "none")
@@ -91,7 +96,8 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     score = _clamp(score)
     band = BAND_HIGH if score >= _HIGH else BAND_MID if score >= _MID else BAND_LOW
 
-    candidates = [str(c.get("intent") or "") for c in competing if c.get("intent")]
+    candidates = [str(c.get("intent") or "") for c in competing
+                  if isinstance(c, dict) and c.get("intent")]
     # 可执行性优先于形式标签：模型给出执行 plan 与「动作/领域」槽位时，说明它
     # 确实知道怎么做，形式上的 ask_clarify / missing_slot 不应触发卡片。
     # 但 person/target 只是指代对象，不代表知道做什么——「吐槽一下某人」也会
@@ -108,11 +114,21 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
         reasons.append("person_only_plan_not_actionable")
     # commit 表示模型已选择执行；actionable 表示它已经给出可执行方案。
     # 两者都不该被校准层推翻去挂卡，否则同一问题会先出卡片、再出答案。
-    should_clarify = bool(
+    # 2026-12-08 修复：abort 永远停止，不再被 actionable_plan 覆盖。
+    # 原因：实测 confidence=0 + abort + plan + action 槽位仍会 should_clarify=False，
+    # 校准层把“明确放弃”误升级成“可执行”，可能触发本不该发生的只读查询/写操作。
+    if next_action == "abort" and actionable:
+        reasons.append("abort_not_overridden_by_plan")
+    should_clarify = next_action == "abort" or bool(
         (band == BAND_LOW and not actionable)
-        or (next_action in ("ask_clarify", "abort") and not actionable)
+        # 2026-12-08 清理：abort 已由上一行强制停止，不再重复参与通用判断；
+        # 缺槽/模式门禁统一由 intent_contract.decide_gate 负责，这里只保留校准观测。
+        or (next_action == "ask_clarify" and not actionable)
         or (len(candidates) >= 2 and score < _HIGH
             and next_action != "commit" and not actionable)
+        # 两个及以上候选没有任何拒绝理由时，commit 只是「模型说了算」，
+        # 不足以证明它真的排除了歧义；可执行方案才是放行依据。
+        or (len(weak_candidates) >= 2 and score < _HIGH and not actionable)
     )
     if should_clarify:
         reasons.append(f"clarify(next={next_action},band={band})")

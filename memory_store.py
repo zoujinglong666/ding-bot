@@ -19,6 +19,8 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from agent_core.state_paths import state_path
+
 JsonDict = dict[str, object]
 
 KINDS = ("Fact", "Preference", "Decision", "Task")
@@ -222,7 +224,7 @@ class MemoryStore:
     """SQLite 长期记忆库：一个 namespace = 一个群/一个用户"""
 
     def __init__(self, db_path: str):
-        self.db_path = str(db_path or "memory.sqlite")
+        self.db_path = str(db_path or state_path("memory.sqlite", "MEMORY_DB_PATH"))
         parent = os.path.dirname(os.path.abspath(self.db_path))
         if parent:
             os.makedirs(parent, exist_ok=True)

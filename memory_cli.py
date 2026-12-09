@@ -20,12 +20,11 @@ from dotenv import load_dotenv
 
 from memory_store import KINDS, STATUS_CN, MemoryStore
 from agent_core.dreaming import dream
+from agent_core.state_paths import state_path
 
 load_dotenv()
 
-DEFAULT_DB = os.getenv(
-    "MEMORY_DB_PATH",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.sqlite"))
+DEFAULT_DB = str(state_path("memory.sqlite", "MEMORY_DB_PATH"))
 
 
 def _ns(args) -> str:

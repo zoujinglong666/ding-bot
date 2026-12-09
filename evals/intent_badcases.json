@@ -1,0 +1,42 @@
+[
+  {
+    "question": "查看我的请假",
+    "result": {"intent": "leave_query", "mode": "execute", "confidence": 0.95, "slots": {"scope": "submitted"}},
+    "expect": {"mode": "execute", "gate": "continue"}
+  },
+  {
+    "question": "我要请假",
+    "result": {"intent": "leave_create", "mode": "clarify", "confidence": 0.9, "slots": {}},
+    "expect": {"mode": "clarify", "gate": "clarify"}
+  },
+  {
+    "question": "吐槽一下陈潘和赖福彬",
+    "result": {"intent": "chitchat", "mode": "answer", "confidence": 0.6, "slots": {"person": "陈潘, 赖福彬"}},
+    "expect": {"mode": "answer", "gate": "continue"}
+  },
+  {
+    "question": "根据聊天记录分析陈潘的性格画像",
+    "result": {"intent": "chitchat", "mode": "execute", "confidence": 0.95, "slots": {"target_ref": "陈潘", "casual_mode": "persona_observation"}},
+    "expect": {"mode": "execute", "gate": "continue"}
+  },
+  {
+    "question": "找利益申报文件发群里",
+    "result": {"intent": "document_send", "mode": "execute", "confidence": 0.95, "slots": {"doc": "利益申报", "target": "群"}},
+    "expect": {"mode": "execute", "gate": "continue"}
+  },
+  {
+    "question": "找利益申报文件发群里",
+    "result": {"intent": "document_send", "mode": "execute", "confidence": 0.95, "slots": {}},
+    "expect": {"mode": "execute", "gate": "clarify"}
+  },
+  {
+    "question": "陈潘的职位是什么",
+    "result": {"intent": "person_profile", "mode": "execute", "confidence": 0.95, "slots": {"target_ref": "陈潘"}},
+    "expect": {"mode": "execute", "gate": "continue"}
+  },
+  {
+    "question": "别提交，只告诉我流程",
+    "result": {"intent": "leave_create", "mode": "reject", "confidence": 0.95, "slots": {}},
+    "expect": {"mode": "reject", "gate": "reject"}
+  }
+]

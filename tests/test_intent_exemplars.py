@@ -27,11 +27,12 @@ class TestIntentExemplars(unittest.TestCase):
         for intent, examples in INTENT_EXEMPLARS.items():
             self.assertGreaterEqual(len(examples), 2, intent)
 
-    def test_persona_question_retrieves_person_profile(self) -> None:
+    def test_persona_question_retrieves_casual_chat(self) -> None:
+        # 2026-12-08：群聊画像和吐槽统一归入 chitchat 闲聊域。
         for q in ("分析一下陈潘的性格画像",
                   "根据聊天记录分析一下李四的性格"):
             intents = [i for _, i in retrieve_examples(q)]
-            self.assertIn("person_profile", intents, q)
+            self.assertIn("chitchat", intents, q)
 
     def test_role_count_retrieves_role_members(self) -> None:
         for q in ("我们公司有几个女运维", "公司有多少个女产品经理"):

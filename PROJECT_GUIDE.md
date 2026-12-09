@@ -348,6 +348,36 @@ TaskSpec {
 实测（本机，第一次/缓存后）：生成方案约 7.9s → 4.5s；确认提交只发 `create-instance` + 回读。
 图片走 `dws oa approval image upload` 取 `mediaIdV2`，按 `DDPhotoField` 的「数组转义字符串」写入。
 
+### 6.4 管理员私聊入口：自聊会话即控制台
+
+请假会带出假期类型、起止时间、事由、职务代理人、审批路径，在群里说等于全公司广播。
+用户要求「群里完全静默、私聊里做管理员操作」。当前自定义群机器人没有私聊能力，
+应用机器人 `robotCode` 也未配置，因此用**自己的聊天窗口**（钉钉里给自己发消息的会话）
+当控制台，不需要新建应用：
+
+| 模块 | 职责 |
+|---|---|
+| `dm_entry.py` | 命令前缀（`/`，兼容全角 `／`）、自聊会话登记、发送人必须管理员本人 |
+| `reply_bot.ensure_self_chat_id` | 启动时用 `+conversation-info --open-dingtalk-id <自己>` 解析自聊会话 ID，也可用 `OWNER_SELF_CHAT_ID` 固定 |
+| `reply_bot._handle_direct_stream_event` | 第二条事件流 `o2o_all`：只收「管理员 + 自聊会话 + `/` 开头」，或草稿等待中的补图 |
+| `message_delivery.send_reply` | 先按会话分流：私聊走 `+messages-send --as user --open-dingtalk-id`，群聊仍走 webhook；卡片在私聊退化为文本，绝不回落群 webhook |
+
+关键约束：
+
+- **群里请假零披露**：管理员在群里发起或续聊请假时，群内一个字都不回，整单转到私聊；
+  旧草稿一并迁到私聊会话，转过去还能接着改；
+- **双保险**：即便意图模型绕过规则快路径直接调 `submit_leave`，`tool_denied` 也会拒绝非私聊会话，
+  私有写操作不再可能被模型在群里展示；
+- **默认不再镜像单聊到群**：`bot.py` 的 `DM_MIRROR_TO_GROUP` 默认 `0`（此前为 `1`），
+  避免任何单聊问答被同步广播；
+- **三条门槛缺一不可**：会话未登记 / 发送人不是管理员 / 文本不以 `/` 开头，都静默忽略，
+  同事的单聊内容既不执行也不写日志；
+- **自触发防护**：发给自己的回复不带 `/` 前缀，且按 messageId + 内容去重；
+  回复里万一以 `/` 开头会自动加「回复：」前缀，避免把自己刚才的回复当新命令。
+
+退路：私聊会话解析失败时仍按原来的群内流程处理（否则用户会以为机器人挂了），
+日志会打印 WARN；`OWNER_DM_ENTRY=0` 可整体关闭这条入口。
+
 ---
 
 ## 7. 质量体系：怎么保证不乱答
@@ -386,7 +416,7 @@ python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金�
 | `test_prompt_quality.py` | 提示词结构退化 |
 | `test_self_attribute_memory.py` | "我的回答偏好"不查记忆库 |
 | `test_task_completion.py` | 任务完成却追加"没拿到信息" |
-| `test_chat_personality_profile.py` | 性格画像只回通讯录、引用编造 |
+| `test_chat_personality_profile.py` | 性格画像只回通讯录、引用编造；「总结某人打台球的风格」只回职位卡 |
 | `test_intent_precision.py` | 吐槽/调侃被判 general 后查通讯录当素材、只有人名槽位的 plan 绕过澄清 |
 | `test_intent_scope.py` | 「我的部门/我自己部门」被判 scope=self，用本人档案去答部门人数 |
 | `test_rule_confidence.py` | 规则层置信度是手写魔数，改规则后不随实测精度变化 |
@@ -396,6 +426,7 @@ python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金�
 | `test_intent_name_coercion.py` | 模型吐出 persona / wether_search 这类近似意图名被直接丢弃，正确语义退化成规则兜底 |
 | `test_leave_flow.py` | 请假要问好几遍、确认时整条链路重算、病假条图片传不进 `DDPhotoField` |
 | `test_leave_continuation.py` | 请假草稿续跑把「明天天气怎么样」这类闲聊误当成补字段 |
+| `test_dm_entry.py` | 群里请假泄露假期细节、同事单聊误触发命令、私聊回复回落群 webhook |
 
 **新增 badcase 必须新增测试**，禁止直接往主链路加 `if`。
 

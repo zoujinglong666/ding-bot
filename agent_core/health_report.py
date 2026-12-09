@@ -18,22 +18,24 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .state_paths import state_path
+
 ROOT = Path(__file__).resolve().parent.parent
 
 LEARN_WINDOW_DAYS = 14
 
 
 def _speak_db() -> Path:
-    """动态读环境变量，与 speak_gate/feedback 的 _db_path() 约定一致（便于测试隔离）。"""
-    return Path(os.getenv("SPEAK_GATE_DB") or (ROOT / "speak_gate.sqlite"))
+    """动态解析，与 speak_gate/feedback 的路径规则同源（便于测试隔离）。"""
+    return state_path("speak_gate.sqlite", "SPEAK_GATE_DB")
 
 
 def _feedback_db() -> Path:
-    return Path(os.getenv("FEEDBACK_DB") or (ROOT / "feedback.sqlite"))
+    return state_path("feedback.sqlite", "FEEDBACK_DB")
 
 
 def _log_db() -> Path:
-    return Path(os.getenv("AGENT_LOG_DB") or (ROOT / "agent_logs.sqlite"))
+    return state_path("agent_logs.sqlite", "AGENT_LOG_DB")
 
 
 def _connect(path: Path) -> sqlite3.Connection | None:

@@ -149,8 +149,9 @@ SCOPE_CASES: list[dict] = [
      "note": "无显式范围词，按意图常量兜底 group"},
     {"q": "我们公司有几个女运维", "scope": "org", "intent": "role_members",
      "note": "岗位+性别筛选，范围仍是全公司"},
-    {"q": "分析一下陈潘的性格画像", "scope": "unknown", "intent": "person_profile",
-     "note": "人级画像，不涉及组织范围"},
+    # 2026-12-08：群聊画像归入 chitchat 闲聊域，避免和通讯录档案混淆。
+    {"q": "分析一下陈潘的性格画像", "scope": "unknown", "intent": "chitchat",
+     "note": "闲聊域的人物画像，不涉及组织范围"},
 ]
 
 # 非向量层的弃权样本（层专属，不能套用 expect_abstain 的向量语义）：

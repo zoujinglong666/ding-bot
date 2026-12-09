@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .state_paths import state_path
+
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "affect.sqlite"
 _LOCK = threading.RLock()
 _INITIALIZED: set[str] = set()
@@ -63,7 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_affect_ts ON affect_deltas(ts);
 
 
 def _db_path() -> str:
-    return str(os.getenv("AFFECT_DB") or DEFAULT_DB)
+    return str(state_path("affect.sqlite", "AFFECT_DB"))
 
 
 def _connect() -> sqlite3.Connection:

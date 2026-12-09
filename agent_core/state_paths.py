@@ -1,0 +1,61 @@
+# -*- coding: utf-8 -*-
+"""运行态数据文件（SQLite / JSON）的唯一路径来源。
+
+为什么必须集中：这些文件原本在 6 个模块里各自拼路径、各自 getenv，测试与诊断脚本
+一跑就直接写生产库——2026-12-08 一次自检把 agent_logs.sqlite 写了 7MB，histories.json
+里也留下了 `verified-prompt 测试用户` 这类测试会话。同一个"数据落在哪"的判断散落多处，
+必然漏掉某一处。
+
+统一规则（优先级从高到低）：
+1. 单文件覆盖：AGENT_LOG_DB / MEMORY_DB_PATH / SPEAK_GATE_DB / FEEDBACK_DB /
+   AFFECT_DB / V2_OUTBOX_DB / AGENT_HISTORY_FILE（保持既有兼容）；
+2. AGENT_STATE_DIR：把全部落盘数据整体搬到指定目录；
+3. 测试进程（入口在 tests/ 下，或入口文件名以 test_ 开头）：自动落到临时目录，
+   测试数据永远不进生产库；
+4. 都没有才落仓库根目录（生产默认行为不变）。
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+_TEST_STATE_DIR: str | None = None
+
+
+def _is_test_process() -> bool:
+    """入口脚本是不是测试/自检（tests/ 目录、或 test_*.py）。
+
+    生产入口固定是 reply_bot.py / push_bot.py / bot.py，判定不会误伤；
+    这样无论用 `python tests/xxx.py` 还是 pytest，都不会写到生产状态文件。
+    """
+    argv = sys.argv[0] if sys.argv else ""
+    if not argv or argv.startswith("-"):
+        return False
+    script = Path(argv).resolve()
+    return script.parent.name == "tests" or script.name.startswith("test_")
+
+
+def state_dir() -> Path:
+    """状态文件根目录：AGENT_STATE_DIR > 测试进程临时目录 > 仓库根目录。"""
+    global _TEST_STATE_DIR
+    raw = os.getenv("AGENT_STATE_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    if _is_test_process():
+        if _TEST_STATE_DIR is None:
+            _TEST_STATE_DIR = tempfile.mkdtemp(prefix="agent-test-state-")
+        return Path(_TEST_STATE_DIR)
+    return ROOT
+
+
+def state_path(filename: str, env_key: str = "") -> Path:
+    """解析某个状态文件的真实路径（具体文件的环境变量优先于 AGENT_STATE_DIR）。"""
+    if env_key:
+        override = os.getenv(env_key, "").strip()
+        if override:
+            return Path(override).expanduser()
+    return state_dir() / filename

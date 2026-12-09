@@ -171,7 +171,8 @@ class TestSendScopePartial(unittest.TestCase):
             md._SCOPE_SENT.clear()
             token = md.bind_send_scope("test-scope")
             try:
-                ok = asyncio.run(md.send_reply("cid", "hello world"))
+                # 2026-12-08：空 chat_id 明确走默认群；非空未识别 ID 已改为拒绝投递。
+                ok = asyncio.run(md.send_reply("", "hello world"))
             finally:
                 md.reset_send_scope(token)
             self.assertFalse(ok)

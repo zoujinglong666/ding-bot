@@ -2,9 +2,13 @@
   "version": 1,
   "algorithm": "sha256",
   "items": {
+    "agent_core/casual_chat.py:<module>:CASUAL_SYSTEM_PROMPT": {
+      "sha256": "14c6ed47cac68bd870a522ed19fde6baee2b12edc5bb123baab2eb7a146c8b44",
+      "chars": 188
+    },
     "agent_intent.py:<module>:INTENT_SYSTEM_PROMPT": {
-      "sha256": "9a26de990d776ed1d800dd16dfa4120324346c8a4651e1795473ac2b6c7f7e0d",
-      "chars": 11244
+      "sha256": "70a561509b2ae77f5b1270d907088341c80be35e0c3aab90b8f766d82f064d8e",
+      "chars": 12388
     },
     "agent_planning.py:<module>:PLANNER_SYSTEM": {
       "sha256": "a1c463034fa180813f1dd589b425ab944c8d07c6f6ad91c0e57d393cdefff866",
@@ -25,6 +29,10 @@
     "reply_bot.py:<module>:_CHAT_PROFILE_SYSTEM": {
       "sha256": "a3b5e5dad7f1c9341f4a19bd0ce70de51e7c6dc2891367968ad204899ea0f067",
       "chars": 405
+    },
+    "reply_bot.py:<module>:_INBOUND_IMAGE_PROMPT": {
+      "sha256": "8e5d4433ddddef962d90d20a33a80babd5418dad5f9a72cdd169c38be8dabc9f",
+      "chars": 138
     },
     "reply_bot.py:<module>:_ROLEPLAY_ANSWER_SYSTEM": {
       "sha256": "e9444aa4e1bbd2fefc7b7b0a9746d11b1a3e69f92be7b6c1f0637ac700861e04",

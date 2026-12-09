@@ -27,7 +27,7 @@ import model_gateway
 # override=True：.env 优先于系统环境变量（避免系统中残留的旧 Key 干扰）
 load_dotenv(override=True)
 
-AGNES_API_KEY = os.getenv("AGNES_API_KEY")
+AGNES_API_KEY = model_gateway.api_key()   # 对话模型密钥：LLM_API_KEY（智谱 GLM）
 # Outgoing 回调使用机器人签名密钥，应用机器人使用对应 appSecret。
 CALLBACK_SECRET = os.getenv("DINGTALK_CALLBACK_SECRET", "").strip()
 FALLBACK_WEBHOOK = os.getenv("FALLBACK_WEBHOOK", "").strip()
@@ -35,7 +35,11 @@ FALLBACK_WEBHOOK = os.getenv("FALLBACK_WEBHOOK", "").strip()
 REPLY_KEYWORD = os.getenv("REPLY_KEYWORD", "").strip()
 PORT = int(os.getenv("PORT", "8000"))
 # 单聊问答是否同时同步到群（默认开）；群 webhook 可单独指定
-DM_MIRROR_TO_GROUP = os.getenv("DM_MIRROR_TO_GROUP", "1") != "0"
+# 单聊问答是否同步到群：默认关闭。
+# 管理员私聊入口会承载请假等隐私操作（假期类型/时间/事由/代理人），
+# 同步到群等于把私聊内容广播出去，所以默认必须是关的；
+# 确实需要公开同步时再显式设 DM_MIRROR_TO_GROUP=1。
+DM_MIRROR_TO_GROUP = os.getenv("DM_MIRROR_TO_GROUP", "0") != "0"
 DM_MIRROR_WEBHOOK = os.getenv("DM_MIRROR_WEBHOOK", FALLBACK_WEBHOOK)
 # 默认只同步管理员/所有者本人的单聊；普通成员的单聊涉及隐私，不同步到群
 DM_MIRROR_MEMBERS = os.getenv("DM_MIRROR_MEMBERS", "0") == "1"
@@ -54,10 +58,40 @@ SYSTEM_PROMPT = (
 MAX_HISTORY = 10
 _conversations: dict[str, list[dict]] = {}
 
-ai_client = AsyncOpenAI(api_key=AGNES_API_KEY, base_url=AGNES_BASE_URL)
+ai_client = AsyncOpenAI(api_key=model_gateway.api_key(), base_url=AGNES_BASE_URL)
 
 # 已处理消息去重（钉钉超时会重试，避免重复回复）
 processed_msg_ids: OrderedDict[str, None] = OrderedDict()
+# 2026-12-08 修复：回调任务持强引用、按会话串行、失败回滚去重标记。
+# 原因：旧代码用裸 create_task，后台任务被 GC/异常静默丢失；失败后 msgId
+# 仍留在去重表，钉钉重试会被吞掉；同会话并发还会让聊天历史顺序交错。
+_TASK_REFS: set[asyncio.Task] = set()
+_SESSION_LOCKS: dict[str, asyncio.Lock] = {}
+_CALLBACK_SEMAPHORE = asyncio.Semaphore(8)
+
+
+def _session_lock(key: str) -> asyncio.Lock:
+    lock = _SESSION_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SESSION_LOCKS[key] = lock
+    return lock
+
+
+async def _run_callback_task(msg_id: str, payload: dict, key: str) -> None:
+    try:
+        async with _CALLBACK_SEMAPHORE, _session_lock(key):
+            await process_message(payload)
+        processed_msg_ids[msg_id] = time.time()
+    except Exception:
+        processed_msg_ids.pop(msg_id, None)
+        raise
+
+
+def _callback_done(task: asyncio.Task) -> None:
+    _TASK_REFS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        print(f"[ERROR] 回调任务失败: {task.exception()}")
 
 
 async def ask_agnes(conversation_id: str, question: str) -> str:
@@ -238,16 +272,18 @@ async def handle_callback(request: web.Request) -> web.Response:
         return web.json_response({"ok": False}, status=400)
     msg_id = payload["msgId"]
 
-    # 去重
-    if msg_id:
-        if msg_id in processed_msg_ids:
-            return web.json_response({"ok": True})
-        processed_msg_ids[msg_id] = None
-        if len(processed_msg_ids) > 1000:
-            processed_msg_ids.popitem(last=False)
+    # 去重：处理中先占位，失败时由 _run_callback_task 回滚，允许钉钉重试
+    if msg_id in processed_msg_ids:
+        return web.json_response({"ok": True})
+    processed_msg_ids[msg_id] = None
+    if len(processed_msg_ids) > 1000:
+        processed_msg_ids.popitem(last=False)
 
-    # 立即返回 200，异步处理消息
-    asyncio.create_task(process_message(payload))
+    # 立即返回 200，异步处理消息（强引用 + 并发上限 + 同会话串行）
+    key = str(payload.get("conversationId") or payload.get("senderStaffId") or "default")
+    task = asyncio.create_task(_run_callback_task(msg_id, payload, key))
+    _TASK_REFS.add(task)
+    task.add_done_callback(_callback_done)
     return web.json_response({"ok": True})
 
 
@@ -257,7 +293,7 @@ async def health(request: web.Request) -> web.Response:
 
 def main():
     if not AGNES_API_KEY:
-        raise SystemExit("请先在 .env 中填写 AGNES_API_KEY")
+        raise SystemExit("请先在 .env 中填写 LLM_API_KEY（智谱 GLM-4.7-Flash）")
 
     app = web.Application()
     app.router.add_post("/bot", handle_callback)

@@ -2,6 +2,11 @@ import difflib
 import os
 import re
 
+from agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
+from agent_core.query_fragments import extract_fragments, merge_into_slots
+from agent_core.intent_contract import (
+    apply_intent_contract, decide_gate, prompt_version, shadow_line,
+)
 from agent_core.intent_source import is_trusted_source
 from agent_core.rules import get as get_rule
 from dws_client import (
@@ -198,16 +203,13 @@ def _plausible_person_name(name: str) -> bool:
     if name.startswith(("部门", "公司", "团队", "这个", "那个", "老板", "领导", "主管", "上级")):
         return False
     return bool(re.fullmatch(r"[\u4e00-\u9fa5A-Za-z·（）()]{2,20}", name))
-CHITCHAT_RE = re.compile(
-    r"^(你好|您好|hi|hello|在吗|在不在|谢谢|感谢|多谢|早上好|中午好|下午好|晚上好|晚安|再见|拜拜|"
-    r"哈+|嗯+|哦+|ok|好的|收到)[!！。,.，~～\s]*$", re.I)
+# 闲聊相关的三份正则统一由 agent_core.casual_chat 定义，本模块只引用，
+# 避免「寒暄词表」和「吐槽词表」在两处各维护一半后判据漂移。
+CHITCHAT_RE = SOCIAL_GREETING_RE
 CREATIVE_RE = re.compile(r"(画|绘制|生成|做).{0,8}(图|图片|海报|插画|视频|表情包)")
 # 社交表达：吐槽/调侃/玩笑/轻松评价。这类请求要的是情绪表达，不是查档案；
 # 机制层据此禁止 search_contact/user_detail，避免模型误判后拿人名搜通讯录当素材。
-SOCIAL_EXPRESSION_RE = re.compile(
-    r"(吐槽|调侃|开涮|开玩笑|逗一逗|奚落|揶揄|"
-    r"说说.{0,12}(可笑|搞笑|有趣|槽点)|"
-    r"(可笑|搞笑|有趣|槽点).{0,12}(之处|地方|点))")
+SOCIAL_EXPRESSION_RE = BANTER_RE
 
 
 def _planner_needed(question: str) -> bool:
@@ -230,26 +232,39 @@ _ROLE_TOKEN_COUNT = r"(?:" + _ROLE_TOKEN_BASE + r"|前端|后端)"
 _ROLE_PHRASE = r"(?:高级|资深|首席|执行|副)?[\u4e00-\u9fa5A-Za-z/·]{0,12}?" + _ROLE_TOKEN
 _ROLE_COUNT_PHRASE = (r"(?:高级|资深|首席|执行|副)?[\u4e00-\u9fa5A-Za-z/·]{0,12}?"
                       + _ROLE_TOKEN_COUNT)
+# 口语里「哪」常被打成「那」（有那几个 / 那几位），两者必须等价，
+# 否则整句话一条规则都不命中，只能等 LLM 猜。
 _ROLE_Q_WHO = re.compile(
-    r"(?:谁是|哪位是|哪几位是|哪些人是|有哪些人?(?:是)?|有哪几个|有哪几位|有谁(?:是)?)\s*("
+    r"(?:谁是|哪位是|(?:哪|那)几位是|(?:哪|那)些人是|有(?:哪|那)些人?(?:是)?"
+    r"|有(?:哪|那)几个|有(?:哪|那)几位|有谁(?:是)?)\s*("
     + _ROLE_PHRASE + r")")
 # 语序反过来：「产品经理有哪几位 / 有哪几个UI设计师」——岗位在前，数量/人问在后
 _ROLE_Q_POST = re.compile(
-    r"(" + _ROLE_PHRASE + r")\s*(?:有哪几位|有哪几个|有哪几位人?|有哪些人?|有谁)")
+    r"(" + _ROLE_PHRASE + r")\s*(?:有(?:哪|那)几位|有(?:哪|那)几个"
+    r"|有(?:哪|那)几位人?|有(?:哪|那)些人?|有谁)")
 # 「谁在做运维 / 谁负责招聘」
 _ROLE_Q_ACT = re.compile(r"谁在(?:做|负责|干|管)\s*(" + _ROLE_PHRASE + r")")
 # 数量在前、岗位在后：「我们公司有几个女运维 / 有多少个前端工程师 / 几名测试专员」
 # 修复前这类句式全落 general，LLM 又容易被「我们公司」带偏成 whole_org，
 # 最终答成「全集团 710 人」的部门人数，完全答非所问（实测 badcase）。
 _ROLE_Q_COUNT = re.compile(
-    r"(?:有哪几个|有哪几位|有几个|有几位|有多少个|有多少位|有多少名|有多少|"
+    r"(?:有(?:哪|那)几个|有(?:哪|那)几位|有几个|有几位|有多少个|有多少位|有多少名|有多少|"
     r"多少个|多少位|多少名|几个|几位|几名|多少)\s*"
     r"(?:男|女)?\s*(" + _ROLE_COUNT_PHRASE + r")")
 _ROLE_Q_IS = re.compile(
     r"(?:^|[，。；\s]|帮我查一下|查一下|请问|公司|我们|咱们|集团)\s*("
-    + _ROLE_PHRASE + r")\s*(?:是谁|是哪位|是哪几位|有谁|有哪些人?|都是谁|分别是谁)")
+    + _ROLE_PHRASE + r")\s*(?:是谁|是(?:哪|那)位|是(?:哪|那)几位|有谁"
+    r"|有(?:哪|那)些人?|都是谁|分别是谁)")
 _ROLE_PREFIX_STRIP = re.compile(
     r"^(?:公司|我们|咱们|集团|现任|目前|现在|请问|帮我查一下|查一下|谁知道|谁清楚|知道|这个|那个|这位|那位|的)+")
+# 「我们部门的运维」里的「部门的」是定语，不是岗位名。
+# 只剥「部门+的」这种组合，避免把「部门经理」误剥成「经理」。
+_ROLE_DEPT_PREFIX_RE = re.compile(r"^(?:我们|本|我所在|咱们)?\s*部门(?:里|中)?的\s*")
+
+
+def _clean_role_name(role: str) -> str:
+    """去掉岗位名前的部门定语，返回干净岗位词。"""
+    return _ROLE_DEPT_PREFIX_RE.sub("", str(role or "").strip()).strip("的 ")
 
 
 def _extract_role_count_query(question: str) -> tuple[str, str]:
@@ -261,10 +276,13 @@ def _extract_role_count_query(question: str) -> tuple[str, str]:
     q = (question or "").strip()
     if not q or len(q) > 60:
         return "", ""
+    # 「我们部门的运维有哪几个」问的是子部门，不是岗位人数，交给 dept 链路
+    if _SELF_DEPT_SUB_RE.search(q):
+        return "", ""
     m = _ROLE_Q_COUNT.search(q)
     if not m:
         return "", ""
-    role = _ROLE_PREFIX_STRIP.sub("", m.group(1).strip()).strip("的 ")
+    role = _clean_role_name(_ROLE_PREFIX_STRIP.sub("", m.group(1).strip()))
     role = re.sub(r"^(?:男|女)", "", role).strip()
     if not role:
         return "", ""
@@ -279,11 +297,13 @@ def _extract_role_query(question: str) -> str:
         return ""
     if SELF_LEADER_RE.search(q) or OTHER_LEADER_RE.search(q):
         return ""
+    if _SELF_DEPT_SUB_RE.search(q):
+        return ""
     m = _ROLE_Q_WHO.search(q) or _ROLE_Q_POST.search(q) or _ROLE_Q_ACT.search(q) \
         or _ROLE_Q_COUNT.search(q) or _ROLE_Q_IS.search(q)
     if not m:
         return ""
-    role = _ROLE_PREFIX_STRIP.sub("", m.group(1).strip()).strip("的 ")
+    role = _clean_role_name(_ROLE_PREFIX_STRIP.sub("", m.group(1).strip()))
     return role[:20]
 
 
@@ -411,11 +431,18 @@ def _extract_image_prompt(clause: str) -> str:
     return t or "一张好看的插画"
 
 
-# 部门成员查询：「行政部有哪些人 / 前端组的成员」
+# 部门成员查询：「行政部有哪些人 / 前端组的成员 / 运维组有哪几个」
+# 口语「那」与「哪」等价（用户实际打的是「有那几个」）。
 _DEPT_MEMBERS_RE = re.compile(
     r"(?:查一下|查查|请问|帮我查|帮我看看)?\s*"
     r"([\u4e00-\u9fa5A-Za-z0-9·（）()\-_/]{2,60}?(?:部|部门|中心|组|科|室))\s*"
-    r"(?:有(?:哪些|谁|多少(?:个)?人|几(?:个)?人)|的?成员|的人|人员|都有谁|都有哪些人)")
+    r"(?:有(?:(?:哪|那)些|谁|多少(?:个)?人|几(?:个)?人|(?:哪|那)几个|(?:哪|那)几位)"
+    r"|的?成员|的人|人员|都有谁|都有(?:哪|那)些人)")
+# 「我们部门的运维有哪几个」：问的是自己部门下的子部门（运维组），不是岗位人数。
+# 与「我们部门有几个运维」区分——后者数量在前，问岗位人数，仍由 role 链路处理。
+_SELF_DEPT_SUB_RE = re.compile(
+    r"(?:我们|本|我所在|咱们)?\s*部门(?:里|中)?的\s*(?!男|女)([^\s的，。？?]{2,20}?)\s*"
+    r"有\s*(?:哪|那)\s*几\s*(?:个|位)?\s*(?:人|成员)?")
 # 提问者自身属性：「我的部门是什么 / 我在哪个部门 / 我的工号」
 SELF_ATTR_RE = re.compile(
     r"(?:我|本人)\s*(?:的|是|在|所在)?\s*(?:什么|哪个|哪一个)?\s*"
@@ -435,7 +462,15 @@ _RELATION_RE3 = re.compile(
 
 def _extract_dept_query(question: str) -> str:
     """识别部门成员查询，返回部门名；不是部门查询返回空串"""
-    m = _DEPT_MEMBERS_RE.search((question or "").strip())
+    q = (question or "").strip()
+    # 先判「我们部门的X有哪几个」：X 是子部门名，交给部门解析做模糊匹配
+    # （通讯录里「运维」搜得到「运维组」），不要当成岗位去筛职位。
+    sub = _SELF_DEPT_SUB_RE.search(q)
+    if sub:
+        name = sub.group(1).strip()
+        if name and name not in ("人", "成员", "员工", "同事"):
+            return name[:60]
+    m = _DEPT_MEMBERS_RE.search(q)
     if not m:
         return ""
     dept = m.group(1).strip()
@@ -519,11 +554,34 @@ def _rule_conf(intent: str) -> float:
 
 
 def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dict:
-    """统一意图层：先定意图和槽位，再交给对应处理器。
+    """统一意图层：规则初判 → 关键词片段补全槽位 → 交给处理器。
 
-    返回 {intent, slots, confidence, source}。规则只做高置信快路径，
-    无法归类时返回 general，由规划器/工具链兜底，避免继续堆零散正则。
+    规则只负责高置信快路径与片段切分；复合条件（部门×岗位×性别×询问形态）
+    由 query_fragments 切成可映射片段，既能补全规则漏抽的槽位，也会作为
+    显式提示交给意图模型，避免「女运维」被整体当成岗位名。
     """
+    out = _classify_intent_base(question, sender, sender_id)
+    try:
+        frags = extract_fragments(question)
+    except (TypeError, ValueError, re.error):  # 片段抽取绝不能拖垮意图层
+        return out
+    intent = str(out.get("intent") or "")
+    # 规则层没认出来（general），但片段已经凑齐「岗位/性别 + 询问形态」时，
+    # 直接升级成人员查询：复合句（男产品经理有多少位）不该白跑一轮模型。
+    if intent == "general" and frags.ask_shape and (frags.role or frags.gender):
+        intent = "role_members"
+        out["intent"] = intent
+        out["confidence"] = _rule_conf(intent)
+        out["source"] = "rule"
+    slots = out.get("slots")
+    if isinstance(slots, dict):
+        merge_into_slots(slots, frags, intent)
+    out["fragments"] = frags.as_dict()
+    return out
+
+
+def _classify_intent_base(question: str, sender: str = "", sender_id: str = "") -> dict:
+    """规则层的原始初判（不含片段补全），保持既有快路径行为不变。"""
     q = (question or "").strip()
     if not q:
         return {"intent": "general", "slots": {}, "confidence": 0.0, "source": "empty"}
@@ -685,8 +743,11 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 - whole_org：查整个集团/全公司/全员的人数或名单
 - group_members：查当前群是什么群、群里有谁、群里几个人、本群人数
 - web_search：要求联网搜索实时或外部信息
-- chitchat：寒暄、闲聊、吐槽、调侃、开玩笑、情绪表达、基于已有印象的轻松评价
-- general：其他
+- chitchat：闲聊域（唯一入口）：寒暄问候、情绪表达、吐槽调侃、基于群聊的人物画像；slots.casual_mode 填 social/banter/persona_observation
+- leave_query：查看/查询已有请假或审批记录，不创建新请假
+- leave_create：发起新的请假申请，必须先收齐字段并确认
+- document_send：查找文档并把链接发到当前群/会话，区别于只搜索不发送
+- general：其他需要检索或分析的开放问题。任何寒暄/闲聊/情绪/吐槽/人物性格画像都不要落在这里，一律 chitchat
 
 # 判断要点
 0. 明确说「网上/联网/百度/谷歌」时一定是 web_search，即使问的是某个人。
@@ -695,12 +756,15 @@ INTENT_SYSTEM_PROMPT = """你是「意图理解与行动规划器」。你的产
 0-3. 一条消息列出多个编号问题、或要求「请回答以上问题」、或用「先…再…」串联多个独立任务时，一定是 multi_task；subtasks 按原文顺序逐条保留，不要合并。
 0-4. relationship / person_profile / leader 必须输出 slots：target_ref=用户原指代；target_name=仅当已明确具体人名时才填；target_type=person/bot/unknown；relation；attribute；comparison。机器人名、职位名、组织名不能填进 target_name。
 0-5. unspoken / redpacket / whole_org 的 slots 必须给 time；whole_org 另给 category，scope 必须为 org。问「群里几个人/本群多少人/群里有谁」一律 group_members，scope=group。
-0-6. 问群主身份一律 person_profile，target 与 target_ref 都填「群主」；问群主性格/偏好判 general。
+0-6. 问群主身份（群主是谁/群主叫什么）一律 person_profile，target 与 target_ref 都填「群主」；问群主性格/脾气/偏好/印象属于 chitchat（casual_mode=persona_observation），不查通讯录。
 0-7. 问候/祝福语必须在 slots.time_of_day 给出 morning/noon/evening/night/unknown：夜幕/星光/静谧的夜/好梦/晚安/夜里判 night；早安/清晨/朝阳/早上好判 morning；早晚词同时出现以夜间意象为准判 night。
 0-8. 问「谁发言最多/发言量排名/每个人发言几条/今天发言量」一律 speaker_stats，绝不能判 unspoken。
 0-9. evidence 必须给 1~3 条，quote 逐字取自 current_input 或 recent_context；competing_intents 至少列出被你排除的 1 个意图及理由（没有竞争意图时给空数组）。
 0-10. 「吐槽/调侃/评价一下某人」「说说某人的可笑之处」「开个玩笑」是 chitchat，不是 general，也不是 person_profile：用户要的是轻松表达，不是档案资料。plan 必须为空，禁止把人名填进 person/target 后去查通讯录（那是答非所问）。只有明确要职位/部门/主管/联系方式时才走 person_profile/contact_info。
-0-11. 「分析一下某人的性格/画像/人设」「根据聊天记录看看某人是什么样的人」是 person_profile，但**回答必须基于群聊发言**，不是通讯录：target_name 填那个人名；这类问题禁止把答案做成职位/部门/主管卡片，plan 应指向检索本群聊天记录。若没有明确人名，先 ask_clarify。
+0-11. 「分析一下某人的性格/画像/人设」「根据聊天记录看看某人是什么样的人」「吐槽/调侃/开玩笑」都属于 chitchat 闲聊域，不是 person_profile：用 slots.casual_mode 区分 persona_observation / banter / social。画像必须基于群聊发言，禁止做成职位/部门/主管卡片，plan 指向检索本群聊天记录；没有明确人名先 ask_clarify。
+0-12. 「查看我的请假」「我的请假进度」「查一下请假记录」是 leave_query，不是 leave_create；「我要请假」「明天请病假」才是 leave_create。
+0-13. mode 表达你准备怎么处理：answer=只回答，execute=调用工具，clarify=补缺失槽位，reject=明确拒绝。next_action 是兼容字段，二者冲突时以 mode 为准。missingSlots 只列真正缺失且无法从上下文推出的槽位；有值不要填。
+0-14. 输入可能附带「规则层关键词片段」（部门/岗位/性别/询问/时间）。你必须把这些片段逐条映射到 slots.dept / role / gender / answer_shape / time：片段里有的条件不得丢弃，片段里没有的条件不得添加（原文没写「女」就不得给 gender 填「女」）。片段之间允许组合，例如「我们部门 + 女 + 运维 + 有哪几个」= dept=我们部门（代词）、gender=女、role=运维、answer_shape=list。
 1. 「行政主管是谁」是 role_members；「高管有哪些」是 executives。
 2. 高管/管理层要给出 criteria.include 与 criteria.exclude：包含董事长、总裁、总经理、副总经理、CEO/CTO/CFO/COO、总监；排除助理、秘书、专员、主管、组长、实习生。
 3. answer_shape：list / count / yes_no / profile / relationship / advice / text / action。
@@ -735,10 +799,18 @@ competing_intents 是你已排除的备选：只要 why_rejected 写清了区分
 5. 不确定就承认不确定，禁止用高置信度掩盖证据不足
 
 # 输出
+输出必须紧凑（下游只读字段值，不读篇幅；实测长文本会让单次调用多花 3~8 秒）：
+- reasoning ≤ 30 字；goal ≤ 20 字
+- evidence 最多 2 条，quote ≤ 20 字且逐字取自原文
+- competing_intents 最多 1 条，why_rejected ≤ 15 字
+- plan 最多 3 步；无需工具时 plan 必须是空数组
+- 不适用的字段给空字符串/空数组，键不可省略
+
 只输出一个 JSON 对象，不要任何解释性文字：
-{"reasoning":"","intent":"","goal":"","sub_intents":[{"intent":"","order":1,"depends_on":null}],"sub_questions":[{"text":"","answer_type":"count|list|link|boolean|text"}],"slots":{"target":"","target_ref":"","target_name":"","target_type":"","relation":"","comparison":"","role":"","dept":"","category":"","attribute":"","person":"","direction":"","time":"","time_of_day":"","doc":"","component":"","count":"","action":"","branch":"","source":"","prompts":[],"subtasks":[]},"criteria":{"include":[],"exclude":[]},"answer_shape":"list|count|yes_no|profile|relationship|advice|text|action","scope":"self|group|dept|org|external|unknown","confidence":0.0,"evidence":[{"quote":"","supports":""}],"competing_intents":[{"intent":"","why_rejected":""}],"plan":[{"step":1,"action":"","purpose":"","input":{}}],"next_action":"commit|ask_clarify|probe_data|retrieve_context|delegate|abort","need_clarify":false,"clarify_question":"","ambiguity":{"type":"none|missing_slot|multi_intent|unresolved_reference|out_of_scope","detail":""}}
+{"reasoning":"","intent":"","mode":"answer|execute|clarify|confirm|reject","missingSlots":[],"goal":"","sub_intents":[{"intent":"","order":1,"depends_on":null}],"sub_questions":[{"text":"","answer_type":"count|list|link|boolean|text"}],"slots":{"target":"","target_ref":"","target_name":"","target_type":"","relation":"","comparison":"","role":"","dept":"","category":"","attribute":"","person":"","direction":"","time":"","time_of_day":"","casual_mode":"","doc":"","component":"","count":"","action":"","branch":"","source":"","prompts":[],"subtasks":[]},"criteria":{"include":[],"exclude":[]},"answer_shape":"list|count|yes_no|profile|relationship|advice|text|action","scope":"self|group|dept|org|external|unknown","confidence":0.0,"evidence":[{"quote":"","supports":""}],"competing_intents":[{"intent":"","why_rejected":""}],"plan":[{"step":1,"action":"","purpose":"","input":{}}],"next_action":"commit|ask_clarify|probe_data|retrieve_context|delegate|abort","need_clarify":false,"clarify_question":"","ambiguity":{"type":"none|missing_slot|multi_intent|unresolved_reference|out_of_scope","detail":""}}
 
 # 示例
+示例未展示 mode/missingSlots 时，按 0-13 规则补齐，禁止省略。
 问：行政主管是谁
 答：{"reasoning":"问的是具体岗位的人，不是某个人档案","intent":"role_members","goal":"查职位为行政主管的人","sub_intents":[],"sub_questions":[{"text":"行政主管是谁","answer_type":"list"}],"slots":{"role":"行政主管"},"criteria":{"include":[],"exclude":[]},"answer_shape":"list","scope":"","confidence":0.95,"evidence":[{"quote":"行政主管是谁","supports":"岗位关键词直接指向 role_members"}],"competing_intents":[{"intent":"person_profile","why_rejected":"没有具体人名，问的是岗位"}],"plan":[{"step":1,"action":"probe_data","purpose":"按岗位查人","input":{"tool":"search_contact","role":"行政主管"}}],"next_action":"commit","need_clarify":false,"clarify_question":"","ambiguity":{"type":"none","detail":""}}
 问：今天谁发言最多
@@ -771,6 +843,10 @@ ALLOWED_INTENTS = {
     "image_gen", "image_batch", "build", "multi_task", "unspoken", "speaker_stats",
     "redpacket", "whole_org",
     "group_members",
+    # 2026-12-08 新增：动作模式与槽位不同的意图必须独立命名。
+    # 原因：查看请假/发起请假、查档案/看群聊画像、找文档/发文档被混成同一意图后，
+    # 工程侧只能靠正则补丁拦截，误判会直接进入错误工具链。
+    "leave_query", "leave_create", "document_send",
 }
 # 意图 → 规划器可见工具：每轮只暴露该领域的 2~6 个工具，避免 26 个工具互相干扰。
 # 未列出的意图 / 低置信 / 需澄清 / 复合问题一律 fail-open 回全量。
@@ -800,10 +876,17 @@ INTENT_TOOLS: dict[str, set[str]] = {
                   "gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
     "minutes": {"search_minutes", "read_minutes"},
     "web_search": {"search_web"},
-    "chitchat": {"memory_search", "search_chat", "search_web"},
+    # 2026-12-08：闲聊域统一开放群聊检索，但不开放通讯录。
+    # 吐槽用 memory/web，人物画像用 search_chat/read_message_thread。
+    "chitchat": {"memory_search", "search_chat", "search_web", "read_message_thread"},
+    # 2026-12-08 新增：按目标而不是关键词开放工具，查询/创建/发送分开。
+    "leave_query": {"list_approvals", "approval_detail"},
+    "leave_create": {"submit_leave", "list_approvals"},
+    "document_send": {"search_drive", "read_doc", "send_group_message"},
     # general 是兜底桶，不开放 search_contact：真正查人的请求会判
-    # person_profile/contact_info/role_members，靠 general 兜底查人只会答非所问
-    # （如「吐槽一下某人」被误判 general 后去搜通讯录当素材）。
+    # person_profile/contact_info/role_members，靠 general 兜底查人只会答非所问。
+    # 闲聊（寒暄/吐槽/画像）已统一归 chitchat，这里保留检索类工具只是为了
+    # 模型漏判时仍能安全兜底，绝不放通讯录工具。
     "general": {"memory_search", "search_web", "search_chat", "read_message_thread",
                 "search_drive"},
 }
@@ -824,7 +907,7 @@ _ACTION_TOOL_HINTS = (
 _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
-             "action", "branch", "source", "gender")
+             "action", "branch", "source", "gender", "casual_mode")
 
 
 
@@ -875,6 +958,17 @@ def _clauses_after(question: str, matched_re: re.Pattern) -> str:
     return "，".join(p for p in clauses if not matched_re.search(p))
 
 
+# 模型偶尔把示例里的筛选词搬进子问题：用户没问「女运维」，子问题却写成
+# 「我们部门有哪些女运维」，未答提示就会向用户复述一个从没提过的条件。
+_GUARD_FILTER_WORDS = ("男", "女", "今天", "昨天", "本周", "上周", "本月")
+
+
+def _sub_invents_filter(text: str, question: str) -> bool:
+    """子问题凭空多出原文没有的强筛选词 → 判定为编造。"""
+    q = str(question or "")
+    return any(w in str(text or "") and w not in q for w in _GUARD_FILTER_WORDS)
+
+
 def _normalize_sub_questions(raw, question: str) -> list[dict]:
     """归一化大模型返回的子问题；缺失/非法时用规则拆解兜底"""
     subs = []
@@ -888,7 +982,7 @@ def _normalize_sub_questions(raw, question: str) -> list[dict]:
                 at = ""
             else:
                 continue
-            if not text:
+            if not text or _sub_invents_filter(text, question):
                 continue
             if at not in _ALLOWED_ANSWER_TYPES:
                 at = _infer_answer_type(text)
@@ -1022,7 +1116,7 @@ def _normalize_ambiguity(raw) -> dict:
     return {"type": kind, "detail": str(raw.get("detail") or "").strip()[:160]}
 
 
-# 模型偶尔吐出「接近但未注册」的意图名（persona / personal_profile / chat_profile）。
+# 模型偶尔吐出「接近但未注册」的意图名（persona / personal_profile / user_profile）。
 # 直接丢弃等于把一次正确的语义判断退化成规则兜底，所以先做受控归一：
 # 1) 精确命中别名表；2) 词元覆盖率（下划线语义）；3) 字符序列相似度兜底。
 # 阈值偏高是刻意的：宁可退回规则，也不要把模型的意思硬塞进一个错误意图。
@@ -1030,7 +1124,10 @@ def _normalize_ambiguity(raw) -> dict:
 INTENT_ALIASES = {
     "persona": "person_profile",
     "personal_profile": "person_profile",
-    "chat_profile": "person_profile",
+    # 2026-12-08：群聊画像归入独立闲聊域，模型旧输出仍兼容。
+    # 原因：画像和吐槽都属于闲聊，不该再与通讯录档案共用意图。
+    "chat_profile": "chitchat",
+    "persona_observation": "chitchat",
     "user_profile": "person_profile",
     "profile": "person_profile",
     "role": "role_members",
@@ -1117,11 +1214,25 @@ def _coerce_intent_name(name: str) -> str:
     return ""
 
 
+def _with_intent_contract(result: dict, question: str) -> dict:
+    """补 mode/missingSlots 并打印影子日志；本阶段不参与路由。"""
+    # 2026-12-08 新增：灰度期只记录模型与契约判断，不改变现有行为。
+    # 原因：直接切门禁风险过高，先用影子日志确认模型输出质量再放量。
+    out = apply_intent_contract(result, question)
+    gate = decide_gate(out)
+    out["gate"] = gate
+    out["promptVersion"] = prompt_version(INTENT_SYSTEM_PROMPT)
+    line = shadow_line(out, gate)
+    out["shadow"] = line
+    print(line)
+    return out
+
+
 def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
                              context: str = "") -> dict:
     """校验/归一化大模型返回的意图 JSON；字段缺失时用规则初判补齐。"""
     if not isinstance(obj, dict):
-        return {**fallback, "source": "rule-fallback"}
+        return _with_intent_contract({**fallback, "source": "rule-fallback"}, question)
     intent = str(obj.get("intent") or "").strip()
     # 模型给出非法意图名时，先尝试受控归一（别名/近邻），归不了再用规则初判。
     # 此前仍标 source="llm"，下游按「可信模型结果」放行一个规则兜底结果，
@@ -1166,6 +1277,12 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         slots["time_of_day"] = _tod
     else:
         slots.pop("time_of_day", None)
+    # 2026-12-08：闲聊子模式必须是受控枚举，脏值丢弃后由语义兜底推断。
+    _cm = str(slots.get("casual_mode") or "").strip()
+    if _cm in CASUAL_MODES:
+        slots["casual_mode"] = _cm
+    else:
+        slots.pop("casual_mode", None)
     # 同一意图下，模型没填的槽位用规则初判补齐
     if intent == fallback["intent"]:
         for k, v in fallback.get("slots", {}).items():
@@ -1216,7 +1333,7 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
                      "advice", "action", "text"):
         shape = {"role_members": "list", "dept_members": "list", "executives": "list",
                  "person_profile": "profile", "relationship": "relationship"}.get(intent, "text")
-    return {
+    return _with_intent_contract({
         "intent": intent,
         "goal": str(obj.get("goal") or "").strip()[:120],
         "reasoning": str(obj.get("reasoning") or "").strip()[:200],
@@ -1234,7 +1351,7 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         "need_clarify": need_clarify,
         "clarify_question": clarify_question,
         "source": "llm" if intent_from_model else "rule-fallback",
-    }
+    }, question)
 
 
 _NORM_PUNCT_RE = re.compile(

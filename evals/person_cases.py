@@ -130,8 +130,8 @@ PERSON_CASES: list[dict] = [
     # 岗位 + 性别 + 人数 被「我们公司」带偏成 whole_org。
     {"q": "我们公司有几个女运维", "intent": "role_members"},
     {"q": "公司有多少个女产品经理", "intent": "role_members"},
-    # 「分析一下陈潘的性格画像」曾被答成通讯录职位卡：
-    # 该基于群聊发言做画像，不是查档案。
-    {"q": "分析一下陈潘的性格画像", "intent": "person_profile"},
-    {"q": "根据聊天记录分析一下李四的性格", "intent": "person_profile"},
+    # 2026-12-08：群聊画像归入 chitchat 闲聊域，不再与通讯录档案共用标签。
+    # 原因：该基于群聊发言做画像，不是查档案。
+    {"q": "分析一下陈潘的性格画像", "intent": "chitchat"},
+    {"q": "根据聊天记录分析一下李四的性格", "intent": "chitchat"},
 ]

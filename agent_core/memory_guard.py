@@ -66,6 +66,21 @@ def check_memory_write(content: str, kind: str, question: str,
                 "事实类记忆含未经核验的字段/数字：" + "、".join(unsupported[:5])
                 + "；请只记用户明确说过或工具查到的内容",
                 refs, "unverified", "model_inference")
+        # 2026-12-08 修复：带字段标签的记忆也检查“额外自然语言结论”。
+        # 原因：旧逻辑只要字段值逐字命中就放行，同一条 Fact 里追加的
+        # “且经常无偿加班”等无证据结论会绕过整句核验进入长期记忆。
+        if claims:
+            extra = _norm(content)
+            removable = list(claims) + list(numbers) + [
+                m.group(1) for m in _CLAIM_RE.finditer(content)]
+            for token in sorted(set(removable), key=len, reverse=True):
+                if token:
+                    extra = extra.replace(_norm(token), "")
+            extra = re.sub(r"[\s:：,，。;；、/|]+", "", extra)
+            if len(extra) >= 4 and not (_bigrams(extra) & _bigrams(basis)):
+                return MemoryGuardResult(
+                    False, "事实类记忆含字段之外且与用户原话/证据无关的结论：" + extra[:24],
+                    refs, "unverified", "model_inference")
         # 无字段标签的自然语言事实（如「张三在市场中台」）：要求整句/主要短语
         # 逐字出现在用户原话或工具证据里，否则就是模型自行改写的幻觉。
         if not claims:

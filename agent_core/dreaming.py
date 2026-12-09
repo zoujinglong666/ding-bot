@@ -18,8 +18,10 @@ from pathlib import Path
 
 from .journal import emit
 
+from .state_paths import state_path
+
 ROOT = Path(__file__).resolve().parent.parent
-LOG_DB = Path(os.getenv("AGENT_LOG_DB", str(ROOT / "agent_logs.sqlite")))
+LOG_DB = state_path("agent_logs.sqlite", "AGENT_LOG_DB")
 DECAY_DAYS = float(os.getenv("DREAM_DECAY_DAYS", "30") or 30)
 SLOW_MS = int(os.getenv("DREAM_SLOW_MS", "15000") or 15000)
 MAX_CORPUS_CHARS = 200000

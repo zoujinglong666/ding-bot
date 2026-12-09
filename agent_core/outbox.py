@@ -7,21 +7,34 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import sqlite3
 import threading
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from collections.abc import Callable
 
-DB_PATH = os.getenv("V2_OUTBOX_DB", os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outbox.sqlite"))
+from .state_paths import state_path
+
+DB_PATH = str(state_path("outbox.sqlite", "V2_OUTBOX_DB"))
+# 2026-12-08 修复：pending/failed 超过该时长允许重新占位。
+# 原因：进程在 claim 后、真正发送前崩溃会永久留下 pending；失败态也需要可恢复。
+RECOVERY_SECONDS = max(30, int(os.getenv("OUTBOX_RECOVERY_SECONDS", "300") or 300))
 
 
 def make_key(chat_id: str, tool: str, recipient: str, purpose: str,
-             payload: str) -> str:
-    raw = f"{chat_id}|{tool}|{recipient}|{purpose}|{payload}"
+             payload: str, request_id: str = "", window_seconds: int = 0) -> str:
+    """生成幂等键；request_id 或时间窗让“合法重复发送”不再永久被拦。
+
+    2026-12-08 修复：新增 request_id / window_seconds。
+    原因：旧幂等键只有业务内容，完全相同的后续合法请求会被永久拒绝。
+    """
+    bucket = int(time.time() // window_seconds) if window_seconds > 0 else 0
+    raw = (f"{chat_id}|{tool}|{recipient}|{purpose}|{payload}"
+           f"|{bucket}|{request_id}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -37,7 +50,7 @@ class Outbox:
         return conn
 
     def _init(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS outbox (
                     idempotency_key TEXT PRIMARY KEY,
@@ -58,16 +71,34 @@ class Outbox:
 
     def claim(self, key: str, tool: str, chat_id: str, recipient: str,
               purpose: str, payload_hash: str, context: dict | None = None) -> bool:
-        """占位成功返回 True；同键已存在一律拒绝，防止重复写入。"""
-        now = datetime.now().isoformat(timespec="seconds")
-        with self._lock, self._connect() as conn:
+        """占位成功返回 True；陈旧 pending/failed 允许恢复后重试。
+
+        2026-12-08 修复：同键不再无条件永久拒绝。
+        原因：旧实现无法区分“正在发送”和“崩溃后遗留”，导致合法重试被永久拦截。
+        """
+        now_dt = datetime.now()
+        now = now_dt.isoformat(timespec="seconds")
+        cutoff = (now_dt - timedelta(seconds=RECOVERY_SECONDS)).isoformat(timespec="seconds")
+        ctx = json.dumps(context or {}, ensure_ascii=False)
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
+            row = conn.execute(
+                "SELECT state, updated_at FROM outbox WHERE idempotency_key=?",
+                (key,)).fetchone()
+            if row is not None:
+                if row["state"] in {"pending", "failed"} and row["updated_at"] < cutoff:
+                    conn.execute(
+                        "UPDATE outbox SET state='pending', attempts=attempts+1, "
+                        "context=?, last_error='reclaimed', updated_at=? "
+                        "WHERE idempotency_key=?", (ctx, now, key))
+                    return True
+                return False
             cur = conn.execute(
                 "INSERT OR IGNORE INTO outbox "
                 "(idempotency_key, tool, chat_id, recipient, purpose, payload_hash, "
                 " state, attempts, context, created_at, updated_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (key, tool, chat_id, recipient, purpose, payload_hash,
-                 "pending", 0, json.dumps(context or {}, ensure_ascii=False), now, now))
+                (key, tool, str(chat_id or ""), recipient, purpose, payload_hash,
+                 "pending", 0, ctx, now, now))
             return cur.rowcount > 0
 
     def mark(self, key: str, state: str, error: str | None = None) -> None:
@@ -75,22 +106,27 @@ class Outbox:
         if state not in allowed:
             raise ValueError(f"非法 outbox 状态: {state}")
         now = datetime.now().isoformat(timespec="seconds")
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             conn.execute(
                 "UPDATE outbox SET state=?, last_error=?, attempts=attempts+1, updated_at=? "
                 "WHERE idempotency_key=?", (state, error or "", now, key))
 
     def get(self, key: str) -> dict | None:
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             row = conn.execute(
                 "SELECT * FROM outbox WHERE idempotency_key=?", (key,)).fetchone()
         return dict(row) if row else None
 
     def awaiting_reconcile(self, limit: int = 50) -> list[dict]:
-        with self._lock, self._connect() as conn:
+        # 2026-12-08 修复：把超过恢复期的 pending/failed 也纳入对账。
+        # 原因：进程崩溃遗留的 pending 原先永不进入对账，无法恢复也无法确认失败。
+        cutoff = (datetime.now() - timedelta(seconds=RECOVERY_SECONDS)).isoformat(
+            timespec="seconds")
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT * FROM outbox WHERE state IN ('sent','unknown') "
-                "ORDER BY updated_at LIMIT ?", (limit,)).fetchall()
+                "OR (state IN ('pending','failed') AND updated_at < ?) "
+                "ORDER BY updated_at LIMIT ?", (cutoff, limit)).fetchall()
         return [dict(row) for row in rows]
 
     def reconcile(self, checker: Callable[[dict], str]) -> dict[str, int]:

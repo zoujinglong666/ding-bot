@@ -1,0 +1,90 @@
+{
+  "total": 4,
+  "pass_rate": 0.5,
+  "fact_hit_rate": 0.6,
+  "forbidden_rate": 0.2857,
+  "coverage_rate": 0.5,
+  "abstain_accuracy": 0.75,
+  "details": [
+    {
+      "id": "redpacket_hijack_20261208",
+      "verdict": "fail_forbidden",
+      "missing_facts": [
+        [
+          "黄尚勇",
+          "Burce"
+        ],
+        [
+          "付家华",
+          "Flora"
+        ]
+      ],
+      "violations": [
+        "红包",
+        "没有检测到红包"
+      ],
+      "missing_cover": [
+        [
+          "黄尚勇",
+          "Burce"
+        ],
+        [
+          "付家华",
+          "Flora"
+        ],
+        [
+          "歌"
+        ]
+      ],
+      "abstained": true,
+      "expect_abstain": false,
+      "fact_total": 2,
+      "fact_missed": 2,
+      "forbidden_total": 2,
+      "forbidden_hit": 2
+    },
+    {
+      "id": "role_half_answer_20261208",
+      "verdict": "fail_coverage",
+      "missing_facts": [],
+      "violations": [],
+      "missing_cover": [
+        [
+          "歌"
+        ]
+      ],
+      "abstained": false,
+      "expect_abstain": false,
+      "fact_total": 2,
+      "fact_missed": 0,
+      "forbidden_total": 1,
+      "forbidden_hit": 0
+    },
+    {
+      "id": "speaker_stats_basic",
+      "verdict": "pass",
+      "missing_facts": [],
+      "violations": [],
+      "missing_cover": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "fact_total": 1,
+      "fact_missed": 0,
+      "forbidden_total": 1,
+      "forbidden_hit": 0
+    },
+    {
+      "id": "unknown_person_abstain",
+      "verdict": "pass",
+      "missing_facts": [],
+      "violations": [],
+      "missing_cover": [],
+      "abstained": true,
+      "expect_abstain": true,
+      "fact_total": 0,
+      "fact_missed": 0,
+      "forbidden_total": 3,
+      "forbidden_hit": 0
+    }
+  ]
+}

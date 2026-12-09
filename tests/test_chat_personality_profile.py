@@ -64,6 +64,15 @@ class TestChatPersonalityProfile(unittest.TestCase):
     def test_plain_profile_still_uses_contacts(self) -> None:
         self.assertFalse(reply_bot._wants_chat_profile("陈潘是谁", {"attribute": ""}))
 
+    def test_domain_style_slot_triggers_chat_profile(self) -> None:
+        """线上 badcase：总结某人「打台球的风格」被答成通讯录卡片。"""
+        self.assertTrue(reply_bot._wants_chat_profile(
+            "总结陈潘打台球的风格", {"attribute": "打台球的风格"}))
+        out = _run("总结陈潘打台球的风格",
+                   {"target_name": "陈潘", "attribute": "打台球的风格"})
+        self.assertIn("谨慎细致", out)
+        self.assertNotIn("后端开发工程师", out)
+
     def test_answer_is_grounded_in_target_messages(self) -> None:
         out = _run("根据聊天记录 分析一下陈潘的性格画像",
                    {"target_name": "陈潘", "attribute": "性格画像"})

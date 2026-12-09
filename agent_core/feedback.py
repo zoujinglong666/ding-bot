@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .state_paths import state_path
+
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "feedback.sqlite"
 _LOCK = threading.RLock()
 _INITIALIZED: set[str] = set()
@@ -47,7 +49,7 @@ CREATE INDEX IF NOT EXISTS idx_fb_decision ON proactive_feedback(decision_id);
 
 
 def _db_path() -> str:
-    return str(os.getenv("FEEDBACK_DB") or DEFAULT_DB)
+    return str(state_path("feedback.sqlite", "FEEDBACK_DB"))
 
 
 def _connect() -> sqlite3.Connection:

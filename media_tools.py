@@ -4,6 +4,7 @@ import base64 as b64lib
 import hashlib
 import json
 import os
+import re
 import time
 
 import model_gateway
@@ -15,7 +16,8 @@ from dws_client import (
 )
 
 
-AGNES_BASE_URL = model_gateway.primary_base()
+# 出图/出视频走独立网关：切换对话模型（GLM）不影响媒体生成
+AGNES_BASE_URL = model_gateway.media_base()
 AGNES_ROOT = AGNES_BASE_URL.rsplit("/v1", 1)[0]
 
 
@@ -80,16 +82,37 @@ def _remember_image(cache_key: str, url: str) -> None:
             _IMAGE_CACHE.pop(next(iter(_IMAGE_CACHE)))
 
 
-async def generate_image(prompt: str, timeout: float = 150) -> str | None:
-    """调 Agnes 图片模型生成图片，返回钉钉可加载的 URL；相同提示词命中内存缓存。"""
+IMAGE_FAIL_NETWORK = "network"
+IMAGE_FAIL_CONTENT = "content"
+IMAGE_FAIL_EMPTY = "empty"
+IMAGE_FAIL_UNKNOWN = "unknown"
+
+_IMAGE_POLICY_RE = re.compile(
+    r"(content.?policy|safety|moderation|inappropriate|blocked|unsafe|"
+    r"敏感|违规|不当|涉政|色情|审核|拦截)", re.I)
+
+
+def _classify_image_failure(reason: str, detail: str = "") -> str:
+    """把图片生成的失败原因归一成可给用户解释的类别。"""
+    # 2026-12-08 修复：内容拦截信号优先于“空结果”。
+    # 原因：服务端常常用空 data + error 文案表达安全拦截，先看空结果会误报成“没返回”。
+    if _IMAGE_POLICY_RE.search(detail or ""):
+        return IMAGE_FAIL_CONTENT
+    if reason in {IMAGE_FAIL_NETWORK, IMAGE_FAIL_CONTENT, IMAGE_FAIL_EMPTY}:
+        return reason
+    return IMAGE_FAIL_UNKNOWN
+
+
+async def _generate_image_once(prompt: str, timeout: float) -> tuple[str | None, str]:
+    """单次图片生成：返回 (URL, 失败原因)，原因供重试和分类提示使用。"""
     prompt = (prompt or "").strip()
     if not prompt:
-        return None
+        return None, IMAGE_FAIL_EMPTY
     cache_key = _image_cache_key(prompt)
     cached = _IMAGE_CACHE.get(cache_key)
     if cached and time.time() - cached[0] < IMAGE_CACHE_TTL:
         print(f"[IMG] 命中缓存: {cached[1][:80]}")
-        return cached[1]
+        return cached[1], ""
     if cached:
         _IMAGE_CACHE.pop(cache_key, None)
     body = {
@@ -103,6 +126,7 @@ async def generate_image(prompt: str, timeout: float = 150) -> str | None:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
             async with session.post(f"{AGNES_BASE_URL}/images/generations", json=body, headers=headers) as resp:
                 result = await resp.json(content_type=None)
+            detail = str(result)[:300]
             item = (result.get("data") or [{}])[0] if isinstance(result, dict) else {}
             url = item.get("url") if isinstance(item, dict) else None
             if not url and isinstance(item, dict) and item.get("b64_json"):
@@ -113,8 +137,8 @@ async def generate_image(prompt: str, timeout: float = 150) -> str | None:
                 except Exception as e:
                     print(f"[WARN] b64 图片解码/中转失败: {e}")
             if not url:
-                print(f"[ERROR] 图片生成失败: {str(result)[:300]}")
-                return None
+                print(f"[ERROR] 图片生成失败: {detail}")
+                return None, _classify_image_failure(IMAGE_FAIL_EMPTY, detail)
             print(f"[IMG] 生成成功: {url[:80]}")
             final_url = url
             # Agnes 图床在 storage.googleapis.com，钉钉大概率加载不出，下载后中转
@@ -130,13 +154,44 @@ async def generate_image(prompt: str, timeout: float = 150) -> str | None:
             except Exception as e:
                 print(f"[WARN] 图片下载失败，使用原始 URL: {e}")
             _remember_image(cache_key, final_url)
-            return final_url
-    except TimeoutError:
-        print("[ERROR] 图片模型调用超时")
-        return None
+            return final_url, ""
+    except (TimeoutError, aiohttp.ClientError, OSError) as e:
+        # 2026-12-08 修复：网络类异常单独归类，便于重试和差异化提示。
+        # 原因：线上「信号灯超时 / Cannot connect to host」统一返回 None，
+        # 调用方只能说“换个描述”，误导用户以为是提示词问题。
+        print(f"[ERROR] 图片模型网络异常: {type(e).__name__}: {e}")
+        return None, IMAGE_FAIL_NETWORK
     except Exception as e:
-        print(f"[ERROR] 图片模型调用异常: {e}")
-        return None
+        print(f"[ERROR] 图片模型调用异常: {type(e).__name__}: {e}")
+        return None, IMAGE_FAIL_UNKNOWN
+
+
+async def generate_image_ex(prompt: str, timeout: float = 150,
+                            retries: int = 1) -> tuple[str | None, str]:
+    """带一次重试的图片生成；返回 (URL, 失败原因)。
+
+    2026-12-08 修复：网络/空结果/未知异常自动重试 1 次，内容拦截不重试。
+    原因：线上一次 TCP 连接超时就直接失败，重试成本远低于用户重新发一遍。
+    """
+    attempts = max(1, int(retries) + 1)
+    per_attempt = max(5.0, float(timeout) / attempts)
+    last_reason = IMAGE_FAIL_UNKNOWN
+    for i in range(attempts):
+        url, reason = await _generate_image_once(prompt, per_attempt)
+        if url:
+            return url, ""
+        last_reason = reason
+        if reason == IMAGE_FAIL_CONTENT:
+            break
+        if i + 1 < attempts:
+            print(f"[IMG] 第 {i + 1} 次生成失败({reason})，自动重试一次")
+    return None, last_reason
+
+
+async def generate_image(prompt: str, timeout: float = 150) -> str | None:
+    """兼容旧调用：只返回 URL；内部已具备一次失败重试。"""
+    url, _reason = await generate_image_ex(prompt, timeout=timeout, retries=1)
+    return url
 
 
 VIDEO_MODEL = model_gateway.video_model()  # POST /v1/videos，轮询 /agnesapi?video_id=

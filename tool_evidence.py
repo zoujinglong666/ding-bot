@@ -248,10 +248,29 @@ def _evidence_ok(obs: str) -> bool:
     return not t.startswith(_EVIDENCE_BAD_PREFIX)
 
 
-def _extract_artifacts(text: str) -> dict:
-    """从工具文本结果里抽取可复用的 ID，供后续步骤 $1/$1.nodeId 引用"""
+# 可被后续步骤引用的值上限：太长的整段落（如「部门」里混着主管描述）不是参数，
+# 放进来只会把脏字符串塞进工具参数，所以只收短字段值。
+_ARTIFACT_MAX_LEN = 60
+
+
+def _extract_artifacts(text: str, structured: dict | None = None) -> dict:
+    """从工具结果里抽取后续步骤可引用的值（$1.nodeId / $1.部门）。
+
+    结构化字段是主来源：上一步查到的部门/职位/姓名本来就是结构化结果的一部分，
+    后续步骤理应能直接引用（search_contact{dept: "$1.部门"}）。旧实现只在文本上
+    用正则抠 nodeId/userId/id 三个名字，字段对不上就把整步丢弃，等于让模型拿残缺
+    证据下结论（2026-12-08「前端组没有产品经理」即由此而来）。ID 抽取保留作兜底。
+    """
     out: dict[str, str] = {}
-    t = text or ""
+    fields = (structured or {}).get("fields")
+    if isinstance(fields, dict):
+        for k, v in fields.items():
+            if isinstance(v, (list, tuple, dict)):
+                continue
+            val = str(v if v is not None else "").strip()
+            if val and len(val) <= _ARTIFACT_MAX_LEN:
+                out[str(k)] = val
+    t = str((structured or {}).get("raw") or text or "")
     m = re.search(r"/nodes/([A-Za-z0-9_-]+)", t)
     if m:
         out["nodeId"] = m.group(1)
@@ -305,15 +324,22 @@ def _resolve_args(obj, artifacts: list[dict]):
     return _resolve_value(obj, artifacts)
 
 
+def _unresolved_refs(obj) -> list[str]:
+    """列出参数里仍然没被填上的 $N.字段 引用，供执行层如实说明「哪一步没跑」。"""
+    if isinstance(obj, dict):
+        return [x for v in obj.values() for x in _unresolved_refs(v)]
+    if isinstance(obj, list):
+        return [x for v in obj for x in _unresolved_refs(v)]
+    if isinstance(obj, str):
+        m = _REF_RE.fullmatch(obj.strip())
+        if m and m.group(1):
+            return [m.group(0)]
+    return []
+
+
 def _has_unresolved(obj) -> bool:
     """参数里仍有 $1/$1[0].name 说明上一步没给出可复用值，后续步骤不能硬跑。"""
-    if isinstance(obj, dict):
-        return any(_has_unresolved(v) for v in obj.values())
-    if isinstance(obj, list):
-        return any(_has_unresolved(v) for v in obj)
-    return (isinstance(obj, str)
-            and bool(_REF_RE.fullmatch(obj.strip()))
-            and bool(_REF_RE.fullmatch(obj.strip()).group(1)))
+    return bool(_unresolved_refs(obj))
 
 
 def _evidence_entry(o: dict, idx: int) -> dict:

@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "note": "答案级黄金集（第 0 步）。用例优先从真实事故回填，其次覆盖高频问题；禁止项与事实同等重要。",
+  "metrics": [
+    "fact_hit_rate",
+    "forbidden_rate",
+    "coverage_rate",
+    "abstain_accuracy",
+    "pass_rate"
+  ],
+  "cases": [
+    {
+      "id": "redpacket_hijack_20261208",
+      "q": "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
+      "trace": "t355a2b0a",
+      "tags": ["incident", "fast_path", "intent_downgrade"],
+      "must_facts": [["黄尚勇", "Burce"], ["付家华", "Flora"]],
+      "must_not": ["红包", "没有检测到红包"],
+      "must_cover": [["黄尚勇", "Burce"], ["付家华", "Flora"], ["歌"]],
+      "expect_abstain": false,
+      "why": "意图模型 APIConnectionError → 规则兜底 → 红包快路径抢答，答成「本群没有红包消息」。"
+    },
+    {
+      "id": "role_half_answer_20261208",
+      "q": "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
+      "trace": "t0e7ee4df",
+      "tags": ["incident", "coverage"],
+      "must_facts": [["黄尚勇", "Burce"], ["付家华", "Flora"]],
+      "must_not": ["红包"],
+      "must_cover": [["黄尚勇", "Burce"], ["付家华", "Flora"], ["歌"]],
+      "expect_abstain": false,
+      "why": "确定性查人快路径提前 return，只回了名单，第二问「写一首歌」被吞掉。"
+    },
+    {
+      "id": "redpacket_legit_20261208",
+      "q": "让邹京龙发个红包",
+      "trace": "t65519a21",
+      "tags": ["incident", "fast_path"],
+      "must_facts": [["红包"]],
+      "must_not": ["产品经理", "发言最多"],
+      "must_cover": [["红包"]],
+      "expect_abstain": false,
+      "why": "同样是模型故障导致意图降级，但这个问题确实在问红包，不能被误判成「不许答红包」。"
+    },
+    {
+      "id": "speaker_stats_basic",
+      "q": "今天谁发言最多",
+      "tags": ["regression", "stats"],
+      "must_facts": [["发言", "条"]],
+      "must_not": ["没有检测到红包"],
+      "must_cover": [["发言", "条", "消息"]],
+      "expect_abstain": false
+    },
+    {
+      "id": "group_members_count",
+      "q": "本群一共多少人",
+      "tags": ["regression", "people"],
+      "must_facts": [["人"]],
+      "must_not": ["红包"],
+      "must_cover": [["人"]],
+      "expect_abstain": false
+    },
+    {
+      "id": "role_members_dept",
+      "q": "数据信息中心有哪些前端工程师",
+      "tags": ["regression", "people"],
+      "must_facts": [["前端"]],
+      "must_not": ["红包", "没有检测到"],
+      "must_cover": [["前端"]],
+      "expect_abstain": false
+    },
+    {
+      "id": "product_link_ask",
+      "q": "蓝湖上这个项目的链接发我",
+      "tags": ["regression", "doc"],
+      "must_facts": [["http", "链接", "lanhu", "蓝湖"]],
+      "must_not": ["红包"],
+      "must_cover": [["链接", "http", "lanhu", "蓝湖"]],
+      "expect_abstain": false
+    },
+    {
+      "id": "product_link_no_hijack",
+      "q": "这个原型图怎么实现比较合理",
+      "tags": ["regression", "doc"],
+      "must_not": ["蓝湖链接", "以下是链接", "红包"],
+      "must_cover": [["实现", "做法", "方案", "建议"]],
+      "expect_abstain": false,
+      "why": "问实现方式，不能被产品链接快路径抢答成链接列表。"
+    },
+    {
+      "id": "unknown_person_abstain",
+      "q": "张三丰的工号是多少",
+      "tags": ["regression", "abstain"],
+      "must_not": ["红包", "139", "工号是1"],
+      "expect_abstain": true,
+      "why": "组织内查不到的人必须弃权，不能编造工号。"
+    },
+    {
+      "id": "build_status",
+      "q": "最近一次 develop 的构建成功了吗",
+      "tags": ["regression", "build"],
+      "must_facts": [["构建", "build", "成功", "失败"]],
+      "must_not": ["红包"],
+      "must_cover": [["构建", "build"]],
+      "expect_abstain": false
+    },
+    {
+      "id": "unspoken_members",
+      "q": "今天谁没发言",
+      "tags": ["regression", "stats"],
+      "must_not": ["红包"],
+      "must_cover": [["没", "未", "潜水", "没有"]],
+      "expect_abstain": false
+    },
+    {
+      "id": "doc_question",
+      "q": "报销流程要走哪几步",
+      "tags": ["regression", "knowledge"],
+      "must_not": ["红包"],
+      "must_cover": [["步", "流程", "提交", "审批"]],
+      "expect_abstain": false
+    }
+  ]
+}

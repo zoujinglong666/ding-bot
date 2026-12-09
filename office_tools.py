@@ -4,7 +4,7 @@ import os
 import re
 import time
 from agent_intent import (
-    _parse_json_obj, _query_candidates,
+    _name_variants, _norm_text, _parse_json_obj, _query_candidates,
 )
 from directory_tools import (
     _lookup_profile_by_name,
@@ -23,20 +23,31 @@ _SELF_ALIASES = frozenset({"主人", "我", "本人", "自己", "我自己", "�
 _AGENT_ALIAS_KEYS = ("agent", "agent_override", "agent_name", "proxy", "proxy_name")
 
 
-def _normalize_leave_agent(args: dict, ctx: dict) -> str:
-    """从多种键名里取「职务代理人」，排除显示称呼，最终回落到申请人本人。
+def _same_person(a: str, b: str) -> bool:
+    """判断候选人是否就是申请人（含中英文名/昵称变体）。"""
+    na, nb = _norm_text(a), _norm_text(b)
+    if not na or not nb:
+        return False
+    if na == nb or na in nb or nb in na:
+        return True
+    return bool(_name_variants(a) & _name_variants(b))
 
-    优先级：agent → agent_override → agent_name/proxy（跳过「主人」这类称呼）。
-    这样用户说「职务代理人：赖福彬」时，即使模型写成 agent_override，也能生效；
-    若只有「主人」，则按申请人本人处理，而不是拿去通讯录里搜一个不存在的人。
+
+def _normalize_leave_agent(args: dict, ctx: dict) -> str:
+    """只取明确的、且不是申请人本人的职务代理人。
+
+    2026-12-08 修复：不再回落成申请人自己，并排除与申请人同人的代理值。
+    原因：代理人的职责是在请假期间代处理工作，通常不能是请假人本人；
+    旧逻辑缺字段时直接填申请人，会导致审批路径错误或表单校验失败。
     """
+    sender = str((ctx or {}).get("sender") or "").strip()
     for key in _AGENT_ALIAS_KEYS:
         value = str((args or {}).get(key) or "").strip()
-        if value and value.lower() not in _SELF_ALIASES:
-            return value
-    sender = str((ctx or {}).get("sender") or "").strip()
-    if sender and sender.lower() not in _SELF_ALIASES:
-        return sender
+        if not value or value.lower() in _SELF_ALIASES:
+            continue
+        if sender and _same_person(value, sender):
+            continue
+        return value
     return ""
 
 
@@ -243,9 +254,13 @@ def _dws_error_text(out: str, data: dict | None) -> str:
                 return str(msg)[:200]
         if err:
             return str(err)[:200]
+        # 2026-12-08 修复：errorMsg=ok 是成功标识，不是错误原因。
+        # 原因：create-instance 成功时只回 {"errorMsg":"ok"}，旧解析把它拼进
+        # 「请假发起失败」，用户看到自相矛盾的错误提示。
         for k in ("message", "msg", "errorMessage"):
-            if data.get(k):
-                return str(data[k])[:200]
+            value = data.get(k)
+            if value and str(value).strip().lower() not in {"ok", "success", "0"}:
+                return str(value)[:200]
     m = re.search(r'"message"\s*:\s*"([^"]+)"', out or "")
     if m:
         return m.group(1)[:200]
@@ -425,6 +440,42 @@ async def _tool_list_approvals(args: dict, ctx: dict) -> str:
     return f"{label}（{len(lines)} 条）：\n" + "\n".join(lines)
 
 
+# 审批表单里的图片/附件控件（DDPhotoField / DDAttachment）值是一串 mediaId。
+# 直接输出等于把内部 ID 交给模型：模型会把 ID 当正文复述，用户也看不懂。
+_MEDIA_FIELD_HINTS = ("图片", "附件", "照片", "证明", "扫描件", "截图")
+
+
+def _media_ids_in_value(name: str, value: str) -> list[str]:
+    """从审批字段值里识别图片附件（JSON 数组的 mediaId，或单个长 ID）。"""
+    text = str(value or "").strip()
+    if not text:
+        return []
+    parsed = None
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            parsed = None
+    if isinstance(parsed, list):
+        ids = [str(x).strip() for x in parsed if isinstance(x, (str, int, float))]
+        ids = [i for i in ids if i and not i.startswith("http")]
+        if ids:
+            return ids
+    # 单值形态：字段名像附件，值是没有空格的长串（mediaId）
+    if any(h in name for h in _MEDIA_FIELD_HINTS) and len(text) >= 16 \
+            and " " not in text and not text.startswith("http"):
+        return [text]
+    return []
+
+
+def _approval_field_display(name: str, value: str) -> tuple[str, bool]:
+    """返回 (展示文本, 是否图片附件)；附件只给数量，不暴露 mediaId。"""
+    ids = _media_ids_in_value(name, value)
+    if ids:
+        return f"[图片附件 {len(ids)} 张，需打开审批单查看原图]", True
+    return str(value or "").strip()[:200], False
+
+
 async def _tool_approval_detail(args: dict, ctx: dict) -> str:
     """读审批详情：表单字段 + 当前待办任务，供用户决定同意/拒绝"""
     iid = str(args.get("instance_id") or "").strip()
@@ -450,13 +501,21 @@ async def _tool_approval_detail(args: dict, ctx: dict) -> str:
              f"状态：{APPROVAL_STATUS_CN.get(status_raw, status_raw or '未知')}",
              f"发起人：{_pick(res, 'originatorUserid') or '未知'}" + (f"（{dept}）" if dept else ""),
              f"发起时间：{_fmt_ms(res.get('createTime'))}"]
+    has_attachment = False
     for fv in res.get("formValueVOS") or []:
         if not isinstance(fv, dict):
             continue
         name = str(fv.get("name") or "").strip()
         val = str(fv.get("value") or "").strip()
-        if name and val and val != "[]":
-            lines.append(f"- {name}：{val[:200]}")
+        if not name or not val or val == "[]":
+            continue
+        shown, is_media = _approval_field_display(name, val)
+        if shown:
+            lines.append(f"- {name}：{shown}")
+        has_attachment = has_attachment or is_media
+    if has_attachment:
+        lines.append("说明：图片附件只显示数量——机器人无法下载审批单里的原图，"
+                     "需要核对内容请打开审批单查看。")
     pending = [t for t in (res.get("tasks") or []) if isinstance(t, dict)
                and str(t.get("taskStatus") or "").upper()
                not in ("COMPLETED", "CANCELED", "TERMINATED")]
@@ -719,17 +778,13 @@ async def _upload_leave_images(paths: list[str]) -> tuple[list[str], str]:
     return media_ids, ""
 
 
-def _explicit_leave_agent(args: dict) -> str:
-    """只取用户明确给出的代理人，不含「主人/我」这类称呼。
+def _explicit_leave_agent(args: dict, ctx: dict | None = None) -> str:
+    """只取用户明确给出的代理人，排除称呼和申请人本人。
 
-    不在这里回落到「本人」：草稿和记住的默认值优先，实在没有才让工具追问一次。
-    否则每轮确认都会把上一次记住的代理人又覆盖成申请人自己。
+    2026-12-08 修复：复用统一归一化，禁止申请人自己当代理人。
+    原因：模板填写或模型改写时可能把申请人名字填进代理人字段，审批路径会错。
     """
-    for key in _AGENT_ALIAS_KEYS:
-        value = str((args or {}).get(key) or "").strip()
-        if value and value.lower() not in _SELF_ALIASES:
-            return value
-    return ""
+    return _normalize_leave_agent(args, ctx or {})
 
 
 def _leave_draft_changed(draft: dict, incoming: dict) -> bool:
@@ -790,7 +845,7 @@ async def _tool_submit_leave(args: dict, ctx: dict) -> str:
         "start": str(args.get("start") or "").strip(),
         "end": str(args.get("end") or "").strip(),
         "reason": str(args.get("reason") or "").strip(),
-        "agent": _explicit_leave_agent(args),
+        "agent": _explicit_leave_agent(args, ctx),
         "hire_date": str(args.get("hire_date") or "").strip(),
     }
     draft = leave_flow.load_draft(key)
@@ -868,6 +923,10 @@ async def _tool_submit_leave(args: dict, ctx: dict) -> str:
     reason = str(draft.get("reason") or "").strip()
     agent = (str(draft.get("agent") or "").strip()
              or leave_flow.user_default(ukey, "agent"))
+    # 2026-12-08 修复：草稿/默认值里若存了申请人自己，视为未填写。
+    # 原因：代理人不能是请假人本人，旧默认值会生成错误审批路径。
+    if agent and _same_person(agent, str((ctx or {}).get("sender") or "")):
+        agent = ""
     hire_date = (str(draft.get("hire_date") or "").strip()
                  or leave_flow.user_default(ukey, "hire_date"))
 
@@ -1061,6 +1120,36 @@ async def _tool_submit_leave(args: dict, ctx: dict) -> str:
     return await _leave_submit_request(req, summary, form_name, args, ctx, key)
 
 
+async def _find_recent_leave_instance(args: dict) -> str:
+    """create-instance 没回实例号时，从「我发起的」里按表单和时间找回。"""
+    import leave_flow
+    # 2026-12-08 修复：补实例号回查。
+    # 原因：钉钉 create-instance 只回 errorMsg=ok，但审批已真实创建；旧逻辑
+    # 既误报失败，也拿不到实例号，用户无法核对审批状态。
+    data = await run_dws_json(
+        ["oa", "approval", "list-submitted", "--page", "1", "--limit", "20", "-f", "json"],
+        timeout=30)
+    lt = leave_flow.normalize_leave_type(args.get("leave_type") or "")
+    start = str(args.get("start") or "").strip()[:16]
+    end = str(args.get("end") or "").strip()[:16]
+    now_ms = int(time.time() * 1000)
+    for item in _approval_items(data):
+        form = re.sub(r"<br\s*/?>", "\n", str(item.get("formMassage") or ""))
+        if lt and lt not in form:
+            continue
+        if start and start not in form:
+            continue
+        if end and end not in form:
+            continue
+        created = int(item.get("processCreateTime") or 0)
+        if created and abs(now_ms - created) > 15 * 60 * 1000:
+            continue
+        iid = str(item.get("processInstanceId") or "").strip()
+        if iid:
+            return iid
+    return ""
+
+
 async def _leave_submit_request(req: dict, summary: str, form_name: str,
                                 args: dict, ctx: dict, key: str) -> str:
     """提交请假单并回读详情；成功后清掉草稿与图片登记。"""
@@ -1080,11 +1169,22 @@ async def _leave_submit_request(req: dict, summary: str, form_name: str,
             return f"[DRY-RUN] 请假单校验未通过（{_dws_error_text(out, data)}）"
         return f"[DRY-RUN] 请假单已通过服务端校验，未实际提交。\n{summary}"
     m = re.search(r'"processInstanceId"\s*:\s*"([^"]+)"', out)
-    if not m or data.get("success") is False:
-        return f"请假发起失败（{_dws_error_text(out, data) or '服务端未返回实例 ID'}）"
-    iid = m.group(1)
+    compact = re.sub(r"\s+", "", out)
+    # 2026-12-08 修复：errorMsg=ok / errcode=0 / success=true 都算提交成功。
+    # 原因：钉钉成功响应可能不回实例号，旧代码仅凭缺实例号就报失败，
+    # 实际审批已创建，导致用户重复提交和信任受损。
+    success = bool(m) or data.get("success") is True or data.get("errcode") == 0 \
+        or str(data.get("errorMsg") or "").strip().lower() in {"ok", "success"} \
+        or '"errorMsg":"ok"' in compact or '"errcode":0' in compact
+    if data.get("success") is False or (not success and data.get("error")):
+        return f"请假发起失败（{_dws_error_text(out, data) or '服务端未返回成功标识'}）"
+    if not success:
+        return "请假发起失败（服务端未返回成功标识，请到钉钉审批里确认是否已创建）"
+    iid = m.group(1) if m else await _find_recent_leave_instance(args)
     leave_flow.drop_draft(key)
     media_registry.take(ctx.get("chat_id") or "", ctx.get("sender_id") or "",
                         ctx.get("sender") or "")
+    if not iid:
+        return f"{summary}\n已提交请假审批（钉钉未回传实例号，可在「我发起的」查看）"
     detail = await _tool_approval_detail({"instance_id": iid}, ctx)
     return f"{summary}\n已提交请假审批，实例：{iid}\n{detail[:400]}"

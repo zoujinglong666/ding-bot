@@ -1,6 +1,9 @@
 import asyncio
+import json
 import re
 import time
+from pathlib import Path
+
 from agent_intent import (
     _name_query, _name_variants, _norm_text, _query_candidates,
 )
@@ -12,6 +15,68 @@ from dws_client import (
 def _norm_dept(s: str) -> str:
     """部门名归一化：去高亮标签、空格、横线、斜杠，便于路径匹配"""
     return re.sub(r"[\s\-_/]+", "", _strip_highlight(str(s or "")))
+
+
+# 钉钉性别字段编码不统一：0 未知 / 1 男 / 2 女，也有直接返回中文或 male/female 的情况。
+_GENDER_ALIASES = {"1": "男", "2": "女", "m": "男", "f": "女",
+                   "male": "男", "female": "女", "man": "男", "woman": "女"}
+
+# 钉钉通讯录接口（user search / user get / dept list-members）都不返回性别，
+# 但「女运维」这类查询又必须能筛。这里支持一份本地映射作为补充数据源：
+#   data/employee_gender.json = {"姓名或工号或userId": "女"}
+# 文件不存在时不生效（不影响其它功能），修改后无需重启（按 mtime 自动重载）。
+_GENDER_FILE = Path(__file__).resolve().parent / "data" / "employee_gender.json"
+_GENDER_CACHE: dict = {"mtime": None, "data": {}}
+
+
+def _load_gender_overrides() -> dict:
+    try:
+        mtime = _GENDER_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    if _GENDER_CACHE.get("mtime") == mtime:
+        return _GENDER_CACHE.get("data") or {}
+    data: dict = {}
+    try:
+        loaded = json.loads(_GENDER_FILE.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = {str(k).strip(): str(v).strip() for k, v in loaded.items()
+                    if str(k).strip() and str(v).strip() in ("男", "女")}
+    except (OSError, ValueError):
+        data = {}
+    _GENDER_CACHE.update({"mtime": mtime, "data": data})
+    return data
+
+
+def _person_gender(person: dict, name: str = "") -> str:
+    """读取性别，返回「男/女」；读不到返回空串（不臆测）。
+
+    优先级：本地映射（姓名/工号/userId）→ 接口字段（gender/sex）。
+    """
+    if not isinstance(person, dict):
+        person = {}
+    overrides = _load_gender_overrides()
+    if overrides:
+        keys = (name,
+                str(_pick(person, "name", "nick", "userName") or ""),
+                str(_pick(person, "jobNumber", "orgJobNumber") or ""),
+                str(_pick(person, "userId", "orgUserId") or ""))
+        for key in keys:
+            key = str(key or "").strip()
+            if not key:
+                continue
+            # 通讯录里的名字常带昵称：「吴亮（吴亮）」「Jane（程伊苗）」。
+            # 映射表按主名或真名维护都要能命中。
+            for variant in _name_variants(key):
+                if variant and variant in overrides:
+                    return overrides[variant]
+    raw = _pick(person, "gender", "sex", "genderType")
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return ""
+    if text in ("男", "女"):
+        return text
+    return _GENDER_ALIASES.get(text.lower(), "")
 
 
 async def _dept_members_direct(dept_id: str) -> list[dict]:
@@ -42,6 +107,8 @@ async def _dept_members_direct(dept_id: str) -> list[dict]:
             "title": _strip_highlight(_pick(info, "title", "position")
                                       or _pick(m, "title", "position")),
             "userId": str(_pick(info, "userId", "userid") or _pick(m, "userId", "")),
+            # 性别只用于「女运维」这类筛选，不进入面向用户的输出
+            "gender": _person_gender(info, str(name)) or _person_gender(m, str(name)),
         })
     return out
 
@@ -176,7 +243,7 @@ async def get_dept_leaders(dept: str) -> str:
             + "\n".join(f"- {p}" for p in people[:3]))
 
 
-async def _search_dept_members(dept: str) -> str:
+async def _search_dept_members(dept: str, gender: str = "") -> str:
     """按部门名查成员：先 dept search 解析唯一 deptId，再 list-members；多候选时不猜"""
     resolved = await _resolve_dept_target(dept)
     if isinstance(resolved, str):
@@ -188,7 +255,17 @@ async def _search_dept_members(dept: str) -> str:
     children = result["children"]
     if not members:
         return f"「{dept_name}」暂无成员"
-    if children:
+    if gender:
+        # 只保留登记为指定性别的成员；性别未知的人不算命中，避免把男的留在「女运维」里。
+        kept = [m for m in members if m.get("gender") == gender]
+        if not kept:
+            return (f"「{dept_name}」共 {len(members)} 位成员，没有登记为「{gender}」的"
+                    "（性别字段可能未公开）")
+        members = kept
+        direct = [m for m in direct if m.get("gender") == gender]
+        children = []
+        header = f"查到「{dept_name}」的 {len(members)} 位「{gender}」成员"
+    elif children:
         sub_count = max(0, len(members) - len(direct))
         header = (f"查到「{dept_name}」含子部门共 {len(members)} 位成员"
                   f"（直属 {len(direct)} 位；子部门 {sub_count} 位）")
@@ -259,10 +336,11 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
     dept = (args.get("dept") or "").strip()
     name = (args.get("name") or "").strip()
     role = (args.get("role") or "").strip()
+    gender = (args.get("gender") or "").strip()
     if not dept and not name and not role:
         return "请提供 name（姓名）、dept（部门名）或 role（职位/岗位）"
     if dept:
-        return await _search_dept_members(dept)
+        return await _search_dept_members(dept, gender)
     query = role or name
     people = None
     matched_role = role
@@ -288,6 +366,14 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
         if role:
             return f"没有找到职位为「{role}」的人员"
         return f"没有找到「{name or dept}」相关的人员/部门信息"
+    if gender:
+        # 「女运维」这类请求必须在这里收口：性别未知的人不算命中，
+        # 否则会把男的留在结果里（线上真实反馈）。
+        kept = {k: v for k, v in people.items()
+                if _person_gender(v) == gender}
+        if not kept:
+            return f"没有找到性别为「{gender}」的{role or name or '人员'}"
+        people = kept
     lines = []
     for p in list(people.values())[:8]:  # QC-截断 Top8
         bits = [str(_pick(p, "name", "nick", "userName"))]
@@ -637,8 +723,11 @@ async def _search_people_by_title(keyword: str) -> list[dict]:
     return people
 
 
-async def _find_role_members_in_dept(dept: str, role: str) -> dict:
-    """部门内按职位取人：部门列表常不带职位，需用职位搜索结果与部门成员取交集。"""
+async def _find_role_members_in_dept(dept: str, role: str, gender: str = "") -> dict:
+    """部门内按职位取人：部门列表常不带职位，需用职位搜索结果与部门成员取交集。
+
+    gender 非空时只保留登记为该性别的人（性别未知的保留，宁多勿漏，由上层说明）。
+    """
     resolved = await _resolve_dept_target(dept)
     if isinstance(resolved, str):
         return {"error": resolved, "dept_name": dept, "members": []}
@@ -673,12 +762,22 @@ async def _find_role_members_in_dept(dept: str, role: str) -> dict:
                     break
             if not matched:
                 continue
+            # 性别未知的人保留（宁多勿漏），由上层说明「N 位性别未公开」；
+            # 明确是异性才剔除。
+            member_gender = (_person_gender(person, name)
+                             or str(matched.get("gender") or ""))
+            if gender and member_gender and member_gender != gender:
+                continue
             key = str(matched.get("userId") or matched["name"])
             found[key] = {
                 "name": matched["name"],
                 "title": title or str(matched.get("title") or ""),
                 "userId": str(matched.get("userId") or ""),
+                "gender": member_gender,
             }
         if found:
             break
-    return {"error": "", "dept_name": dept_name, "members": list(found.values())}
+    members = list(found.values())
+    unknown_gender = sum(1 for m in members if not m.get("gender")) if gender else 0
+    return {"error": "", "dept_name": dept_name, "members": members,
+            "unknown_gender": unknown_gender}

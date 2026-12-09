@@ -27,17 +27,22 @@ class TestLeaveAgent(unittest.TestCase):
             {"agent": "主人", "agent_override": "赖福彬"}, {"sender": "邹京龙"})
         self.assertEqual(got, "赖福彬")
 
-    def test_alias_falls_back_to_sender(self) -> None:
+    def test_alias_does_not_fall_back_to_applicant(self) -> None:
         got = _normalize_leave_agent({"agent": "主人"}, {"sender": "邹京龙"})
-        self.assertEqual(got, "邹京龙")
+        self.assertEqual(got, "")
 
     def test_real_name_kept(self) -> None:
         got = _normalize_leave_agent({"agent": "赖福彬"}, {"sender": "邹京龙"})
         self.assertEqual(got, "赖福彬")
 
-    def test_missing_agent_uses_sender(self) -> None:
+    def test_missing_agent_does_not_use_sender(self) -> None:
         got = _normalize_leave_agent({}, {"sender": "邹京龙"})
-        self.assertEqual(got, "邹京龙")
+        self.assertEqual(got, "")
+
+    def test_applicant_cannot_be_own_agent(self) -> None:
+        got = _normalize_leave_agent(
+            {"agent": "赖福彬"}, {"sender": "Felix（赖福彬）"})
+        self.assertEqual(got, "")
 
     def test_alias_sender_not_used_as_name(self) -> None:
         # 连申请人都是「主人」这种称呼时不能当真人名，交给缺失校验去追问

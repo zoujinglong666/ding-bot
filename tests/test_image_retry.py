@@ -1,0 +1,81 @@
+# -*- coding: utf-8 -*-
+"""2026-12-08 修复：图片生成一次重试与失败原因分类回归。"""
+from __future__ import annotations
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import media_tools  # noqa: E402
+import reply_bot as rb  # noqa: E402
+
+
+class TestImageRetry(unittest.TestCase):
+    def test_network_failure_retries_once(self) -> None:
+        with patch.object(
+            media_tools, "_generate_image_once",
+            AsyncMock(side_effect=[(None, media_tools.IMAGE_FAIL_NETWORK),
+                                   ("https://img.example/a.png", "")]),
+        ) as once:
+            url, reason = asyncio.run(media_tools.generate_image_ex("portrait", 60, retries=1))
+        self.assertEqual(url, "https://img.example/a.png")
+        self.assertEqual(reason, "")
+        self.assertEqual(once.await_count, 2)
+
+    def test_content_block_does_not_retry(self) -> None:
+        with patch.object(
+            media_tools, "_generate_image_once",
+            AsyncMock(return_value=(None, media_tools.IMAGE_FAIL_CONTENT)),
+        ) as once:
+            url, reason = asyncio.run(media_tools.generate_image_ex("nsfw", 60, retries=1))
+        self.assertIsNone(url)
+        self.assertEqual(reason, media_tools.IMAGE_FAIL_CONTENT)
+        once.assert_awaited_once()
+
+    def test_failure_classifier_detects_policy_text(self) -> None:
+        self.assertEqual(
+            media_tools._classify_image_failure(media_tools.IMAGE_FAIL_EMPTY,
+                                                "blocked by content policy"),
+            media_tools.IMAGE_FAIL_CONTENT)
+        self.assertEqual(
+            media_tools._classify_image_failure(media_tools.IMAGE_FAIL_UNKNOWN,
+                                                "connection reset"),
+            media_tools.IMAGE_FAIL_UNKNOWN)
+
+
+class TestImageFailureMessage(unittest.TestCase):
+    def test_network_message_mentions_retry_not_prompt(self) -> None:
+        out = rb._image_failure_reply([media_tools.IMAGE_FAIL_NETWORK])
+        self.assertIn("连接超时", out)
+        self.assertIn("自动重试", out)
+        self.assertNotIn("换个描述", out)
+
+    def test_content_message_mentions_safety(self) -> None:
+        out = rb._image_failure_reply([media_tools.IMAGE_FAIL_CONTENT])
+        self.assertIn("内容安全限制", out)
+
+    def test_empty_message_mentions_no_result(self) -> None:
+        out = rb._image_failure_reply([media_tools.IMAGE_FAIL_EMPTY])
+        self.assertIn("没有返回可用结果", out)
+
+    def test_image_intent_sends_classified_message(self) -> None:
+        intent = {"intent": "image_gen",
+                  "slots": {"count": "1", "prompts": ["康熙画像"]}}
+        with patch.object(rb, "generate_image_ex",
+                          AsyncMock(return_value=(None, media_tools.IMAGE_FAIL_NETWORK))), \
+             patch.object(rb, "send_reply", AsyncMock(return_value=True)) as send:
+            done = asyncio.run(rb.maybe_answer_image_intent(
+                "cid-image", "张三", "给我画一个康熙的画像", intent, 999999))
+        self.assertTrue(done)
+        texts = [str(c.args[1]) for c in send.await_args_list]
+        self.assertTrue(any("连接超时" in t for t in texts))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,6 +33,7 @@ from collections.abc import Awaitable, Callable
 from . import feedback as feedback_mod
 from .journal import emit as journal_emit
 from .json_extract import extract_json_obj
+from .state_paths import state_path
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "speak_gate.sqlite"
 _LOCK = threading.RLock()
@@ -174,7 +175,7 @@ class GateDecision:
 
 
 def _db_path() -> str:
-    return str(os.getenv("SPEAK_GATE_DB") or DEFAULT_DB)
+    return str(state_path("speak_gate.sqlite", "SPEAK_GATE_DB"))
 
 
 def _connect() -> sqlite3.Connection:

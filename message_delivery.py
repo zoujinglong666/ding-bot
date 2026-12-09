@@ -9,8 +9,10 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 
+import dm_entry
 from dws_client import (
     mask_sensitive,
+    run_dws,
     same_group,
 )
 from group_config import GROUP_CONFIGS, GroupConfig
@@ -37,17 +39,23 @@ EXTRA_GROUP_DELIVERIES: dict[str, GroupDelivery] = {
 
 
 def _group_delivery(chat_id: str = "") -> GroupDelivery:
-    """按群选择 webhook；未匹配到扩展群时回退到默认（第一群）配置。"""
+    """按群选择 webhook；非空但未识别的群 ID 必须拒绝投递。"""
     cid = (chat_id or "").strip()
-    if cid:
-        cfg = EXTRA_GROUP_DELIVERIES.get(cid)
-        if cfg:
-            return cfg
-        for group_id, cfg in EXTRA_GROUP_DELIVERIES.items():
-            if same_group(cid, group_id):
-                return cfg
-    # 默认配置动态读取全局变量，兼容运行时打桩/热更新
-    return GroupDelivery(ROBOT_WEBHOOK, REPLY_KEYWORD, ROBOT_SECRET)
+    # 2026-12-08 修复：空 ID 兼容旧调用，非空未识别 ID 不再回退到第一个群。
+    # 原因：群 ID 解析失败或配置变更时，旧逻辑会把回复发到错误群，造成串群泄露。
+    if not cid:
+        return GroupDelivery(ROBOT_WEBHOOK, REPLY_KEYWORD, ROBOT_SECRET)
+    default_cid = getattr(_DEFAULT_CONFIG, "chat_id", "")
+    if default_cid and same_group(cid, default_cid):
+        return GroupDelivery(ROBOT_WEBHOOK, REPLY_KEYWORD, ROBOT_SECRET)
+    cfg = EXTRA_GROUP_DELIVERIES.get(cid)
+    if cfg:
+        return cfg
+    for group_id, extra in EXTRA_GROUP_DELIVERIES.items():
+        if same_group(cid, group_id):
+            return extra
+    print(f"[ERROR] 未识别的群 ID，拒绝投递: {cid[-8:]}")
+    return GroupDelivery("", "", "")
 
 
 def _active_webhook(chat_id: str = "") -> str:
@@ -200,8 +208,66 @@ def sanitize_outbound(text: str) -> str:
     return cleaned.strip()
 
 
+async def _send_direct_chunk(text: str, chat_id: str) -> bool:
+    """把一条回复写回管理员的私聊控制台（自聊会话）。
+
+    群机器人 webhook 只能发群，单聊必须用登录身份发送；这里统一走
+    `+messages-send --as user`，目标取登记时的 openDingTalkId。
+    """
+    open_id = dm_entry.open_id_for(chat_id)
+    if not open_id:
+        print("[ERROR] 私聊会话未登记接收人，无法回复")
+        return False
+    # 回复本身以 / 开头会被私聊入口当成新命令（自触发），加一个不影响阅读的前缀
+    if dm_entry.strip_command(text) is not None:
+        text = f"回复：\n{text}"
+    out = await run_dws(
+        ["chat", "+messages-send", "--as", "user",
+         "--open-dingtalk-id", open_id, "--text", text, "--yes", "-f", "json"],
+        timeout=45,
+    )
+    if re.search(r'"ok"\s*:\s*true', out):
+        return True
+    print(f"[WARN] 私聊回复发送失败: {out[:200]}")
+    return False
+
+
+async def send_direct(chat_id: str, text: str) -> bool:
+    """私聊入口的回复通道：分片 + 去重 + 敏感信息脱敏，与群回复保持同一套清洗。"""
+    text = sanitize_outbound(strip_evidence_marks(mask_sensitive(text or "")))
+    if not text.strip():
+        text = "（空回复）"
+    ok_all = True
+    for idx, chunk in enumerate(_split_text(text)):
+        if idx:
+            chunk = f"（续）\n{chunk}"
+        key = (f"dm|{chat_id}|{_SEND_SCOPE.get()}|"
+               f"{hashlib.sha256(chunk.encode('utf-8')).hexdigest()}")
+        now = time.time()
+        if now - _recent_sends.get(key, 0) < SEND_DEDUPE_WINDOW:
+            print("[DEDUPE] 相同私聊内容短时间内已投递，跳过重复发送")
+            continue
+        sent = await _send_direct_chunk(chunk, chat_id)
+        ok_all = ok_all and sent
+        if sent:
+            _recent_sends[key] = now
+    if ok_all:
+        scope = _SEND_SCOPE.get()
+        if scope:
+            _SCOPE_SENT[scope] = _SCOPE_SENT.get(scope, 0) + 1
+            while len(_SCOPE_SENT) > _SCOPE_SENT_MAX:
+                _SCOPE_SENT.pop(next(iter(_SCOPE_SENT)), None)
+    return ok_all
+
+
 async def send_reply(chat_id: str, text: str) -> bool:
-    """通过对应群的机器人 webhook 发送回复；长内容按行分片发送，不再截断。"""
+    """统一出口：私聊控制台走登录身份发送，群聊走机器人 webhook。
+
+    请假等隐私流程只在私聊里出方案，所以这里必须先分流，不能把私聊内容
+    落回到默认群 webhook（否则加了口子还是泄露）。
+    """
+    if dm_entry.is_direct(chat_id):
+        return await send_direct(chat_id, text)
     webhook = _active_webhook(chat_id)
     if not webhook or "access_token=" not in webhook:
         print("[ERROR] 群未配置机器人 webhook（ROBOT_ACCESS_TOKEN）")
@@ -231,7 +297,13 @@ async def send_reply(chat_id: str, text: str) -> bool:
 async def send_action_card(
     title: str, markdown_text: str, btn_text: str = "知道了", chat_id: str = "",
 ) -> bool:
-    """webhook 原生卡片消息（actionCard）：比纯 markdown 美观，带一个按钮"""
+    """webhook 原生卡片消息（actionCard）：比纯 markdown 美观，带一个按钮
+
+    私聊入口没有 webhook，卡片退化成纯文本；绝不回落到默认群 webhook，
+    否则澄清卡片会把私聊里的请假信息发到群里。
+    """
+    if dm_entry.is_direct(chat_id):
+        return await send_direct(chat_id, f"{title}\n\n{markdown_text}")
     webhook = _active_webhook(chat_id)
     if not webhook or "access_token=" not in webhook:
         return False

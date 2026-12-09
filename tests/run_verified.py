@@ -31,6 +31,11 @@ import gitlab_tools  # noqa: E402
 import reply_bot  # noqa: E402
 from agent_core import code_sandbox, confidence, semantic_router  # noqa: E402
 from agent_core.content_semantics import analyze_content  # noqa: E402
+from agent_core.state_paths import state_dir  # noqa: E402
+
+# state_paths 会把「测试进程」的落盘文件自动放到临时目录；这里显式打出来，
+# 免得以后有人以为自检写的是生产库（2026-12-08：一次自检把 agent_logs 写了 7MB）。
+print(f"[VERIFY] 状态目录（已与生产隔离）: {state_dir()}")
 from tests.verified_harness import (  # noqa: E402
     KIND_READONLY, KIND_WRITE, STATUS_NOT_RUN, Case, has_blocking_failure,
     render_report, run_cases,
@@ -39,7 +44,7 @@ from tests.verified_harness import (  # noqa: E402
 MR_URL = "https://gitlab.example.com/owner/repository/-/merge_requests/1"
 MR_IID = os.getenv("VERIFY_GITLAB_MR_ID", "").strip()
 GROUP_ID = os.getenv("VERIFY_DINGTALK_GROUP_ID", "").strip()
-MODEL_KEY_CONFIGURED = bool(os.getenv("AGNES_API_KEY") or os.getenv("OPENROUTER_API_KEY"))
+MODEL_KEY_CONFIGURED = bool(os.getenv("LLM_API_KEY"))
 
 
 def _run(coro):
@@ -737,34 +742,36 @@ def _rate_limit_daily_reset() -> str:
             f"no_primary_block={wait <= 120}")
 
 
-def _gateway_backup_cooldown() -> str:
-    """备用模型每日额度耗尽时独立长冷却，且不得牵连主模型。"""
+def _gateway_single_model() -> str:
+    """单一模型网关：GLM-4.7-Flash + 智谱 OpenAI 兼容端点，且不再有备用 provider。"""
     import model_gateway
 
-    model_gateway.reset_cooldown()
-    before = model_gateway.primary_is_cooling()
-
-    class _Resp:
-        headers = {"x-ratelimit-reset": str(int((time.time() + 7200) * 1000))}
-
-    class _E(Exception):
-        response = _Resp()
-
-    model_gateway._cool_backup(_E("Rate limit exceeded: free-models-per-day"))
-    return (f"backup_cooling={model_gateway.backup_is_cooling()} "
-            f"primary_cooling={model_gateway.primary_is_cooling()} "
-            f"before={before}")
+    has_backup = any(hasattr(model_gateway, name) for name in
+                     ("backup_model", "backup_is_cooling", "_cool_backup"))
+    return (f"model={model_gateway.primary_model()} "
+            f"base={model_gateway.primary_base()} "
+            f"has_backup={has_backup}")
 
 
-def _gateway_backup_reset_ignored() -> str:
-    """非每日额度的普通 429 仍按固定短冷却。"""
+def _gateway_thinking_body() -> str:
+    """思考链开关：非标准参数必须走 extra_body，且必须显式关闭（保延迟与预算）。"""
+    import os
     import model_gateway
 
-    model_gateway.reset_cooldown()
-    model_gateway._cool_backup(Exception("429 too many requests"))
-    cool = model_gateway.backup_is_cooling()
-    model_gateway.reset_cooldown()
-    return f"cooling={cool}"
+    old = os.environ.get("LLM_THINKING")
+    try:
+        os.environ.pop("LLM_THINKING", None)
+        off = model_gateway.thinking_enabled()
+        off_body = model_gateway._with_thinking({"max_tokens": 8}).get("extra_body")
+        os.environ["LLM_THINKING"] = "1"
+        body = model_gateway._with_thinking({"max_tokens": 8})
+        on = model_gateway.thinking_enabled()
+    finally:
+        os.environ.pop("LLM_THINKING", None)
+        if old is not None:
+            os.environ["LLM_THINKING"] = old
+    return (f"default_off={not off} on={on} "
+            f"off_body={off_body} on_body={body.get('extra_body')}")
 
 
 def _scope_self_cue_fixed() -> str:
@@ -883,12 +890,13 @@ def _embedding_recovers() -> str:
 
 
 def _product_link_gate() -> str:
-    """回归：product_link 不得抢答「怎么实现」类问题。"""
+    """P0 黄金：product_link 不得抢答「怎么实现」类问题（门槛由注册表声明）。"""
     bad = []
     for q, want in (("这个原型图怎么实现", False), ("蓝湖链接发我", True),
                     ("设计稿在哪", True), ("今天谁发言最多", False)):
-        got = reply_bot._product_link_worth_answer(
-            q, {"source": "rule-fallback", "intent": "general"})
+        got = reply_bot._model_allows_fast_path(
+            "product_link", {"source": "rule-fallback", "intent": "general"},
+            "org", q)
         if got != want:
             bad.append(f"{q}={got}")
     return f"mismatch={len(bad)} {bad}"
@@ -968,8 +976,247 @@ def _redpacket_gate_live() -> str:
     vr = semantic_router.route("今天谁发言最多")
     intent = reply_bot._intent_from_route("今天谁发言最多", vr)
     gate = reply_bot._model_allows_fast_path(
-        "redpacket", intent, intent.get("scope") or "")
+        "redpacket", intent, intent.get("scope") or "", "今天谁发言最多")
     return f"gate={gate} source={intent['source']} intent={intent['intent']}"
+
+
+def _redpacket_worth_matrix() -> str:
+    """P0 黄金：2026-12-08 红包抢答事故——不可信来源不得抢答无关问题。"""
+    cases = [
+        ("rule-fallback", "role_members",
+         "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌", False),
+        ("rule-fallback", "general", "让邹京龙发个红包", True),
+        ("rule-fallback", "general", "刚才那个方案怎么改", False),
+        ("llm", "redpacket", "今天谁发过红包", True),
+        ("llm", "role_members", "产品经理都有谁", False),
+        ("vector", "speaker_stats", "今天谁发言最多", False),
+    ]
+    bad = []
+    for src, it, q, want in cases:
+        got = reply_bot._model_allows_fast_path(
+            "redpacket", {"source": src, "intent": it}, "group", q)
+        if got != want:
+            bad.append(f"{src}/{it}/{q[:10]}={got}!={want}")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _rest_clause_matrix() -> str:
+    """P0 黄金：2026-12-08 只答一半事故——覆盖校验必须识别剩余诉求。"""
+    from agent_core.delivery.coverage import remaining_clauses, resolve_gaps
+
+    cases = [
+        ("我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
+         {"role": "产品经理", "dept": "数据信息中心"}, "根据他们的姓氏写一首歌"),
+        ("我们部门的产品经理分别是哪几个", {"role": "产品经理"}, ""),
+        ("产品经理有哪几个，另外写一首歌", {"role": "产品经理"}, "写一首歌"),
+        ("群里几个人", {}, ""),
+    ]
+    bad = []
+    for q, slots, want in cases:
+        got = remaining_clauses(q, slots)
+        if got != want:
+            bad.append(f"{q[:12]}={got!r}!={want!r}")
+    # 统一入口：分句判不出时用 sub_questions 兜底
+    subs = {"sub_questions": [{"text": "产品经理有哪几个", "answer_type": "list"},
+                              {"text": "他们的汇报线是谁", "answer_type": "text"}],
+            "slots": {"role": "产品经理"}}
+    got = resolve_gaps("产品经理有哪几个 谁的汇报线最长",
+                       subs, "4 位产品经理：\n- 黄尚勇\n- 付家华")
+    if not got:
+        bad.append("resolve_gaps_empty")
+    got = resolve_gaps("我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
+                       {"slots": {"role": "产品经理"}},
+                       "4 位产品经理：\n- 黄尚勇\n- 付家华")
+    if got != ["根据他们的姓氏写一首歌"]:
+        bad.append(f"policy_rest={got!r}")
+    got = resolve_gaps("我们部门的产品经理分别是哪几个",
+                       {"slots": {"role": "产品经理"}}, "4 位")
+    if got:
+        bad.append(f"policy_single={got!r}")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _intent_warm_prefix() -> str:
+    """缓存预热发出的前缀必须与真实调用一致，且只花 8 tokens。"""
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    import reply_bot
+
+    captured = {}
+
+    async def fake_create(**kw):
+        captured.update(kw)
+        resp = AsyncMock()
+        resp.choices = [AsyncMock()]
+        resp.choices[0].message.content = "{}"
+        return resp
+
+    with patch.object(reply_bot.ai_client.chat.completions,
+                      "create", new_callable=AsyncMock) as create:
+        create.side_effect = fake_create
+        sent = asyncio.run(reply_bot._intent_warm_once())
+    msgs = captured.get("messages") or []
+    head = msgs[1]["content"] if len(msgs) > 1 else ""
+    actions, constraints = reply_bot._intent_static_head()
+    same = head.startswith(f"# available_actions\n{actions}") and \
+        f"# constraints\n{constraints}" in head
+    return (f"sent={sent} same_head={same} max_tokens={captured.get('max_tokens')} "
+            f"system_set={len(msgs[0]['content']) > 5000}")
+
+
+def _answer_eval_selftest() -> str:
+    """P0 黄金：答案级判分器必须能抓出跑题/漏答/编造，且不误判正常答复。"""
+    from evals.answer_eval import selftest
+    return selftest()
+
+
+def _capture_match_matrix() -> str:
+    """P0 黄金：真实答复抽取能按问题匹配用例，取最新一条，不串味。"""
+    from evals.run_answer_evals import match_captured
+
+    cases = [{"id": "a", "q": "今天谁发言最多"}, {"id": "b", "q": "本群一共多少人"}]
+    rows = [
+        {"ts": "t1", "question": "今天谁发言最多", "answer": "old"},
+        {"ts": "t2", "question": "今天谁发言最多！", "answer": "new"},
+        {"ts": "t3", "question": "本群一共多少人", "answer": "x"},
+        {"ts": "t4", "question": "无关问题", "answer": "y"},
+    ]
+    picked = match_captured(cases, rows)
+    ok = (picked.get("a", {}).get("answer") == "new"
+          and picked.get("b", {}).get("answer") == "x"
+          and len(picked) == 2)
+    return f"ok={ok} ids={sorted(picked)}"
+
+
+def _golden_multi_task_split() -> str:
+    """P0 黄金：编号多问必须拆成子任务；普通单问不得被拆。"""
+    tasks = agent_intent._fallback_multi_tasks(
+        "1. 查一下产品经理名单 2. 根据姓氏写一首歌 3. 再列个表格")
+    single = agent_intent._fallback_multi_tasks("我们部门的产品经理分别是哪几个")
+    guard = reply_bot.maybe_answer_multi_task.__doc__ is not None
+    return (f"split={len(tasks)} single={len(single)} "
+            f"has_guard={guard} tasks={tasks[:2]}")
+
+
+def _golden_subtask_routing() -> str:
+    """P0 黄金：多任务子问题必须还原成「有确定性 handler 的意图」。
+
+    事故：20:35「我们部门的产品经理分别是哪几个 + 根据他们的姓氏写一首歌」被判 multi_task，
+    子问题直接进通用规划器，role_members 能力被绕过，答成「前端组没有产品经理」。
+    """
+    intent = {
+        "intent": "multi_task", "source": "llm",
+        "slots": {"role": "产品经理", "dept": "我们部门", "casual_mode": "banter"},
+        "sub_intents": [{"intent": "role_members", "order": 1, "depends_on": None},
+                        {"intent": "chitchat", "order": 2, "depends_on": 1}],
+    }
+    first = reply_bot._subtask_routing_intent(intent, "我们部门的产品经理分别是哪几个", 1)
+    second = reply_bot._subtask_routing_intent(intent, "根据他们的姓氏写一首歌", 2)
+    # 槽位与子问题不自洽时不得继承（否则「再查运维名单」会拿产品经理去查）
+    third = reply_bot._subtask_routing_intent(
+        {"intent": "multi_task", "source": "llm", "slots": {"role": "产品经理"},
+         "sub_intents": [{"intent": "role_members", "order": 1}]},
+        "再查一下运维名单", 1)
+    return (f"first={first and first['intent']} slots={first and sorted(first['slots'])} "
+            f"second={second} third={third}")
+
+
+def _golden_multi_task_routes_subtask() -> str:
+    """P0 黄金：多任务执行时，可确定性回答的子问题不得交给通用规划器。"""
+    intent = {
+        "intent": "multi_task", "source": "llm", "answer_shape": "text",
+        "slots": {"role": "产品经理", "dept": "我们部门",
+                  "subtasks": ["我们部门的产品经理分别是哪几个", "根据他们的姓氏写一首歌"]},
+        "sub_intents": [{"intent": "role_members", "order": 1, "depends_on": None},
+                        {"intent": "chitchat", "order": 2, "depends_on": 1}],
+    }
+    seen: dict = {}
+
+    async def fake_dispatch(intent_obj, *a, **k):
+        seen["handler_intent"] = str((intent_obj or {}).get("intent") or "")
+        return "ROLE", "查到 4 位产品经理"
+
+    async def fake_answer_with_tools(*a, **k):
+        seen["planner"] = True
+        return "写好的歌词", False
+
+    async def fake_send(*a, **k):
+        seen["sent"] = seen.get("sent", 0) + 1
+        return True
+
+    with patch.object(reply_bot, "dispatch_intent", fake_dispatch), \
+            patch.object(reply_bot, "answer_with_tools", fake_answer_with_tools), \
+            patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "record_history", lambda *a, **k: None):
+        ok = _run(reply_bot.maybe_answer_multi_task(
+            "cid", "邹京龙", "oid", "q", intent, time.monotonic() + 120, False))
+    return (f"ok={ok} handler={seen.get('handler_intent')} "
+            f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
+
+
+def _plan_ref_matrix() -> str:
+    """P0 黄金：上一步结构化字段必须能被 $1.字段 引用；引用不到必须留痕，不能静默丢弃。"""
+    with_fields = {"ok": True, "tool": "user_detail",
+                   "fields": {"姓名": "Carter（邹京龙）", "部门": "前端组"}}
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        if tool == "user_detail":
+            return ("姓名：Carter（邹京龙）\n部门：前端组", with_fields)
+        return ("查到 0 位成员", {"ok": True, "tool": tool, "fields": {}})
+
+    plan = {"need_tools": True, "goal": "g", "steps": [
+        {"tool": "user_detail", "args": {}, "purpose": "查本部门"},
+        {"tool": "search_contact",
+         "args": {"dept": "$1.部门", "role": "产品经理"}, "purpose": "按部门查岗位"},
+    ]}
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        resolved = _run(reply_bot._run_plan(
+            plan, "cid", "张三", "oid", time.monotonic() + 30, "问题"))
+
+    async def fake_run_no_dept(tool, args, ctx, timeout=None):
+        if tool == "user_detail":
+            return ("姓名：Carter（邹京龙）", {"ok": True, "tool": tool,
+                                              "fields": {"姓名": "Carter（邹京龙）"}})
+        return ("不该被调用", {"ok": True})
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run_no_dept):
+        skipped = _run(reply_bot._run_plan(
+            plan, "cid", "张三", "oid", time.monotonic() + 30, "问题"))
+    resolved_args = (resolved[1]["args"] if len(resolved) > 1 else {})
+    return (f"resolved={len(resolved)} dept={resolved_args.get('dept')} "
+            f"skipped={len(skipped)} marked={len(skipped) > 1 and skipped[1]['structured'] is None} "
+            f"note={'未执行' in str(skipped[1]['result']) if len(skipped) > 1 else False}")
+
+
+def _golden_model_error_answer() -> str:
+    """P0 黄金：模型链路故障必须给出可解释原因，并在冷却期内快速失败。"""
+    reply_bot._model_answer_fail_until.clear()
+    reply_bot._model_answer_fail_reason.clear()
+    before = reply_bot._model_answer_failed("chatX")
+    reply_bot._mark_answer_model_error("chatX", "模型连接中断")
+    after = reply_bot._model_answer_failed("chatX")
+    text = reply_bot.MODEL_ERROR_ANSWER.format(reason=after)
+    other = reply_bot._model_answer_failed("chatY")
+    reply_bot._model_answer_fail_until.clear()
+    reply_bot._model_answer_fail_reason.clear()
+    ok = (not before and after == "模型连接中断" and not other
+          and "模型连接中断" in text and "固定命令" in text)
+    return f"before={before!r} after={after!r} other={other!r} ok={ok}"
+
+
+def _model_error_notice_matrix() -> str:
+    """回归：本轮模型失败后，固定命令答复必须带「模型异常」说明且不重复。"""
+    token = reply_bot.MODEL_TURN_ERROR.set("")
+    plain = reply_bot._with_model_error_notice("本群共 5 人")
+    reply_bot.MODEL_TURN_ERROR.set("模型连接中断")
+    noticed = reply_bot._with_model_error_notice("本群共 5 人")
+    dup = reply_bot._with_model_error_notice("⚠️ 模型服务这次异常（模型连接中断）。")
+    rate = reply_bot._with_model_error_notice("模型额度暂时用尽（429 限流）。")
+    reply_bot.MODEL_TURN_ERROR.reset(token)
+    ok = ("说明" not in plain and "说明" in noticed
+          and "说明" not in dup and "说明" not in rate)
+    return f"plain={plain} noticed={'说明' in noticed} ok={ok}"
 
 
 def _fast_path_vector_blocks_wrong() -> str:
@@ -984,25 +1231,46 @@ def _fast_path_vector_blocks_wrong() -> str:
 
 
 def _fast_path_matrix() -> str:
-    """快路径门禁矩阵：vector 与 llm 同等受白名单约束，规则兜底保持 fail-open。"""
+    """快路径门禁矩阵（I5）：可信来源走白名单；不可信来源默认 deny。
+
+    例外只有两类：规则层可靠的固定命令（build / top_leader，allow），
+    以及原文必须命中特征才放行（product_link / redpacket，pattern）。
+    """
     cases = [
-        ("vector", "speaker_stats", "redpacket", "group", False),
-        ("vector", "speaker_stats", "whole_org", "group", False),
-        ("vector", "speaker_stats", "top_leader", "group", False),
-        ("vector", "redpacket", "redpacket", "group", True),
-        ("vector", "whole_org", "whole_org", "org", True),
-        ("vector", "redpacket", "redpacket", "org", False),
-        ("llm", "speaker_stats", "redpacket", "group", False),
-        ("llm", "redpacket", "redpacket", "group", True),
-        ("rule-fallback", "speaker_stats", "redpacket", "group", True),
-        ("", "speaker_stats", "redpacket", "group", True),
+        # (source, intent, name, scope, question, want)
+        ("vector", "speaker_stats", "redpacket", "group", "今天谁发言最多", False),
+        ("vector", "speaker_stats", "whole_org", "group", "今天谁发言最多", False),
+        ("vector", "speaker_stats", "top_leader", "group", "今天谁发言最多", False),
+        ("vector", "redpacket", "redpacket", "group", "今天谁发过红包", True),
+        ("vector", "redpacket", "redpacket", "org", "今天谁发过红包", False),
+        ("vector", "whole_org", "whole_org", "org", "全集团多少人", True),
+        ("llm", "speaker_stats", "redpacket", "group", "今天谁发言最多", False),
+        ("llm", "redpacket", "redpacket", "group", "今天谁发过红包", True),
+        # 不可信来源：红包必须原文提到才放行（2026-12-08 事故）
+        ("rule-fallback", "speaker_stats", "redpacket", "group", "今天谁发言最多", False),
+        ("rule-fallback", "role_members", "redpacket", "group",
+         "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌", False),
+        ("rule-fallback", "general", "redpacket", "group", "让邹京龙发个红包", True),
+        # 不可信来源：产品链接必须带索取动作
+        ("rule-fallback", "general", "product_link", "org", "这个原型图怎么实现", False),
+        ("rule-fallback", "general", "product_link", "org", "蓝湖链接发我", True),
+        # 不可信来源：固定命令按设计放行
+        ("rule-fallback", "general", "build", "org", "构建一下 develop", True),
+        ("rule-fallback", "leader", "top_leader", "org", "公司最大的领导是谁", True),
+        # 不可信来源：其余一律 deny
+        ("rule-fallback", "whole_org", "whole_org", "org", "全集团多少人", False),
+        ("rule-fallback", "general", "group_owner", "group", "群主是谁", False),
+        ("rule-fallback", "unspoken", "unspoken", "group", "谁没发言", False),
     ]
     bad = []
-    for src, it, name, scope, want in cases:
+    for src, it, name, scope, q, want in cases:
         got = reply_bot._model_allows_fast_path(
-            name, {"source": src, "intent": it}, scope)
+            name, {"source": src, "intent": it}, scope, q)
         if got != want:
-            bad.append(f"{src or '-'}/{it}/{name}/{scope}={got}!={want}")
+            bad.append(f"{src}/{it}/{name}/{scope}={got}!={want}")
+    # 没有意图决策时不允许确定性路径抢答
+    if reply_bot._model_allows_fast_path("redpacket", None, "group", "谁发过红包"):
+        bad.append("no_intent=allowed")
     return f"mismatch={len(bad)} {bad}"
 
 
@@ -1273,17 +1541,52 @@ def build_cases() -> list[Case]:
           "para_accepted=False", _embed_fallback_safe),
         C("rate_limit_daily_reset_wait", "reply_bot 层只做短冷却，长冷却会封停主模型",
           "fixed=True no_primary_block=True", _rate_limit_daily_reset),
-        C("gateway_backup_cooldown_isolated", "备用额度耗尽必须独立冷却且不牵连主模型",
-          "backup_cooling=True primary_cooling=False before=False",
-          _gateway_backup_cooldown, match="eq"),
-        C("gateway_backup_ordinary_short", "普通 429 备用模型仍走短冷却",
-          "cooling=True", _gateway_backup_reset_ignored),
+        C("gateway_single_model", "网关只有 SiliconFlow 单一 provider，已移除备用",
+          "model=deepseek-ai/DeepSeek-V4-Flash base=https://api.siliconflow.cn/v1 "
+          "has_backup=False",
+          _gateway_single_model, match="eq"),
+        C("gateway_thinking_body", "思考链必须显式走 extra_body 且默认关闭",
+          "default_off=True on=True off_body={'enable_thinking': False} "
+          "on_body={'enable_thinking': True}",
+          _gateway_thinking_body, match="eq"),
         C("rate_limit_ordinary_cooldown", "普通 429 仍按固定冷却，不受影响",
           "wait=60 expected=60", _rate_limit_ordinary, match="eq"),
         C("redpacket_gate_blocks_speaker_stats",
           "回归：问「谁发言最多」绝不能走红包快路径",
           "gate=False source=vector intent=speaker_stats", _redpacket_gate_live,
           match="eq"),
+        C("redpacket_worth_matrix", "P0 黄金：意图降级时红包快路径不得抢答无关问题",
+          "mismatch=0 []", _redpacket_worth_matrix, match="eq"),
+        C("rest_clause_matrix", "P0 黄金：查人快路径不得吞掉同句其它诉求（含空格分隔）",
+          "mismatch=0 []", _rest_clause_matrix, match="eq"),
+        C("model_error_notice", "P0 黄金：模型失败后固定命令答复必须带模型异常说明",
+          "plain=本群共 5 人 noticed=True ok=True", _model_error_notice_matrix,
+          match="eq"),
+        C("intent_warm_prefix", "意图缓存预热的前缀必须与真实调用同源且极低成本",
+          "sent=True same_head=True max_tokens=8 system_set=True",
+          _intent_warm_prefix, match="eq"),
+        C("answer_eval_selftest", "P0 黄金：答案级判分器能抓跑题/漏答/编造且不误判",
+          "ok=True problems=[]", _answer_eval_selftest, match="eq"),
+        C("capture_match", "P0 黄金：真实答复按问题匹配用例并取最新",
+          "ok=True ids=['a', 'b']", _capture_match_matrix, match="eq"),
+        C("golden_multi_task_split", "P0 黄金：编号多问必须拆分，单问不得被拆",
+          "split=3 single=0 has_guard=True tasks=['查一下产品经理名单', '根据姓氏写一首歌']",
+          _golden_multi_task_split, match="eq"),
+        C("golden_subtask_routing",
+          "P0 黄金：多任务子问题必须还原成有确定性 handler 的意图，槽位不得乱继承",
+          "first=role_members slots=['dept', 'role'] second=None third=None",
+          _golden_subtask_routing, match="eq"),
+        C("golden_multi_task_routes_subtask",
+          "P0 黄金：多任务里可确定性回答的子问题不得交给通用规划器",
+          "ok=True handler=role_members planner=True sent=4",
+          _golden_multi_task_routes_subtask, match="eq"),
+        C("plan_ref_matrix",
+          "P0 黄金：上一步结构化字段可被引用；引用不到必须留痕，不得静默丢弃",
+          "resolved=2 dept=前端组 skipped=2 marked=True note=True",
+          _plan_ref_matrix, match="eq"),
+        C("golden_model_error_answer", "P0 黄金：模型故障必须可解释且按群短熔断",
+          "before='' after='模型连接中断' other='' ok=True",
+          _golden_model_error_answer, match="eq"),
         C("fast_path_vector_blocks_wrong",
           "向量层意图不得放行白名单不匹配的快路径",
           "blocked=['group_owner', 'redpacket', 'top_leader', 'unspoken', 'whole_org']",

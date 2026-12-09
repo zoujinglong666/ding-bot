@@ -19,6 +19,7 @@ from openai import AsyncOpenAI
 
 from agent_core.triggers import TRIGGER_CLOCK, emit_trigger
 from agent_core.dreaming import dream
+from agent_core.state_paths import state_path
 from memory_store import MemoryStore
 import model_gateway
 
@@ -68,7 +69,7 @@ AGNES_BASE_URL = model_gateway.primary_base()
 AGNES_MODEL = model_gateway.primary_model()
 
 ai_client = AsyncOpenAI(
-    api_key=os.getenv("AGNES_API_KEY"), base_url=AGNES_BASE_URL
+    api_key=model_gateway.api_key(), base_url=AGNES_BASE_URL
 )
 
 
@@ -418,9 +419,7 @@ async def push_health_report(hours: float | None = None) -> bool:
 
 def run_dream() -> None:
     """离线巩固长期记忆；失败不影响定时推送主循环。"""
-    db = os.getenv(
-        "MEMORY_DB_PATH",
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.sqlite"))
+    db = str(state_path("memory.sqlite", "MEMORY_DB_PATH"))
     store = MemoryStore(db)
     try:
         report = dream(store, os.getenv("MEMORY_NAMESPACE", "").strip())

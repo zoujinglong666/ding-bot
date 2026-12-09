@@ -12,14 +12,17 @@ import json
 import os
 import queue
 import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 import contextlib
 
+from agent_core.state_paths import state_path
+
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = Path(os.getenv("AGENT_LOG_DB", str(ROOT / "agent_logs.sqlite")))
+DB_PATH = state_path("agent_logs.sqlite", "AGENT_LOG_DB")
 
 _LOCK = threading.RLock()
 _INITIALIZED = False
@@ -209,16 +212,46 @@ def _ensure_worker() -> None:
         atexit.register(flush)
 
 
+def _write_sync(kind: str, payload) -> bool:
+    """队列满时的同步兜底写入；用原始 stderr，避免再次进入被包装的 print。"""
+    writer = _WRITERS.get(kind)
+    if writer is None:
+        return False
+    conn: sqlite3.Connection | None = None
+    try:
+        with _LOCK:
+            conn = _connect()
+            writer(conn, payload)
+            conn.commit()
+        return True
+    except Exception as exc:  # noqa: BLE001 日志失败不能影响业务主流程
+        sys.__stderr__.write(f"[LOG] 同步写入失败({kind}): {type(exc).__name__}: {exc}\n")
+        return False
+    finally:
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+
+
 def _enqueue(kind: str, payload) -> None:
-    """入队即返回：不阻塞事件循环。队列积压超限时丢弃 console 行。"""
+    """入队即返回；队列满时控制台可丢，事件/审计/trace 同步落库。"""
     global _PENDING
+    # 2026-12-08 修复：把告警移出锁，并对非 console 日志同步落库。
+    # 原因：旧实现在持有非重入 _PENDING_LOCK 时调用 print，而 SQLite stdout
+    # 包装会把 print 再次送入 _enqueue，造成重入死锁；同时队列满时连审计
+    # 和 Journal 都会丢弃，与“事件/审计不可丢”的设计承诺矛盾。
     with _PENDING_LOCK:
-        if _PENDING >= _QUEUE_MAX:
-            if kind == "console":
-                return  # 控制台日志可丢，事件/审计不可丢
-            print(f"[LOG] 队列积压 {_PENDING} 条，丢弃 {kind}")
+        full = _PENDING >= _QUEUE_MAX
+        if not full:
+            _PENDING += 1
+    if full:
+        if kind == "console":
             return
-        _PENDING += 1
+        if _write_sync(kind, payload):
+            sys.__stderr__.write(f"[LOG] 队列积压，{kind} 已同步落库\n")
+        else:
+            sys.__stderr__.write(f"[LOG] 队列积压且同步落库失败，丢弃 {kind}\n")
+        return
     _ensure_worker()
     _QUEUE.put((kind, payload))
 

@@ -47,7 +47,8 @@ class TestCoerceIntentName(unittest.TestCase):
         cases = {
             "persona": "person_profile",
             "personal_profile": "person_profile",
-            "chat_profile": "person_profile",
+            # 2026-12-08：群聊画像归入闲聊域，旧意图名仍兼容到 chitchat。
+            "chat_profile": "chitchat",
             "user_profile": "person_profile",
             "wether_search": "web_search",
             "search_web": "web_search",

@@ -31,6 +31,7 @@ load_dotenv(override=True)
 
 from group_config import CONFIG_SOURCE, GROUP_CONFIGS
 from agent_core import log_store
+from agent_core.state_paths import state_path
 from agent_core.constraints import RUNTIME_CONSTRAINTS
 from agent_core.common.text import clean_sender
 from agent_core import affect as affect_store
@@ -41,6 +42,7 @@ from agent_core import speak_gate as speak_gate_mod
 from agent_core.code_sandbox import CalculationError, run as run_calculation
 from agent_core.content_semantics import ContentSemantics, analyze_content
 from agent_core.context import compact_history
+from agent_core.delivery.coverage import resolve_gaps as resolve_coverage_gaps
 from agent_core.delivery.render import (
     clean_image_prompts as render_clean_image_prompts,
     ensure_answer_complete as render_ensure_answer_complete,
@@ -82,15 +84,9 @@ from agent_core.verifier import redact_unsupported, verify_answer_evidence
 from agent_core.confidence import calibrate as calibrate_intent
 from agent_core.semantic_router import route as semantic_route
 from agent_core.semantic_router import warmup as semantic_router_warmup
-from agent_core.intent_source import is_trusted_source
 from agent_core.jev import jev_choice
 from agent_core.preprocess import (
     PERMISSION_HINT, normalize_slots, permission_denied, strip_mentions)
-
-# 产品链接快路径：关键词门槛（沿用 product_links 的关键词）+ 索取动作门槛
-_PRODUCT_LINK_ASK_RE = re.compile(r"(蓝湖|lanhu|产品链接|设计稿|原型)", re.I)
-_PRODUCT_LINK_FETCH_RE = re.compile(
-    r"(链接|地址|网址|url|发我|给我|在哪|在哪里|有吗|是多少|是什么)", re.I)
 
 # 意图标签：路由澄清卡片上给用户看的中文选项
 _INTENT_LABELS = {
@@ -270,6 +266,14 @@ from agent_intent import (
 from agent_planning import (
     PLANNER_SYSTEM, PLANNER_TOOL_HINTS,
 )
+from agent_core.casual_chat import (
+    CASUAL_MODE_PERSONA, PERSONA_RE, PERSONA_SOURCE_RE,
+    detect_casual_mode, persona_target,
+)
+from agent_core.query_fragments import format_for_llm
+from agent_core.intent_contract import (
+    GATED_INTENTS, ROUTE_ALIASES, apply_intent_contract, decide_gate, route_intent,
+)
 from agent_core.intent_exemplars import format_exemplars
 from chat_analytics_tools import (
     CORRECTION_RE as CHAT_CORRECTION_RE, QUESTION_RE as MENTION_QUESTION_RE,
@@ -283,7 +287,7 @@ from chat_tools import (
 )
 from directory_tools import (
     _dept_children,
-    _dept_member_count, _find_role_members_in_dept, _format_contact_lines, _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _search_people_by_title, _tool_search_contact, _tool_user_detail,
+    _dept_member_count, _find_role_members_in_dept, _format_contact_lines, _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _resolve_dept_target, _search_people_by_title, _tool_search_contact, _tool_user_detail,
     get_dept_leaders,
 )
 from document_tools import (
@@ -299,14 +303,17 @@ from dws_client import (
     run_dws_json, same_group,
 )
 from media_tools import (
-    AGNES_ROOT, IMAGE_TAG, MAX_INBOUND_IMAGE,
-    VIDEO_MODEL, VIDEO_TAG, _agnes_headers, _create_video_task, generate_image, send_video_file,
+    AGNES_ROOT, IMAGE_FAIL_CONTENT, IMAGE_FAIL_EMPTY, IMAGE_FAIL_NETWORK,
+    IMAGE_TAG, MAX_INBOUND_IMAGE,
+    VIDEO_MODEL, VIDEO_TAG, _agnes_headers, _create_video_task, generate_image,
+    generate_image_ex, send_video_file,
 )
 from message_delivery import (
     EXTRA_GROUP_DELIVERIES, ROBOT_SECRET, ROBOT_WEBHOOK,
     bind_send_scope, forget_scope, reset_send_scope, scope_has_sent,
     send_action_card, send_reply,
 )
+import dm_entry
 from model_gateway import DualModelClient, primary_model
 from office_tools import (
     _tool_approval_detail,
@@ -327,7 +334,7 @@ from product_links import (
 from tool_evidence import (
     NO_EVIDENCE_ANSWER, TOOL_GUARD_PREFIX, _DM_ROLE_RE, _chat_query_keyword,
     _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
-    _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line,
+    _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line, _unresolved_refs,
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
     _render_leader_answer, _render_structured_obs, _resolve_args,
     _strip_guard, _strip_uid, _structured_obs, _tool_failed,
@@ -476,6 +483,15 @@ _model_block_by_chat: dict[str, float] = {}  # 按群冷却：一群限流不再
 # 429 降级统一话术：固定命令仍可用，纯问答等冷却结束
 RATE_LIMIT_ANSWER = ("模型额度暂时用尽（429 限流）。构建、查构建日志等固定命令仍可用；"
                      "纯问答大约 1 分钟后恢复，或升级套餐/更换 API Key 🙏")
+# 回答模型硬故障（超时/连接中断，非 429）统一话术：
+# 这类问题必须模型作答，模型不可达时必须明确告知，不能拿降级结果冒充答案（2026-12-08 红包事故）。
+MODEL_ERROR_ANSWER = ("⚠️ 这个问题需要模型来答，但模型服务这次异常（{reason}）。"
+                      "为了不给你一个错误答案，我先停在这里，稍后再 @ 我一次试试；"
+                      "查群成员、构建状态这类固定命令不受影响 🙏")
+# 回答模型故障后的按群短冷却：模型已不可达时继续干等 60s 只会更糟，先直接说明。
+MODEL_ERROR_COOLDOWN = int(os.getenv("MODEL_ERROR_COOLDOWN_SECONDS", "20"))
+_model_answer_fail_until: dict[str, float] = {}
+_model_answer_fail_reason: dict[str, str] = {}
 
 
 def _is_rate_limit(exc: Exception) -> bool:
@@ -483,12 +499,76 @@ def _is_rate_limit(exc: Exception) -> bool:
     return "429" in s or "rate limit" in s
 
 
+def _model_error_brief(exc: Exception) -> str:
+    """把模型异常压缩成一句用户能懂的原因。"""
+    if _is_rate_limit(exc):
+        return "接口限流(429)"
+    name = type(exc).__name__
+    if "Timeout" in name or "timeout" in name.lower():
+        return "模型响应超时"
+    if "Connection" in name:
+        return "模型连接中断"
+    if "RateLimit" in name or "Quota" in name:
+        return "模型额度受限"
+    return f"模型调用失败（{name}）"
+
+
+def _looks_like_model_error(exc: Exception) -> bool:
+    """粗判异常是否来自模型链路（网络/超时/网关），用于决定是否说「模型异常」。"""
+    if _is_rate_limit(exc) or isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    name = type(exc).__name__
+    if any(t in name for t in ("APIConnection", "APIError", "APITimeout",
+                               "RateLimit", "Timeout", "Connection")):
+        return True
+    s = str(exc or "").lower()
+    return any(k in s for k in ("connection error", "timed out", "timeout", "rate limit"))
+
+
+def _mark_answer_model_error(chat_id: str, reason: str) -> None:
+    """记录回答模型故障，进入按群短冷却（429 由 _model_block_by_chat 单独处理）。"""
+    key = chat_id or ""
+    _model_answer_fail_until[key] = time.time() + MODEL_ERROR_COOLDOWN
+    _model_answer_fail_reason[key] = reason
+    now = time.time()
+    for k in [k for k, v in _model_answer_fail_until.items() if v <= now]:
+        _model_answer_fail_until.pop(k, None)
+        _model_answer_fail_reason.pop(k, None)
+
+
+def _model_answer_failed(chat_id: str = "") -> str:
+    """回答模型仍在短冷却中则返回异常原因，否则空串。"""
+    key = chat_id or ""
+    until = _model_answer_fail_until.get(key, 0.0)
+    if until <= time.time():
+        _model_answer_fail_until.pop(key, None)
+        return ""
+    return _model_answer_fail_reason.get(key) or "模型无响应"
+
+
+def _with_model_error_notice(answer: str) -> str:
+    """本轮模型失败过、答复来自固定命令时，补一句说明。
+
+    目的：让用户区分「模型正常作答」与「模型挂了，这里只是固定查询结果」，
+    避免把降级结果当成模型给的答案（2026-12-08 答非所问事故的次生问题）。
+    """
+    text = str(answer or "")
+    reason = MODEL_TURN_ERROR.get()
+    if not reason or not text.strip():
+        return text
+    if "模型服务这次异常" in text or "429 限流" in text:
+        return text
+    return (text.rstrip()
+            + f"\n\n（说明：本轮模型服务异常（{reason}），以上是固定命令查到的结果，"
+              "没经过模型理解与改写，可能答不全。）")
+
+
 def _rate_limit_wait_seconds(exc: Exception) -> int:
     """429 冷却时长。
 
-    主/备模型的独立冷却（含备用模型每日额度耗尽后的长冷却）由 model_gateway
-    负责。此处只做整体短冷却保护：此前在这里读 X-RateLimit-Reset 等到 6h，
-    会把主模型一起封停（实测 7204s 主模型不可用）。
+    现在只有一个模型（GLM-4.7-Flash），不存在跨 provider 切换，429 一律按
+    整体短冷却处理并如实告知用户。此前读 X-RateLimit-Reset 等到 6h，
+    会让模型整天不可用（实测 7204s）。
     """
     return MODEL_COOLDOWN
 
@@ -514,6 +594,11 @@ def _note_model_error(exc: Exception, chat_id: str = "") -> None:
             print(f"[MODEL] 触发限流(429)，全局暂停模型调用 {wait}s | {detail}")
         return
     print(f"[MODEL] 模型异常 | {detail}")
+    # 记到本轮上下文：后续若走固定命令兜底，答复末尾会补一句「模型异常」说明
+    reason = _model_error_brief(exc)
+    if not MODEL_TURN_ERROR.get():
+        MODEL_TURN_ERROR.set(reason)
+    _trace_set("model_error", reason)
 
 
 def _model_blocked(chat_id: str = "") -> bool:
@@ -547,6 +632,32 @@ METRICS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "metrics
 HEALTH_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "health.json")
 TRACE_ID: contextvars.ContextVar[str] = contextvars.ContextVar("trace_id", default="-")
 TRACE_DATA: contextvars.ContextVar[dict] = contextvars.ContextVar("trace_data", default={})
+# 本轮模型是否失败过（非 429，如超时/连接中断）：为空表示没失败。
+# 用于在「固定命令兜底答复」后补一句模型异常说明，避免用户把降级结果当成正常作答。
+MODEL_TURN_ERROR: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "model_turn_error", default="")
+# 本轮最终外发文案：评测取样用（turn.answered）。业务逻辑不得读它做决策。
+TURN_ANSWER: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "turn_answer", default="")
+# 评测取样开关与截断长度：评测需要「问题原文 + 答复原文」，此前日志只有长度与哈希，
+# 导致答案级评测只能靠手工粘贴。默认开启，可用 EVAL_CAPTURE=0 关闭。
+EVAL_CAPTURE = os.getenv("EVAL_CAPTURE", "1") != "0"
+EVAL_CAPTURE_CHARS = int(os.getenv("EVAL_CAPTURE_CHARS", "1200"))
+
+# 评测取样：所有外发文案在统一包装层记录一次（compose 单出口落地前的唯一记录点）。
+# 注意：这只是观测，不参与任何判断；禁止在此处做业务分支。
+_RAW_SEND_REPLY = send_reply
+
+
+async def _recording_send_reply(chat_id, text="", *args, **kwargs):
+    try:
+        TURN_ANSWER.set(str(text or ""))
+    except Exception:
+        pass
+    return await _RAW_SEND_REPLY(chat_id, text, *args, **kwargs)
+
+
+send_reply = _recording_send_reply
 # 主动发言路径标记：Supply/ReAct 工具统一从这里判定，禁止私聊与一切写操作
 PROACTIVE_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar("proactive", default=False)
 PROACTIVE_ENABLED = os.getenv("PROACTIVE_ENABLED", "1") != "0"
@@ -683,6 +794,49 @@ def _write_health() -> None:
         print(f"[HEALTH] 写入失败: {e}")
 
 
+INTENT_WARM_INTERVAL = float(os.getenv("INTENT_WARM_INTERVAL", "240"))
+
+
+async def _intent_warm_once() -> bool:
+    """空跑一次意图 prompt，把静态前缀留在供应商缓存里（max_tokens=8，成本极低）。"""
+    if _model_blocked(""):
+        return False
+    actions_text, constraints_text = _intent_static_head()
+    head = (f"# available_actions\n{actions_text}\n\n"
+            f"# constraints\n{constraints_text}\n\n")
+    await asyncio.wait_for(
+        ai_client.chat.completions.create(
+            model=AGNES_MODEL,
+            messages=[
+                {"role": "system", "content": INTENT_SYSTEM_PROMPT},
+                {"role": "user",
+                 "content": head + "# current_input\n（缓存预热，无需回答）\n"},
+            ],
+            temperature=0.0, max_tokens=8,
+        ), timeout=25)
+    return True
+
+
+async def _intent_warm_loop() -> None:
+    """周期性预热意图 prompt 的静态前缀缓存。
+
+    意图 prompt 约 5.6k tokens（系统提示 + 工具清单 + 约束）。供应商按前缀缓存，
+    但缓存过期后的首个真实请求要全额重算：实测冷启动 11.6s、命中后 4.8s。
+    按 INTENT_WARM_INTERVAL 秒（默认 240，设 0 关闭）空跑一次，把静态前缀留在缓存里，
+    用户那条消息就不用替缓存过期买单。
+    """
+    if INTENT_WARM_INTERVAL <= 0:
+        return
+    await asyncio.sleep(min(30.0, INTENT_WARM_INTERVAL))
+    while True:
+        try:
+            if await _intent_warm_once():
+                print("[INTENT] 前缀缓存预热完成")
+        except Exception as e:
+            print(f"[INTENT] 预热跳过: {type(e).__name__}: {str(e)[:60]}")
+        await asyncio.sleep(max(30.0, INTENT_WARM_INTERVAL))
+
+
 async def _health_loop() -> None:
     while True:
         _write_health()
@@ -695,7 +849,7 @@ _IMPL_REFUSAL = "这个我不方便透露哈，可以问我能帮你做什么。
 
 
 histories: dict[tuple[str, str], deque] = {}
-HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "histories.json")
+HISTORY_FILE = str(state_path("histories.json", "AGENT_HISTORY_FILE"))
 HISTORY_MAX_KEYS = int(os.getenv("HISTORY_MAX_KEYS", "200"))
 # 落盘改为「标脏 + 后台合并写」：原来每问一答都同步序列化全部会话，既阻塞
 # 事件循环又随会话数放大。现在只在内存里追加，由后台协程按间隔合并落盘。
@@ -798,6 +952,10 @@ SEEN_MAX = 2000  # 去重窗口：按 FIFO 淘汰，避免整体 clear 后重放
 V2_TASK_FLOW_ENABLED = os.getenv("V2_TASK_FLOW_ENABLED", "1") != "0"
 V2_POLICY_ROUTER_ENABLED = os.getenv("V2_POLICY_ROUTER_ENABLED", "1") != "0"
 V2_OUTBOX_ENABLED = os.getenv("V2_OUTBOX_ENABLED", "1") != "0"
+# 2026-12-08 修复：幂等键带时间桶，避免同内容合法重试被永久拦截。
+# 原因：旧键只由正文决定，用户过一段时间再次发送完全相同请求也会被拒绝。
+OUTBOX_DEDUPE_WINDOW_SECONDS = max(
+    1, int(os.getenv("OUTBOX_DEDUPE_WINDOW_SECONDS", "120") or 120))
 V2_OUTBOX_RECONCILE_SECONDS = max(60, int(os.getenv("V2_OUTBOX_RECONCILE_SECONDS", "300") or 300))
 V2_MULTI_IMAGE_ENABLED = os.getenv("V2_MULTI_IMAGE_ENABLED", "1") != "0"
 v2_task_store = TaskStore()
@@ -810,9 +968,7 @@ def get_memory() -> MemoryStore:
     """懒加载 SQLite 记忆库；路径可用 MEMORY_DB_PATH 覆盖"""
     global _MEMORY_STORE
     if _MEMORY_STORE is None:
-        path = os.getenv(
-            "MEMORY_DB_PATH",
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.sqlite"))
+        path = str(state_path("memory.sqlite", "MEMORY_DB_PATH"))
         _MEMORY_STORE = MemoryStore(path)
         print(f"[MEMORY] 长期记忆库: {path}")
     return _MEMORY_STORE
@@ -1924,10 +2080,12 @@ WRITE_TOOLS = {
     "create_calendar_event", "set_reminder", "handle_approval",
     "submit_leave", "memory_save",
 }
-# 主动路径（无人 @ 的自主触发）唯一仍硬拒的「涉及隐私」工具：私聊。
-# send_dm 把内容点对点发到群外，既涉及对方隐私，也违反「只在群里回答」的红线。
-# 其余工具（含所有其他写操作）在主动路径全部开放，但仍受 OWNER_ONLY_TOOLS 身份门控。
-PRIVACY_TOOLS = {"send_dm"}
+# 主动路径（无人 @ 的自主触发）硬拒的「涉及隐私」工具。
+# send_dm 把内容点对点发到群外，既涉及对方隐私，也违反「只在群里回答」的红线；
+# submit_leave 会带出假期类型/时间/事由/代理人，群里展示等于全公司广播，
+# 因此同样归入隐私工具（管理员也只在私聊入口执行，见 tool_denied 的会话校验）。
+# 其余工具（含所有其他写操作）在主动路径仍受 OWNER_ONLY_TOOLS 身份门控。
+PRIVACY_TOOLS = {"send_dm", "submit_leave"}
 # 写操作幂等：短时间内相同内容的重复调用直接忽略，防止重试导致重复私聊/重复构建
 WRITE_DEDUP_SECONDS = int(os.getenv("WRITE_DEDUP_SECONDS", "120"))
 _WRITE_SEEN: dict[str, float] = {}
@@ -2014,13 +2172,20 @@ def _self_names(ctx: dict) -> set[str]:
 def tool_denied(name: str, args: dict, ctx: dict) -> str:
     """权限分级：非管理员只能查公开通讯录、本群消息和自己的档案。
 
-    主动发言路径（无人 @ 的自主触发）只硬拒「涉及隐私」的工具（当前仅 send_dm 私聊）：
-    私聊把内容点对点发到群外，违反「只在群里回答」的红线，机制级禁止，不依赖提示词。
+    主动发言路径（无人 @ 的自主触发）硬拒「涉及隐私」的工具（私聊/请假）：
+    私聊把内容点对点发到群外、请假会把假期细节广播给全群，都违反「只在群里回答
+    公开问题」的红线，机制级禁止，不依赖提示词。
     其余工具（含建待办/建日程/触发构建/审批/记忆写入/群发消息等）在主动路径全部开放，
     但仍受下面的 OWNER_ONLY_TOOLS 身份门控——管理员才可用，普通成员照样被拒。
     """
     if PROACTIVE_CTX.get() and name in PRIVACY_TOOLS:
-        return "主动发言不允许发私聊（涉及隐私、内容发到群外），本轮已忽略。"
+        return "主动发言不允许执行隐私操作（私聊/请假等），本轮已忽略。"
+    # 请假是隐私操作：群里不出方案、不提交，只允许在管理员私聊控制台执行。
+    # 规则快路径已经把群里的请假转到私聊，这里是模型路径的兜底（双保险）。
+    if (name == "submit_leave" and dm_entry.entry_enabled()
+            and not dm_entry.is_direct(str(ctx.get("chat_id") or ""))):
+        return ("请假只在管理员私聊入口处理（群里不展示假期类型/时间/事由）。"
+                "请在和自己的聊天窗口里用 / 开头再说一次。")
     if is_admin(str(ctx.get("sender_id") or ""), str(ctx.get("sender") or "")):
         return ""
     if name in OWNER_ONLY_TOOLS:
@@ -2255,21 +2420,6 @@ def _clarify_slot_free(chat_id: str, evt: dict) -> bool:
     return False
 
 
-def _product_link_worth_answer(question: str, intent: dict | None) -> bool:
-    """产品链接快路径的额外门槛：只在「确实在索取链接」时放行。
-
-    此前只靠关键词（蓝湖|lanhu|产品链接|设计稿|原型）短路，
-    「这个原型图怎么实现」这种问实现方式的问题会被抢答成链接列表。
-    规则：可信意图来源按白名单判断；不可信来源必须有明确索取动作。
-    """
-    q = str(question or "")
-    if not _PRODUCT_LINK_ASK_RE.search(q):
-        return False
-    if is_trusted_source((intent or {}).get("source")):
-        return True
-    return bool(_PRODUCT_LINK_FETCH_RE.search(q))
-
-
 def _apply_role_count_guard(question: str, intent: dict) -> dict:
     """「数量 + [男/女] + 岗位」必须判 role_members，不能被 whole_org/general 吞掉。
 
@@ -2336,6 +2486,18 @@ def _intent_from_route(question: str, vr: dict) -> dict:
         "source": "vector",
         "route_backend": backend,
     }
+
+
+def _safe_log_text(chat_id: str, text: str) -> str:
+    """私聊内容只落脱敏摘要，不把请假详情写入控制台日志/历史。
+
+    2026-12-08 修复：私聊文本统一脱敏。
+    原因：虽然私聊不再发群，但病假日期、事由、代理人等仍会明文进入
+    SQLite console_logs 和 histories.json，形成另一种本地隐私泄漏。
+    """
+    if dm_entry.is_direct(chat_id):
+        return "（私聊内容已脱敏）"
+    return str(text or "")
 
 
 def _intent_actionable(intent: dict) -> bool:
@@ -3132,7 +3294,18 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
             continue
         args = _resolve_args(step.get("args") or {}, artifacts)
         if _has_unresolved(args):
-            print(f"[PLAN] 跳过步骤{i + 1} {tool}：上一步未返回可引用的 ID")
+            # 之前这里是静默 break：模型只拿到残缺证据，就把「这一项没查」当成
+            # 「这一项不存在」（2026-12-08「前端组没有产品经理」）。未执行的步骤
+            # 必须留下记录并交给回答阶段如实说明，不能悄悄消失（I4）。
+            refs = _unresolved_refs(args)
+            print(f"[PLAN] 步骤{i + 1} {tool} 缺前序结果 {refs}，标记为未执行")
+            observations.append({
+                "step": i + 1, "tool": tool, "args": args,
+                "purpose": step.get("purpose", ""),
+                "result": ("（该步骤未执行：上一步结果里没有可引用的 "
+                           + "、".join(refs) + "；这一项数据尚未查证）"),
+                "structured": None,
+            })
             break
         obs, struct = await run_tool_structured(
             tool, args,
@@ -3142,7 +3315,7 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
         observations.append({"step": i + 1, "tool": tool, "args": args,
                              "purpose": step.get("purpose", ""),
                              "result": obs, "structured": struct})
-        artifacts.append(_extract_artifacts(obs))
+        artifacts.append(_extract_artifacts(obs, struct))
         print(f"[PLAN] 执行 {i + 1}/{len(plan.get('steps') or [])} {tool} -> {obs[:80]}")
         if not struct:
             break  # 失败/未找到：让 ReAct 换工具或参数重试
@@ -3325,10 +3498,11 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
         text = await _ensure_full_itinerary(question, text, deadline)
         return text
 
-    async def _call_answer_model(extra_user: str = ""):
+    async def _call_answer_model(extra_user: str = "") -> tuple[str | None, str]:
+        """调用回答模型：返回 (文本, 异常简述)。文本为空表示模型没答出来。"""
         remaining = _remaining(deadline)
         if remaining <= 5:
-            return None
+            return None, ""
         mmsgs = messages + ([{"role": "user", "content": extra_user}] if extra_user else [])
         try:
             text = await _langchain_text(
@@ -3347,8 +3521,18 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                 text = resp.choices[0].message.content or ""
         except TimeoutError:
             print("[WARN] LLM 调用超时")
-            return None
-        return (text or "").strip()
+            reason = "模型响应超时"
+            _mark_answer_model_error(chat_id, reason)
+            return None, reason
+        except Exception as e:
+            # 连接中断/网关 5xx 此前会一路抛到最外层变成「AI 开小差」，
+            # 用户看不出是模型挂了；这里统一记成可解释的原因并进入短冷却。
+            _note_model_error(e, chat_id)
+            reason = _model_error_brief(e)
+            print(f"[WARN] 回答模型异常: {type(e).__name__}: {e} → {reason}")
+            _mark_answer_model_error(chat_id, reason)
+            return None, reason
+        return (text or "").strip(), ""
 
     force_retried = False
     nudged = False
@@ -3364,8 +3548,15 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
             _trace_add("rate_limited")
             return await rate_limit_fallback(
                 chat_id, sender, question, sender_id, bool(admin)), tool_used
-        text = await _call_answer_model()
+        # 回答模型刚失败过：不再空等一整次 60s 超时，直接明确告知模型异常
+        fail_reason = _model_answer_failed(chat_id)
+        if fail_reason:
+            _trace_set("model_error", fail_reason)
+            return MODEL_ERROR_ANSWER.format(reason=fail_reason), tool_used
+        text, model_err = await _call_answer_model()
         if text is None:
+            if model_err:
+                return MODEL_ERROR_ANSWER.format(reason=model_err), tool_used
             return "这个问题处理超时了，换个问法再 @ 我试试 🙏", tool_used
         # 工具标记可能在正文中间（LLM 先说话再输出标记），全文检索第一个 [TOOL]；JSON 可能跨行
         m = re.search(r"\[TOOL\]\s*(\w+)\s*(\{.*)?", text, re.S)
@@ -3431,11 +3622,13 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
             "检索轮次已用完。现在必须只根据上面已经获得的工具结果直接回答用户的问题，"
             "禁止再输出 [TOOL]，也不要说「多轮检索后仍没有解决」。"
             "信息足够就给出简洁结论和真实文件路径/关键参数；确实缺什么才明说缺什么。")
-        final_text = await _call_answer_model(strict_prompt)
+        final_text, final_err = await _call_answer_model(strict_prompt)
         if final_text:
             final_text = re.split(r"\[TOOL\]", final_text, maxsplit=1)[0].strip()
             if final_text:
                 return await _finalize_text(final_text), tool_used
+        if final_err:
+            return MODEL_ERROR_ANSWER.format(reason=final_err), tool_used
     return "这个问题多轮检索后仍没有解决，换个问法再试试 🙏", tool_used
 
 
@@ -3449,6 +3642,18 @@ def record_history(chat_id: str, q: str, a: str, sender: str = ""):
     hist.append((q, a))
     _trim_histories()
     _HISTORY_DIRTY = True
+
+
+# 入站图片的视觉提示词：请假单/审批单/证件/证明截图必须能逐字段读出，
+# 一句泛描述会让「照着这张单子填请假」完全失效。
+_INBOUND_IMAGE_PROMPT = (
+    "读取这张图片。若它是表单、审批单、请假单、证件、证明、病历或表格截图，"
+    "按「字段：值」逐行列出关键字段（如 请假类型、开始时间、结束时间、时长、"
+    "请假事由、部门、职位、职务代理人），并明确写出图中是否还有内嵌的图片/"
+    "附件缩略图；否则简要客观描述（150字内）。总长不超过400字。"
+)
+# 与 _INBOUND_IMAGE_PROMPT 的 400 字上限对齐，避免描述末尾的附件信息被截掉。
+_IMG_DESC_MAX = 400
 
 
 async def describe_inbound_image(evt: dict) -> str | None:
@@ -3503,7 +3708,7 @@ async def describe_inbound_image(evt: dict) -> str | None:
             str(evt.get("sender") or ""))
         b64 = b64lib.b64encode(data).decode()
         content = [
-            {"type": "text", "text": "简要客观描述这张图片的内容（150字内，突出文字/表格/人物/关键信息）"},
+            {"type": "text", "text": _INBOUND_IMAGE_PROMPT},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
         ]
         text = await _langchain_text(
@@ -3616,6 +3821,57 @@ async def generate_and_send_video(chat_id: str, sender: str, prompt: str):
     await _wait_and_send_video(chat_id, sender, video_id, prompt, seconds)
 
 
+def _subtask_slots(intent: dict, task: str) -> dict:
+    """子问题能继承的槽位：只保留「取值原样出现在这句话里」的那些。
+
+    父意图的 slots 描述的是整条消息里某一个诉求（例：role=产品经理、dept=我们部门）。
+    直接整包下发给每个子问题，会把「再查一下运维名单」也按产品经理去查；因此只继承
+    与当前子问题文本自洽的槽位，其余交给该子问题自己的判定。
+    """
+    src = intent.get("slots") if isinstance(intent.get("slots"), dict) else {}
+    out: dict = {}
+    for k, v in src.items():
+        if isinstance(v, (list, tuple, dict)):
+            continue
+        val = str(v if v is not None else "").strip()
+        if val and len(val) <= 40 and val in task:
+            out[k] = v
+    return out
+
+
+def _subtask_routing_intent(intent: dict, task: str, idx: int) -> dict | None:
+    """把子问题还原成一个「有确定性 handler 的意图」，没有就返回 None。
+
+    多任务此前把每个子问题直接丢给通用规划器，等于绕过了确定性能力：
+    「我们部门的产品经理分别是哪几个」本该由 role_members handler 回答
+    （它知道「我们部门」= 提问者部门并逐级上查），结果被规划成
+    user_detail + search_contact，后一步因参数引用不到而丢弃，模型只剩
+    「前端组」一个事实，于是答成「前端组没有产品经理」。
+    子问题本来就是一条独立问题，必须和其它问题走同一套路由。
+    """
+    subs = intent.get("sub_intents") if isinstance(intent.get("sub_intents"), list) else []
+    name = ""
+    if 1 <= idx <= len(subs) and isinstance(subs[idx - 1], dict):
+        name = str(subs[idx - 1].get("intent") or "")
+    if not has_deterministic_handler(name):
+        # 模型没给子意图时，用规则层（同步、无模型调用）的判断补位；仍然只认
+        # 「注册表里确实有 handler」的意图，不新增任何关键词判断。
+        name = str(classify_intent(task).get("intent") or "")
+    if not has_deterministic_handler(name):
+        return None
+    slots = _subtask_slots(intent, task)
+    if not slots:
+        # 没有可继承的槽位，handler 拿不到查询条件，交给通用链路反而更可能答对。
+        return None
+    return {
+        "intent": name,
+        "slots": slots,
+        "answer_shape": intent.get("answer_shape") or "text",
+        "scope": intent.get("scope") or "",
+        "source": intent.get("source") or "llm",
+    }
+
+
 async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
                                   question: str, intent: dict, deadline: float,
                                   admin: bool) -> bool:
@@ -3642,13 +3898,27 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
         budget = min(75.0, remaining / (total - idx + 1))
         sub_deadline = time.monotonic() + budget
         prior = "\n".join(results[-3:]) if results else ""
+        answer = ""
         try:
-            answer, _ = await answer_with_tools(
-                chat_id, sender, task, sender_id, sub_deadline, admin=admin,
-                prior_context=prior)
+            # 子问题 = 一条独立问题：先走确定性路由（与顶层完全同一入口），
+            # 没有对应 handler 才交给通用规划器。
+            sub_intent = _subtask_routing_intent(intent, task, idx)
+            if sub_intent:
+                sub_tag, sub_answer = await dispatch_intent(
+                    sub_intent, chat_id, sender, task, sender_id, sub_deadline, admin)
+                if sub_answer:
+                    print(f"[MULTI-TASK] 子任务{idx} 走确定性 handler: {sub_tag}")
+                    answer = sub_answer
+            if not str(answer).strip():
+                answer, _ = await answer_with_tools(
+                    chat_id, sender, task, sender_id, sub_deadline, admin=admin,
+                    prior_context=prior)
         except Exception as e:
+            _note_model_error(e, chat_id)
             print(f"[MULTI-TASK] 子任务{idx}失败: {type(e).__name__}: {e}")
-            answer = f"（这题处理失败：{type(e).__name__}）"
+            answer = (MODEL_ERROR_ANSWER.format(reason=_model_error_brief(e))
+                      if _looks_like_model_error(e)
+                      else f"（这题处理失败：{type(e).__name__}）")
         answer = str(answer or "").strip()
         if IMAGE_TAG in answer:
             text_before, img_prompt, text_after = _split_image_answer(answer)
@@ -3749,6 +4019,14 @@ LOW_CONF_SAFE_INTENTS = frozenset({
 # 从「只读工具目录」里自己决定查什么。规则只负责安全边界（不写、不越权），
 # 不再替模型决定「画像该查聊天记录还是查档案」这类语义选择。
 OPEN_SEMANTICS_INTENTS = frozenset({"general"})
+# 画像问句的收窄采用「任务域黑名单」：只有这些明确的任务意图可以保留原工具集，
+# 其余意图（general / person_profile / contact_info / calendar / minutes /
+# multi_task / role_members …）一旦命中画像词，都按闲聊域收窄。
+# 白名单式枚举曾漏掉 calendar，导致画像问句被判 calendar 时仍能拿到 search_contact。
+_PERSONA_KEEP_TASK_INTENTS = frozenset({
+    "knowledge", "document_qa", "document_send", "code_qa", "build",
+    "image_gen", "image_batch", "leave_query", "leave_create",
+})
 
 
 def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
@@ -3764,6 +4042,19 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
         social = {"memory_search", "search_chat", "search_web",
                   "read_message_thread", "run_calculation"}
         allowed = {n for n in social if n in TOOL_REGISTRY}
+        if not is_admin_user:
+            allowed -= OWNER_ONLY_TOOLS
+        return allowed or None
+    # 2026-12-08 反例修复：SOCIAL_EXPRESSION_RE 只覆盖吐槽/调侃，
+    # 「分析一下某人的性格画像」「看看某人的沟通风格」被误判成 general /
+    # person_profile 时仍能拿到 search_contact、user_detail，于是画像又去查档案。
+    # 画像与吐槽同属闲聊域，只允许用群聊/记忆证据，通讯录工具一律不暴露。
+    # 仅对易误判的意图生效，避免「为人处世的规范文档」这类知识问题被收窄。
+    if (label not in _PERSONA_KEEP_TASK_INTENTS and question
+            and (PERSONA_RE.search(question) or PERSONA_SOURCE_RE.search(question))):
+        persona = {"memory_search", "search_chat", "search_web",
+                   "read_message_thread", "run_calculation"}
+        allowed = {n for n in persona if n in TOOL_REGISTRY}
         if not is_admin_user:
             allowed -= OWNER_ONLY_TOOLS
         return allowed or None
@@ -3809,6 +4100,21 @@ def _recent_context(chat_id: str, sender: str, limit: int = 2) -> str:
     return compact_history(list(histories.get((chat_id, sender), [])), recent=limit)
 
 
+def _intent_static_head() -> tuple[str, str]:
+    """意图 prompt 的静态段（工具清单 + 固定约束）。
+
+    单独抽出来有两个用途：1) 每次调用与预热共享同一段前缀，供应商前缀缓存才能命中；
+    2) 保证静态内容永远排在动态内容（原文/上下文/示例）之前——顺序错了命中率就废。
+    """
+    actions_text = (INTENT_ACTION_PRIMITIVES
+                    + "\n可用工具（probe_data / commit 时写进 plan[].input.tool）：\n"
+                    + "、".join(sorted(TOOL_REGISTRY)))
+    constraints_text = (
+        "- 写操作（发消息、创建、删除、触发构建）必须先确认对象再 commit\n"
+        "- 不得编造 current_input 中不存在的实体")
+    return actions_text, constraints_text
+
+
 async def classify_intent_llm(question: str, sender: str = "", sender_id: str = "",
                               deadline: float | None = None,
                               context: str = "", chat_id: str = "") -> dict:
@@ -3819,6 +4125,8 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
     cached = CACHE.get(memo_key)
     if cached:
         _trace_set("intent", str(cached.get("intent") or ""))
+        _trace_set("intent_mode", cached.get("mode"))
+        _trace_set("intent_contract_version", cached.get("contractVersion"))
         return dict(cached)
     fallback = classify_intent(q, sender, sender_id)
     fallback.update({"goal": "", "reasoning": "", "answer_shape": "text", "scope": "",
@@ -3847,13 +4155,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         if fallback["intent"] == "document_qa":
             cues.append("规则初步识别为文档诉求，请结合问题判断是否 document_qa")
         cue_text = "\n".join(f"- {item}" for item in cues)
-        actions_text = (INTENT_ACTION_PRIMITIVES
-                        + "\n可用工具（probe_data / commit 时写进 plan[].input.tool）：\n"
-                        + "、".join(sorted(TOOL_REGISTRY)))
-        constraints_text = (
-            f"- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
-            "- 写操作（发消息、创建、删除、触发构建）必须先确认对象再 commit\n"
-            "- 不得编造 current_input 中不存在的实体")
+        actions_text, constraints_text = _intent_static_head()
         # 动态注入相似标注示例：用「问法 → intent」帮模型覆盖长尾说法，
         # 而不是继续往规则层堆正则（借鉴 semantic-router 的 utterance 思路）。
         exemplar_text = format_exemplars(ask, k=6)
@@ -3863,14 +4165,28 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
                 "# 相似标注示例（人工标注，问法 → 意图，仅作参考）\n"
                 f"{exemplar_text}\n\n")
             print(f"[INTENT] 注入相似标注示例 {len(exemplar_text.splitlines())} 条")
+        # 规则层切好的关键词片段：给模型逐条映射到 slots，
+        # 而不是让它从整句里重新猜「女运维」是岗位还是两个条件。
+        frag_text = format_for_llm(fallback.get("fragments") or {})
+        frag_section = ""
+        if frag_text:
+            frag_section = (
+                "# 规则层关键词片段（按原句切分，只能映射不能增删）\n"
+                f"{frag_text}\n\n")
+            print(f"[INTENT] 注入关键词片段 {len(frag_text.splitlines()) - 2} 条")
+        # 顺序即缓存：静态块（工具清单/约束）必须排在动态块之前。
+        # 供应商按「前缀相同」计费与缓存（实测 SiliconFlow 命中 4096/5478 tokens），
+        # 把动态内容（原文/上下文/示例/片段/辅助信息）全部后置，命中率才能稳定在高位。
         user_text = (
-            f"# current_input\n{q}\n\n"
-            f"# recent_context\n{context or '（无）'}\n\n"
             f"# available_actions\n{actions_text}\n\n"
             f"# constraints\n{constraints_text}\n\n"
+            f"# current_input\n{q}\n\n"
+            f"# recent_context\n{context or '（无）'}\n\n"
             + examples_section
+            + frag_section
             + f"# 辅助信息\n"
             f"当前日期：{_now_str()}（今年是 {_current_dt().year} 年）\n"
+            f"当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
             f"规则初判（仅参考，可推翻）：{hint}\n"
             + (f"明确线索（仅提示，不强制）：\n{cue_text}\n" if cue_text else ""))
         content = await _langchain_text(
@@ -3907,7 +4223,15 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             raise ValueError("意图识别未返回 JSON")
         result = _normalize_intent_result(obj, fallback, q, context)
         _trace_set("intent", result["intent"])
+        # 2026-12-08 新增：把 mode/缺槽/门禁影子结果写入 Trace。
+        # 原因：只记 intent 无法区分「查询」和「创建」，也无法复盘为何误执行。
+        _trace_set("intent_mode", result.get("mode"))
+        _trace_set("intent_missing_slots", result.get("missingSlots") or [])
+        _trace_set("intent_gate", result.get("gate"))
+        _trace_set("intent_contract_version", result.get("contractVersion"))
+        _trace_set("intent_prompt_version", result.get("promptVersion"))
         _log(f"[INTENT] source={result['source']} intent={result['intent']} "
+             f"mode={result.get('mode')} missing={result.get('missingSlots') or []} "
              f"conf={result['confidence']} next={result.get('next_action')} "
              f"evidence={len(result.get('evidence') or [])} "
              f"competing={len(result.get('competing_intents') or [])} "
@@ -3922,6 +4246,11 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         fallback["source"] = "rule-fallback"
         print(f"[INTENT] LLM 识别失败，规则兜底: {type(e).__name__}: {e} "
               f"intent={fallback['intent']} conf={fallback['confidence']}")
+        # 2026-12-08 新增：规则兜底也走同一契约，不能绕过 mode/missingSlots。
+        fallback = _normalize_intent_result({}, fallback, q, context)
+        _trace_set("intent_mode", fallback.get("mode"))
+        _trace_set("intent_missing_slots", fallback.get("missingSlots") or [])
+        _trace_set("intent_gate", fallback.get("gate"))
         return fallback
 
 
@@ -4213,6 +4542,17 @@ def _is_self_dept_hint(dept: str) -> bool:
     return d in _SELF_DEPT_WORDS or bool(re.fullmatch(r"(我们|我的|本|当前|所在)\S{0,4}(部门|组)", d))
 
 
+def _dept_ancestor_paths(dept: str) -> list[str]:
+    """「创通易购-数据信息中心-开发组-前端组」→ 从末级到顶级的逐级路径。
+
+    用户嘴里的「我们部门」常常是上级组织：他的 HR 部门是「前端组」，
+    但他认为自己在「创通易购-数据信息中心」。运维组挂在数据信息中心下，
+    只在前端组里找必然 0 人，必须沿路径向上再查。
+    """
+    parts = [p.strip() for p in re.split(r"[-/]", str(dept or "")) if p.strip()]
+    return ["-".join(parts[:i]) for i in range(len(parts), 0, -1)]
+
+
 async def _asker_dept(ctx: dict, budget: float) -> str:
     """查提问者本人真实部门名，用于把「我们部门」解析成具体部门。"""
     try:
@@ -4233,10 +4573,16 @@ async def maybe_answer_role_question(chat_id: str, sender: str, question: str,
     role = str(slots.get("role") or "").strip()
     if not role:
         return None
+    # 「女运维」的性别是硬过滤条件，必须一路传到每个查询环节（本级/上级/部门名回退）。
+    gender = str(slots.get("gender") or "").strip()
     ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
     budget = min(60.0, _remaining(deadline))
     dept_hint = str(slots.get("dept") or "").strip()
-    if _is_self_dept_hint(dept_hint) or re.search(r"(我们|本|我的)\s*(部门|组)", question or ""):
+    # 只有「dept 是代词」或「dept 没填但问题说了我们部门」才替换成提问者部门。
+    # 旧逻辑只要问题里出现「我们部门」就无条件覆盖，会把「我们部门的运维组」
+    # 里的「运维组」也改写成提问者所在部门（前端组），于是答成 0 位运维。
+    if _is_self_dept_hint(dept_hint) or (
+            not dept_hint and re.search(r"(我们|本|我的)\s*(部门|组)", question or "")):
         real_dept = await _asker_dept(ctx, budget)
         dept_hint = real_dept or ""
     try:
@@ -4248,7 +4594,9 @@ async def maybe_answer_role_question(chat_id: str, sender: str, question: str,
                 return f"{display_name(sender, sender_id)}，通讯录查询失败了，稍后再试一下 🙏"
             dept_name = (re.search(r"查到「([^」]+)」", dept_obs or "") or [None, dept_hint])[1]
             # 部门列表带职位时可直接筛；没有职位字段时不能把全员当目标岗位。
-            if dept_obs and "查到" in dept_obs and "职位:" in dept_obs:
+            # 但部门成员文本里没有性别字段，带性别条件时必须走结构化路径，
+            # 否则「女运维」会把男的也留下来。
+            if dept_obs and "查到" in dept_obs and "职位:" in dept_obs and not gender:
                 kept = [ln for ln in dept_obs.splitlines()
                         if role.lower() in ln.lower() and "职位:" in ln]
                 if kept:
@@ -4257,21 +4605,81 @@ async def maybe_answer_role_question(chat_id: str, sender: str, question: str,
                     last_people[(chat_id, sender)] = _parse_people_from_text("\n".join(kept))
             if not obs:
                 matched = await asyncio.wait_for(
-                    _find_role_members_in_dept(dept_hint, role), timeout=budget)
+                    _find_role_members_in_dept(dept_hint, role, gender), timeout=budget)
                 if matched.get("error"):
                     return f"{display_name(sender, sender_id)}，通讯录查询失败了，稍后再试一下 🙏"
                 members = matched.get("members") or []
                 dept_name = matched.get("dept_name") or dept_name
-                obs = (f"查到「{dept_name}」职位为「{role}」的 {len(members)} 位成员（仅公开字段）：\n"
+                unknown = int(matched.get("unknown_gender") or 0)
+                scope = f"{gender}性" if gender else ""
+                obs = (f"查到「{dept_name}」{scope}职位为「{role}」的 "
+                       f"{len(members)} 位成员（仅公开字段）：\n"
                        + ("\n".join(f"- {m.get('name')} | 职位: {m.get('title')}"
                                     for m in members)
                           if members else "（该部门下没有这个职位的人员）"))
+                if gender and unknown and members:
+                    obs += f"\n（其中 {unknown} 位性别未在通讯录公开，无法确认是否为{gender}性）"
                 if members:
                     last_people[(chat_id, sender)] = [
                         {"name": str(m.get("name") or "")} for m in members]
+                else:
+                    # 1) 本级没有 → 沿部门路径向上逐级找（前端组 → 开发组 → 数据信息中心）。
+                    #    「我们部门」在用户语境里往往是上级组织，运维组挂在数据信息中心下，
+                    #    只在前端组里筛职位必然 0 人，不能直接回答「没有这个职位」。
+                    chain = _dept_ancestor_paths(dept_name)
+                    if len(chain) == 1:
+                        resolved_up = await _resolve_dept_target(dept_name)
+                        if isinstance(resolved_up, tuple):
+                            chain = _dept_ancestor_paths(resolved_up[1])
+                    if chain[1:]:
+                        print(f"[ROLE] 「{dept_name}」无「{role}」，向上逐级: {chain[1:]}")
+                    for ancestor in chain[1:]:
+                        try:
+                            up = await asyncio.wait_for(
+                                _find_role_members_in_dept(ancestor, role, gender),
+                                timeout=budget)
+                        except TimeoutError:
+                            break
+                        up_members = up.get("members") or []
+                        if up_members:
+                            last_people[(chat_id, sender)] = [
+                                {"name": str(m.get("name") or "")} for m in up_members]
+                            scope = f"{gender}性" if gender else ""
+                            up_unknown = int(up.get("unknown_gender") or 0)
+                            tail = (f"\n（其中 {up_unknown} 位性别未在通讯录公开，"
+                                    f"无法确认是否为{gender}性）"
+                                    if gender and up_unknown else "")
+                            return (
+                                f"{display_name(sender, sender_id)}，"
+                                f"「{dept_name}」里没有{scope}职位为「{role}」的成员；"
+                                f"往上到「{up.get('dept_name') or ancestor}」查到 "
+                                f"{len(up_members)} 位（仅公开字段）：\n"
+                                + "\n".join(f"- {m.get('name')} | 职位: {m.get('title')}"
+                                            for m in up_members) + tail)
+                    # 2) 再退一步：「运维」可能本来就是部门名（运维组）。
+                    alt = ""
+                    try:
+                        alt_args: dict = {"dept": role}
+                        if gender:
+                            alt_args["gender"] = gender
+                        alt = await asyncio.wait_for(
+                            _tool_search_contact(alt_args, ctx), timeout=budget)
+                    except TimeoutError:
+                        alt = ""
+                    if alt and "查到" in alt and "没有找到" not in alt \
+                            and "查询失败" not in alt:
+                        last_people[(chat_id, sender)] = _parse_people_from_text(alt)
+                        alt_name = (re.search(r"查到「([^」]+)」", alt)
+                                    or [None, role])[1]
+                        return (f"{display_name(sender, sender_id)}，"
+                                f"「{role}」在通讯录里对应部门「{alt_name}」，"
+                                f"成员如下：\n{alt}")
         else:
+            query: dict = {"role": role}
+            if gender:
+                query["gender"] = gender
             obs = await asyncio.wait_for(
-                _tool_search_contact({"role": role}, ctx), timeout=budget)
+                _tool_search_contact(query, ctx), timeout=budget)
     except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if not obs:
@@ -4375,14 +4783,21 @@ async def maybe_answer_dept_members(chat_id: str, sender: str, question: str,
         budget = min(60.0, _remaining(deadline))
         ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
         # 「我们部门 / 我的组」是代词，不是部门名：先解析成提问者真实部门再查。
-        if _is_self_dept_hint(dept) or re.search(r"(我们|本|我的)\s*(部门|组)", question or ""):
+        # 注意：dept 已经是具体部门名（运维组）时不能被问题里的「我们部门」覆盖，
+        # 否则「我们部门的运维组有谁」会去查提问者所在部门。
+        if _is_self_dept_hint(dept):
             real_dept = await _asker_dept(ctx, budget)
             if not real_dept:
                 return None  # 解析不到就交回主链，不拿代词编造部门
             print(f"[DEPT] 指代解析: {dept} -> {real_dept}")
             dept = real_dept
+        # 部门成员查询也可能带性别（「运维组的女的有几个」）
+        gender = str((slots or {}).get("gender") or "").strip()
+        query: dict = {"dept": dept}
+        if gender:
+            query["gender"] = gender
         obs = await asyncio.wait_for(
-            _tool_search_contact({"dept": dept}, ctx), timeout=budget)
+            _tool_search_contact(query, ctx), timeout=budget)
     except TimeoutError:
         return "通讯录查询超时了，稍后再 @ 我试试 🙏"
     if not obs:
@@ -4760,7 +5175,11 @@ async def maybe_answer_doc_link(chat_id: str, sender: str, question: str,
 _CHAT_PROFILE_SOURCE_RE = re.compile(
     r"(根据|基于|从|看|查|翻|结合).{0,8}(聊天记录|群聊记录|聊天内容|群消息|发言)")
 _CHAT_PROFILE_TRAIT_RE = re.compile(
-    r"(性格|画像|人设|脾气|为人|处事风格|沟通风格|做事风格|说话风格|什么样的人|怎样的人)")
+    # 「打台球的风格 / 沟通方式 / 做事习惯」这类都是要基于群聊观察到的行为，
+    # 不能因为没写「性格/画像」四个字就回通讯录卡片（线上 badcase：
+    # 「总结陈潘打台球的风格」只回了职位/部门/主管）。
+    r"(性格|画像|人设|脾气|为人|风格|特点|习惯|印象|评价|打法|表现|"
+    r"什么样的人|怎样的人)")
 
 _CHAT_PROFILE_SYSTEM = """<role>你是群聊行为观察员：只根据提供的本群消息，描述指定同事在群里可观察到的沟通与做事习惯。</role>
 <rules>
@@ -4898,6 +5317,31 @@ async def _answer_chat_profile(chat_id: str, sender: str, question: str,
             + "\n\n（只按群聊文字做行为观察，不是性格测评；样本有限。）")
 
 
+async def maybe_answer_casual_chat(chat_id: str, sender: str, question: str,
+                                   deadline: float | None,
+                                   sender_id: str, admin: bool,
+                                   slots: dict | None = None) -> str | None:
+    """独立闲聊域入口：social/banter 交给主对话，persona 走群聊画像。
+
+    2026-12-08 新增：把吐槽和人物画像统一收进闲聊域。
+    原因：画像被当成 person_profile 后容易查通讯录；统一后用 casual_mode
+    决定处理方式，闲聊域永远不暴露通讯录工具。
+    """
+    data = dict(slots or {})
+    mode = detect_casual_mode(question, data)
+    data["casual_mode"] = mode
+    _trace_set("casual_mode", mode)
+    _log(f"[CASUAL] mode={mode} target={persona_target(question, data) or '-'}")
+    if mode != CASUAL_MODE_PERSONA:
+        return None
+    target = persona_target(question, data)
+    if not target:
+        return None
+    data.setdefault("attribute", "性格画像")
+    return await maybe_answer_person_profile(
+        chat_id, sender, question, deadline, sender_id, admin, data)
+
+
 async def maybe_answer_person_profile(chat_id: str, sender: str, question: str,
                                       deadline: float | None = None,
                                       sender_id: str = "",
@@ -4948,6 +5392,11 @@ async def maybe_answer_person_profile(chat_id: str, sender: str, question: str,
 _UNSPOKEN_SPLIT_RE = re.compile(
     r"(谁|哪些人|都有谁).{0,10}(没|未)(有)?\s*(发过|发|说过|说|冒泡|发言|说话)"
     r"|(没|未)(发过言|说过话|发过消息|发过信息|冒过泡)|潜水|沉默")
+
+# 确定性「查人」类路由标签：这些标签的答复只覆盖问人那一句，其余诉求要补答。
+# 漏答判定本身归 agent_core.delivery.coverage，这里只声明「哪些标签需要过覆盖阶段」。
+_PERSON_POLICY_TAGS = frozenset({
+    "ROLE", "DEPT", "EXEC", "CONTACT", "PROFILE", "LEADER", "RELATION"})
 
 
 async def maybe_answer_unspoken(chat_id: str, sender: str, question: str,
@@ -5208,6 +5657,33 @@ async def maybe_answer_group_members_intent(
         return None
 
 
+# 确定性意图 handler 的唯一注册表。
+# 谁有确定性能力只在这里声明一次：dispatch_intent、多任务子问题、覆盖补答都从这里取，
+# 不再各自维护一份子集——多任务子问题曾经因为没有查这张表而绕过全部 handler。
+INTENT_ROUTES = {
+    "leader": ("LEADER", maybe_answer_leader_question),
+    "role_members": ("ROLE", maybe_answer_role_question),
+    "dept_members": ("DEPT", maybe_answer_dept_members),
+    "self_attribute": ("SELF", maybe_answer_self_attribute),
+    "executives": ("EXEC", maybe_answer_title_class),
+    "contact_info": ("CONTACT", maybe_answer_contact_info),
+    "document_qa": ("DOC", maybe_answer_doc_link),
+    "relationship": ("RELATION", maybe_answer_relationship),
+    "person_profile": ("PROFILE", maybe_answer_person_profile),
+    "group_members": ("GROUP-MEMBERS", maybe_answer_group_members_intent),
+}
+
+# 覆盖补答只对「槽位驱动的事实型意图」重新取数；闲聊/画像类不重查。
+ANSWER_COMPLETE_INTENTS = (
+    "dept_members", "role_members", "executives", "contact_info", "document_qa",
+)
+
+
+def has_deterministic_handler(intent_name: str) -> bool:
+    """该意图是否由确定性 handler 负责（唯一判据，供所有调用方复用）。"""
+    return str(intent_name or "") in INTENT_ROUTES
+
+
 async def dispatch_intent(intent, chat_id, sender, question, sender_id, deadline=None, admin=None):
     """群聊和单聊共用的确定性意图处理入口（路由逻辑在 routing 层）。"""
     # 统一前置：先剥 mention、把「我们部门」解析成真实部门，再交给各 handler。
@@ -5223,18 +5699,8 @@ async def dispatch_intent(intent, chat_id, sender, question, sender_id, deadline
     slots = await normalize_slots(
         clean_question, (intent or {}).get("slots"), _asker, label)
     normalized = {**intent, "slots": slots} if isinstance(intent, dict) else intent
-    dispatcher = IntentDispatcher({
-        "leader": ("LEADER", maybe_answer_leader_question),
-        "role_members": ("ROLE", maybe_answer_role_question),
-        "dept_members": ("DEPT", maybe_answer_dept_members),
-        "self_attribute": ("SELF", maybe_answer_self_attribute),
-        "executives": ("EXEC", maybe_answer_title_class),
-        "contact_info": ("CONTACT", maybe_answer_contact_info),
-        "document_qa": ("DOC", maybe_answer_doc_link),
-        "relationship": ("RELATION", maybe_answer_relationship),
-        "person_profile": ("PROFILE", maybe_answer_person_profile),
-        "group_members": ("GROUP-MEMBERS", maybe_answer_group_members_intent),
-    }, maybe_answer_group_owner, maybe_answer_relationship)
+    dispatcher = IntentDispatcher(
+        INTENT_ROUTES, maybe_answer_group_owner, maybe_answer_relationship)
     return await dispatcher.dispatch(
         normalized, chat_id, sender, clean_question, sender_id, deadline, admin)
 
@@ -5258,13 +5724,8 @@ async def ensure_answer_complete(chat_id: str, sender: str, question: str,
     return await render_ensure_answer_complete(
         chat_id, sender, question, answer, normalized,
         verify_task_completion, _fallback_sub_questions,
-        {
-            "dept_members": maybe_answer_dept_members,
-            "role_members": maybe_answer_role_question,
-            "executives": maybe_answer_title_class,
-            "contact_info": maybe_answer_contact_info,
-            "document_qa": maybe_answer_doc_link,
-        }, sender_id, deadline)
+        {name: INTENT_ROUTES[name][1] for name in ANSWER_COMPLETE_INTENTS},
+        sender_id, deadline)
 
 
 PROXY_CMD_RE = re.compile(
@@ -5363,6 +5824,8 @@ async def handle_event(evt: dict, question: str):
     data = {"tools": [], "tool_failures": 0, "write_denied": 0,
             "rate_limited": 0, "intent": "", "plan_tools": []}
     data_token = TRACE_DATA.set(data)
+    model_err_token = MODEL_TURN_ERROR.set("")
+    answer_token = TURN_ANSWER.set("")
     # 发送去重限定在本请求内：不同请求即使产出相同文案也必须各自投递。
     scope_token = bind_send_scope(trace_id)
     started = time.monotonic()
@@ -5383,11 +5846,23 @@ async def handle_event(evt: dict, question: str):
         journal_emit("turn.completed", intent=data.get("intent") or "",
                      tools=list(data.get("tools") or []), error=error,
                      latency_ms=int((time.monotonic() - started) * 1000))
+        # 答案级评测取样：只有「问题原文 + 答复原文」都留存，才能离线回放判分
+        turn_answer = TURN_ANSWER.get()
+        if EVAL_CAPTURE and turn_answer and not str(question or "").strip().startswith("/"):
+            journal_emit(
+                "turn.answered",
+                question=str(question or "")[:EVAL_CAPTURE_CHARS],
+                answer=turn_answer[:EVAL_CAPTURE_CHARS],
+                intent=data.get("intent") or "",
+                model_error=MODEL_TURN_ERROR.get(),
+            )
         BUS.publish("turn.completed", {
             "trace_id": trace_id, "run_id": run_id, "intent": data.get("intent") or "",
         })
         record_request(trace_id, evt, question, started, data, error)
         reset_send_scope(scope_token)
+        TURN_ANSWER.reset(answer_token)
+        MODEL_TURN_ERROR.reset(model_err_token)
         TRACE_DATA.reset(data_token)
         TRACE_ID.reset(token)
         journal_reset_context(journal_tokens)
@@ -5494,6 +5969,19 @@ IMAGE_BATCH_TAG = "[IMAGE_BATCH]"
 _UNSAFE_IMAGE_RE = re.compile(r"(裸露|裸体|不雅|色情|擦边|内衣|nsfw|nude|explicit|sexual)", re.I)
 
 
+def _image_failure_reply(reasons: list[str]) -> str:
+    """按失败类别给用户可行动的解释，不再统一提示“换个描述”。"""
+    # 2026-12-08 修复：失败提示分类。
+    # 原因：网络超时被误说成“换个描述”，用户会反复改写提示词却仍然失败。
+    if IMAGE_FAIL_CONTENT in reasons:
+        return "这个描述触发了图片内容安全限制，换个健康、明确的描述再试。"
+    if IMAGE_FAIL_NETWORK in reasons:
+        return "图片服务当前连接超时或网络不通，已经自动重试过一次；请稍后再试。"
+    if reasons and all(r == IMAGE_FAIL_EMPTY for r in reasons):
+        return "图片服务没有返回可用结果，已经自动重试过一次；请稍后再试或换个更具体的描述。"
+    return "图片生成暂时失败，已经自动重试过一次；请稍后再试。"
+
+
 def _split_image_answer(answer: str) -> tuple[str, str, str]:
     return render_split_image_answer(answer, IMAGE_TAG)
 
@@ -5520,19 +6008,25 @@ async def maybe_answer_image_intent(chat_id: str, sender: str, question: str,
     short_q = _ask_text(question or "")[:20]
     await send_reply(chat_id, f"收到，正在为「{short_q}」生成 {len(prompts)} 张图片，稍等几秒 🎨")
     urls: list[str] = []
+    fail_reasons: list[str] = []
     for i, prompt in enumerate(prompts):
         remaining = _remaining(deadline)
         if remaining <= 12:
             break
         try:
-            url = await generate_image(prompt, timeout=min(60.0, remaining - 8))
+            url, reason = await generate_image_ex(
+                prompt, timeout=min(60.0, remaining - 8), retries=1)
         except Exception as e:
+            # 兼容极端异常：generate_image_ex 已内部处理常见失败，这里只兜底。
             print(f"[IMG] 第{i + 1}张失败: {type(e).__name__}: {e}")
-            continue
+            reason = "unknown"
+            url = None
         if url:
             urls.append(str(url))
+        else:
+            fail_reasons.append(reason)
     if not urls:
-        await send_reply(chat_id, "图片生成失败了，换个描述再 @ 我试试 🙏")
+        await send_reply(chat_id, _image_failure_reply(fail_reasons))
         record_history(chat_id, f"{display_name(sender)} 问：{question}", "（图片生成失败）", sender)
         return True
     lines = [f"![图片{i + 1}]({url})" for i, url in enumerate(urls)]
@@ -5643,7 +6137,8 @@ async def maybe_handle_v2_build_task(chat_id: str, sender: str, sender_id: str,
         text = str(args.get("text") or "")
         recipient = str(args.get("name") or "")
         purpose = "commits" if "补充" in text else "dependency"
-        key = make_key(chat_id, "send_dm", recipient, purpose, text)
+        key = make_key(chat_id, "send_dm", recipient, purpose, text,
+                       window_seconds=OUTBOX_DEDUPE_WINDOW_SECONDS)
         payload_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         if V2_OUTBOX_ENABLED and not OUTBOX.claim(
                 key, "send_dm", chat_id, recipient, purpose, payload_hash,
@@ -5817,6 +6312,16 @@ def _leave_args_from_text(text: str) -> dict:
         import leave_flow
         # 入站图片的描述会拼在问题末尾，解析前先去掉，避免被当成事由/日期
         clean = re.sub(r"\n?（用户随消息发了.*?）\s*$", "", str(text or ""), flags=re.S)
+        # 2026-12-08 修复：结构化模板一次解析全部字段。
+        # 原因：逐句追问会让用户重复填写；模板已经明确标注字段，可安全取事由/代理人。
+        form = leave_flow.parse_leave_form(clean)
+        if form:
+            args = {k: v for k, v in form.items()
+                    if k in ("leave_type", "start", "end", "reason",
+                             "agent", "hire_date", "period", "half_day") and v}
+            if args.get("half_day"):
+                args["half_day"] = 1
+            return args
         parsed = leave_flow.parse_leave_request(clean)
     except Exception:
         return {}
@@ -5930,11 +6435,133 @@ async def maybe_attach_leave_photo(chat_id: str, sender: str,
     return await _leave_fast_run({}, ctx)
 
 
+# ==================== 管理员私聊入口（自聊会话） ====================
+
+# 自聊会话 ID 只解析一次并登记到 dm_entry；失败后 60 秒内不重试，
+# 避免网络异常时每条群消息都打一次接口。
+_SELF_CHAT_ID = ""
+_SELF_CHAT_FAILED_AT = 0.0
+
+
+def register_self_chat(chat_id: str, open_id: str = "") -> None:
+    """登记私聊控制台；启动解析和事件回流都走这里，保证路由表唯一。"""
+    global _SELF_CHAT_ID
+    oid = open_id or (OWNER_IDS[0] if (OWNER_IDS or ADMIN_IDS) else "")
+    if not chat_id or not oid:
+        return
+    dm_entry.register(chat_id, oid)
+    _SELF_CHAT_ID = chat_id
+
+
+async def _resolve_one_self_chat(oid: str) -> str:
+    """解析单个管理员的自聊会话；每个管理员独立登记，不共用会话。"""
+    global _SELF_CHAT_FAILED_AT
+    existing = dm_entry.chat_id_for(oid)
+    if existing:
+        return existing
+    env_cid = os.getenv("OWNER_SELF_CHAT_ID", "").strip()
+    if env_cid:
+        # 2026-12-08 修复：静态会话 ID 只绑定第一个管理员。
+        # 原因：旧代码把它当成所有人的自聊会话，多管理员时会把隐私回复投递给错误的人；
+        # 无法确认归属的其余管理员宁可不可用，也不猜。
+        first = (OWNER_IDS or ADMIN_IDS or [""])[0]
+        if oid == first:
+            register_self_chat(env_cid, oid)
+            return env_cid
+        return ""
+    if time.time() - _SELF_CHAT_FAILED_AT < 60:
+        return ""
+    if not oid:
+        print("[DM] 未配置 OWNER/ADMIN openDingTalkId，私聊入口不可用")
+        return ""
+    data = await run_dws_json(
+        ["chat", "+conversation-info", "--open-dingtalk-id", oid, "-f", "json"],
+        timeout=30) or {}
+    info = ((data.get("result") or {}).get("conversationInfo")
+            if isinstance(data.get("result"), dict) else None) or {}
+    cid = str(info.get("openConversationId") or "").strip()
+    if cid and info.get("singleChat", True):
+        register_self_chat(cid, oid)
+        print(f"[DM] 管理员私聊入口已就绪: {oid[-6:]} -> {cid[-8:]}")
+        return cid
+    _SELF_CHAT_FAILED_AT = time.time()
+    print(f"[WARN] 管理员 {oid[-6:]} 的自聊会话解析失败")
+    return ""
+
+
+async def ensure_self_chat_id(open_id: str = "") -> str:
+    """解析自聊会话；指定 open_id 时只解析该管理员，不指定时解析全部管理员。
+
+    2026-12-08 修复：按管理员分别解析/登记会话。
+    原因：此前只绑定 OWNER_IDS[0]，管理员 B 的群内请假会被转到 A 的会话。
+    """
+    if not dm_entry.entry_enabled():
+        return ""
+    if open_id:
+        return await _resolve_one_self_chat(open_id)
+    targets: list[str] = list(dict.fromkeys(
+        [str(x) for x in [*(OWNER_IDS or []), *(ADMIN_IDS or [])]]))
+    if not targets:
+        return ""
+    for oid in targets:
+        await _resolve_one_self_chat(oid)
+    return dm_entry.chat_id_for(targets[0]) or _SELF_CHAT_ID
+
+
+_DM_SELF_CHECK_RE = re.compile(
+    r"^(ping|pong|self[\s_-]*chat|小助手你在吗|在吗)$", re.I)
+
+
+def is_dm_self_check(text: str) -> bool:
+    """私聊自检命令：不调用模型，直接确认自聊控制台已连通。"""
+    return bool(_DM_SELF_CHECK_RE.match(str(text or "").strip()))
+
+
+async def _redirect_leave_to_dm(evt: dict, question: str) -> bool:
+    """把群里的请假请求转到私聊执行，群里一个字都不回。
+
+    用户明确要求：群内请假完全静默。这里只做转投，不复制业务逻辑——
+    私聊事件走同一条处理链，草稿、权限、写闸门、审计仍然只有一套。
+    """
+    sender = str(evt.get("sender") or "")
+    sender_id = str(evt.get("sender_open_dingtalk_id") or "")
+    # 2026-12-08 修复：按发起请假的管理员本人解析私聊入口。
+    # 原因：此前固定用 OWNER_IDS[0]，多管理员时会把 B 的请假转到 A 的会话。
+    dm_cid = await ensure_self_chat_id(sender_id)
+    if not dm_cid:
+        return False
+    group_cid = str(evt.get("conversation_id") or "")
+    # 群里的草稿迁到私聊：用户已经在群里聊到一半时，转到私聊还能接着改
+    try:
+        import leave_flow
+        old_key = leave_flow.draft_key(group_cid, sender_id, sender)
+        old = leave_flow.load_draft(old_key)
+        if old:
+            leave_flow.save_draft(leave_flow.draft_key(dm_cid, sender_id, sender), old)
+            leave_flow.drop_draft(old_key)
+    except Exception as e:
+        print(f"[LEAVE] 草稿迁移失败: {e}")
+    dm_evt = {
+        **evt,
+        "conversation_id": dm_cid,
+        "content": "/" + question,
+        "_dm": True,
+        "_redirected_from": group_cid,
+    }
+    print(f"[LEAVE] 群内请假请求转到私聊处理（群 {group_cid[-8:]}）")
+    if event_queue is not None:
+        enqueue_event(event_queue, (dm_evt, question))
+    else:
+        await _handle_event_impl(dm_evt, question)
+    return True
+
+
 async def _handle_event_impl(evt: dict, question: str):
     """处理一条已通过路由与清洗的提问（在 worker 协程内执行，同群串行）"""
     chat_id = str(evt.get("conversation_id") or "")
-    # 防御性群校验（正常路径已在路由层过滤）
-    if not is_group_allowed(chat_id):
+    is_dm = dm_entry.is_direct(chat_id)
+    # 防御性群校验（正常路径已在路由层过滤）；私聊入口不是群，单独放行
+    if not is_dm and not is_group_allowed(chat_id):
         print(f"[SKIP] 非目标群消息: {str(chat_id)[-8:]}")
         return
     # 发送人昵称是不可信输入：清洗换行/控制字符并截断，避免提示词注入
@@ -5946,11 +6573,30 @@ async def _handle_event_impl(evt: dict, question: str):
     deadline = time.monotonic() + max(30, HANDLE_TIMEOUT - 15)
 
     async def reply_with_history(answer: str, tag: str):
+        answer = _with_model_error_notice(answer)
         sent = await send_reply(chat_id, answer)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", answer, sender)
+        # 2026-12-08 修复：只有投递成功才写历史；私聊只记脱敏摘要。
+        # 原因：用户没收到答案却被记为“已回答”，下一轮会带着错误上下文续答；
+        # 私聊原文写入 histories.json 则会长期保存请假等敏感信息。
+        if sent:
+            safe_q = _safe_log_text(chat_id, question)
+            safe_a = _safe_log_text(chat_id, answer)
+            record_history(chat_id, f"{display_name(sender, sender_id)} 问：{safe_q}",
+                           safe_a, sender)
         print(f"[REPLY][{tag}] -> {sender}: {'成功' if sent else '失败'}")
 
-    print(f"[MSG] {sender}@{str(chat_id)[-8:]}: {question}")
+    # 私聊控制台的自检和空命令先走确定性回复，不依赖模型，也不写群历史语义。
+    if is_dm:
+        if is_dm_self_check(raw_text):
+            await reply_with_history(
+                f"{display_name(sender, sender_id)}，在的～私聊控制台已连通。"
+                "直接输入问题就能对话；请假直接说日期和类型即可。", "DM-PING")
+            return
+        if not raw_text and not media_only:
+            await reply_with_history(
+                "请用 / 开头输入命令；直接输入问题也可以对话。", "DM-USAGE")
+            return
+    print(f"[MSG] {sender}@{str(chat_id)[-8:]}: {_safe_log_text(chat_id, question)}")
     semantics = analyze_content(question, evt, sender, sender_id)
     journal_emit("content.analyzed", semantics=semantics.as_log_dict())
     # 实现细节属于安全边界：任何人不答，避免泄露模型/架构/提示词/密钥线索。
@@ -5977,7 +6623,8 @@ async def _handle_event_impl(evt: dict, question: str):
         print(f"[IMG-IN] 图片解析异常: {e}")
     if img_desc:
         base_q = question.strip() or "请看看这张图片"
-        question = f"{base_q}\n（用户随消息发了一张图片，图片内容：{img_desc.strip()[:400]}）"
+        question = (f"{base_q}\n（用户随消息发了一张图片，图片内容："
+                    f"{img_desc.strip()[:_IMG_DESC_MAX]}）")
         print(f"[IMG-IN] 图片已解析: {img_desc.strip()[:60]}")
     elif media_only:
         await send_reply(chat_id, "图片/文件没读懂，可以补一句文字说明想让我做什么吗？🙏")
@@ -5985,11 +6632,57 @@ async def _handle_event_impl(evt: dict, question: str):
     # 请假草稿续跑：草稿已记住类型/时间，用户回「明天」「病假」「确认提交」
     # 直接续跑，比走意图模型快一个数量级，也避免模型重新问一遍。
     if admin:
+        import leave_flow
+        if not is_dm:
+            # 群里发起或续聊请假：一个字都不回，整单转到私聊控制台执行。
+            # 群里出现假期类型/时间/事由/代理人就等于全公司广播，隐私优先。
+            has_draft = bool(leave_flow.load_draft(
+                leave_flow.draft_key(chat_id, sender_id, sender)))
+            if has_draft or (raw_text and leave_flow.is_leave_request(question)):
+                if await _redirect_leave_to_dm(evt, question):
+                    return
+                # 2026-12-08 修复：私聊不可用改为 fail-closed，只回一句不含
+                # 假期类型/时间/事由/代理人的提示。
+                # 原因：旧代码此时继续走群内请假快路径，等于把隐私方案广播到群里。
+                await reply_with_history(
+                    "请假涉及隐私，请先在和自己的聊天窗口里打开私聊入口后再试；"
+                    "当前私聊入口暂不可用，群里不会展示请假详情。", "LEAVE-DM-DOWN")
+                return
+        # 2026-12-08 修复：「查看我的请假」走审批查询，不再误回请假模板。
+        # 原因：查询语义含“请假”二字，旧快路径把它当成发起请假。
+        if raw_text and leave_flow.is_leave_query(question):
+            if not is_dm:
+                await reply_with_history(
+                    "请假记录涉及隐私，请到和自己的聊天窗口里发「查看我的请假」。",
+                    "LEAVE-QUERY-PRIVACY")
+            else:
+                qctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+                        "question": question}
+                text, _obs = await _run_tool_impl(
+                    "list_approvals",
+                    {"scope": "submitted", "limit": 10, "keyword": "休假申请"},
+                    qctx, timeout=60)
+                if text.startswith(TOOL_GUARD_PREFIX):
+                    text = text[len(TOOL_GUARD_PREFIX):].strip()
+                await reply_with_history(text, "LEAVE-QUERY")
+            return
         # 只发了一张图（多半是补病假条）：草稿已出方案就直接并进去重新预览
         if img_desc and not raw_text:
             leave_reply = await maybe_attach_leave_photo(chat_id, sender, sender_id)
             if leave_reply:
                 await reply_with_history(leave_reply, "LEAVE")
+                return
+        # 2026-12-08 修复：未一次给全字段时先发可复制模板。
+        # 原因：原流程逐字段追问，用户要来回多轮；模板一次收齐类型/时间/事由/代理人。
+        if raw_text:
+            ukey = str(sender_id or sender or "").strip()
+            defaults = {
+                "agent": leave_flow.user_default(ukey, "agent"),
+                "hire_date": leave_flow.user_default(ukey, "hire_date"),
+            }
+            if leave_flow.needs_leave_template(question, defaults):
+                await reply_with_history(leave_flow.build_leave_template(defaults),
+                                         "LEAVE-TEMPLATE")
                 return
         leave_reply = await maybe_continue_leave(chat_id, sender, sender_id, question)
         if leave_reply:
@@ -5998,7 +6691,6 @@ async def _handle_event_impl(evt: dict, question: str):
         # 首次请假请求：窄口径规则命中就直接进工具，省掉一轮意图模型。
         # 只覆盖「明确在为自己发起请假」的说法，制度/查询类由 is_leave_request 挡掉。
         # raw_text 为空说明只发了一张图：图片描述里的「请假」字样不能被当成用户请求。
-        import leave_flow
         if raw_text and leave_flow.is_leave_request(question):
             if leave_flow.detect_confirm(question):
                 # 没有草稿却收到「确认提交」：多半是重复确认或已超时，别新建一单
@@ -6072,6 +6764,54 @@ async def _handle_event_impl(evt: dict, question: str):
     intent["confidence"] = calib["score"]
     print(f"[CONF] score={calib['score']} band={calib['band']} "
           f"reasons={calib['reasons']}")
+    # 2026-12-08 新增：优先意图接统一 mode/missingSlots 门禁，其余意图仅影子观察。
+    # 原因：confidence/actionable_plan 互相覆盖造成“查询变创建、吐槽变查人”。
+    intent = apply_intent_contract(intent, question)
+    gate = decide_gate(intent)
+    intent["gate"] = gate
+    _trace_set("intent_gate", gate)
+    _trace_set("intent_mode", intent.get("mode"))
+    _trace_set("intent_missing_slots", intent.get("missingSlots") or [])
+    if not evt.get("_skip_clarify") and str(intent.get("intent") or "") in GATED_INTENTS:
+        _log(f"[INTENT-GATE] intent={intent.get('intent')} mode={intent.get('mode')} "
+             f"missing={intent.get('missingSlots') or []} decision={gate}")
+        if gate == "clarify":
+            missing = intent.get("missingSlots") or []
+            labels = {"leave_type": "请假类型", "start": "开始时间", "end": "结束时间",
+                      "target_ref": "具体人名", "doc": "文档名称/关键词",
+                      "target": "发送目标"}
+            parts = [labels.get(x, x) for x in missing]
+            text = str(intent.get("clarify_question") or "").strip()
+            if not text:
+                text = ("请补充：" + "、".join(parts)) if parts else "能再说明一下你的具体需求吗？"
+            answer = f"{display_name(sender, sender_id)}，{text}"
+            sent = await send_reply(chat_id, answer)
+            if sent:
+                record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
+                               answer, sender)
+            print(f"[REPLY][INTENT-GATE] -> {sender}: {'成功' if sent else '失败'}")
+            return
+        if gate == "reject":
+            answer = f"{display_name(sender, sender_id)}，这个请求我不能执行。"
+            sent = await send_reply(chat_id, answer)
+            print(f"[REPLY][INTENT-GATE] -> {sender}: {'成功' if sent else '失败'}")
+            return
+    # 门禁通过后映射到现有 handler；新意图名仍保留在 trace 的 intent_raw。
+    raw_intent = str(intent.get("intent") or "")
+    if raw_intent in ROUTE_ALIASES:
+        _trace_set("intent_raw", raw_intent)
+        intent["intent"] = route_intent(raw_intent)
+    # 2026-12-08 新增：闲聊域统一入口；吐槽继续走主对话，画像走群聊证据链路。
+    if str(intent.get("intent") or "") == "chitchat":
+        casual = await maybe_answer_casual_chat(
+            chat_id, sender, question, deadline, sender_id, admin, intent.get("slots"))
+        if casual:
+            sent = await send_reply(chat_id, casual)
+            if sent:
+                record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
+                               casual, sender)
+            print(f"[REPLY][CASUAL] -> {sender}: {'成功' if sent else '失败'}")
+            return
     # 点选卡片回灌的消息已经回答过一次澄清，任何层都不能再挂同一张卡，
     # 否则「收到你的选择…我继续处理～」之后立刻又问一遍，形成死循环。
     # 字面已可执行（有 plan+关键槽位）时同样跳过所有澄清层。
@@ -6100,9 +6840,8 @@ async def _handle_event_impl(evt: dict, question: str):
     if intent.get("intent") == "build" and await maybe_answer_build_intent(
             chat_id, sender, sender_id, question, intent, admin):
         return
-    # 产品链接（蓝湖/设计稿/原型）：确定性查询/新增，但需模型意图允许。
-    if _model_allows_fast_path("product_link", intent, decision.scope) \
-            and _product_link_worth_answer(question, intent):
+    # 产品链接（蓝湖/设计稿/原型）：确定性查询/新增，门槛由 fast_path 注册表声明。
+    if _model_allows_fast_path("product_link", intent, decision.scope, question):
         # 写分支（admin + URL → 改产品链接配置）此前绕过写网关，无审计无校验。
         new_url = _extract_url(question)
         if new_url and admin:
@@ -6137,6 +6876,25 @@ async def _handle_event_impl(evt: dict, question: str):
                 chat_id, sender, question, policy_answer, deadline)
             if handled:
                 return
+        # 确定性查人快路径只答自己那一问；同一条消息里剩下的诉求必须补答（I2）。
+        # 漏答判定统一走 coverage.resolve_gaps，不再在本分支自带正则。
+        gaps = resolve_coverage_gaps(
+            question, intent, policy_answer, verify_task_completion) \
+            if (policy_tag or "") in _PERSON_POLICY_TAGS else []
+        rest_q = "，".join(gaps)
+        if rest_q and _remaining(deadline) > 10:
+            print(f"[POLICY] 剩余诉求交回管线补答: {rest_q[:60]}")
+            try:
+                extra, _ = await answer_with_tools(
+                    chat_id, sender, rest_q, sender_id, deadline, admin=admin,
+                    prior_context=f"上一条问题的真实查询结果：\n{str(policy_answer)[:600]}")
+            except Exception as e:
+                _note_model_error(e, chat_id)
+                print(f"[POLICY] 剩余诉求补答失败: {type(e).__name__}: {e}")
+                extra = ""
+            extra = str(extra or "").strip()
+            if extra:
+                policy_answer = str(policy_answer).rstrip() + "\n\n" + extra
         await reply_with_history(policy_answer, policy_tag or 'POLICY')
         return
     # 复合指令（多动作）：模型判为执行类时，才按确定性拆解逐条执行。
@@ -6195,7 +6953,7 @@ async def _handle_event_impl(evt: dict, question: str):
             return
     # 统计类确定性处理：红包 / 全集团 / 最高领导，均由模型意图裁决。
     fast_slots = (intent or {}).get("slots") if isinstance(intent, dict) else None
-    if _model_allows_fast_path("redpacket", intent, decision.scope):
+    if _model_allows_fast_path("redpacket", intent, decision.scope, question):
         rp_answer = await maybe_answer_redpacket(
             chat_id, sender, question, deadline, slots=fast_slots)
         if rp_answer:
@@ -6265,8 +7023,13 @@ async def _handle_event_impl(evt: dict, question: str):
     except Exception as e:
         _note_model_error(e, chat_id)
         print(f"[ERROR] AI 生成失败: {type(e).__name__}: {e}")
-        answer = (RATE_LIMIT_ANSWER
-                  if _is_rate_limit(e) else "AI 开小差了，稍后再 @ 我一次吧 🙏")
+        if _is_rate_limit(e):
+            answer = RATE_LIMIT_ANSWER
+        elif _looks_like_model_error(e):
+            # 模型链路异常：明确告诉用户是模型问题，而不是含糊的「AI 开小差」
+            answer = MODEL_ERROR_ANSWER.format(reason=_model_error_brief(e))
+        else:
+            answer = "AI 开小差了，稍后再 @ 我一次吧 🙏"
         tool_used = False
     if not str(answer).strip():  # LLM 空回复兜底（防 webhook 400403 空文本）
         print("[WARN] LLM 返回空内容，使用兜底话术")
@@ -6314,8 +7077,14 @@ async def _handle_event_impl(evt: dict, question: str):
         # FAQ 缓存只存正向答案：拒答/未找到/兜底类回复不缓存（§5.9）
         CACHE.set(faq_key, answer, int(os.getenv("FAQ_TTL", "1800")))
 
-    record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", answer, sender)
+    # 2026-12-08 修复：投递成功才记历史，私聊只记脱敏摘要。
+    # 原因：旧顺序先记后发，发送失败也会污染上下文；私聊明文会落到 histories.json。
     sent = await send_reply(chat_id, answer)
+    if sent:
+        safe_q = _safe_log_text(chat_id, question)
+        safe_a = _safe_log_text(chat_id, answer)
+        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{safe_q}",
+                       safe_a, sender)
     print(f"[REPLY] -> {sender}: {'成功' if sent else '失败'}")
     if (CACHE.hits + CACHE.misses) % 50 == 0:
         print(CACHE.stats())
@@ -6470,37 +7239,178 @@ def _group_subscription_keys() -> set[str]:
     return {"user_im_message_receive_group", "user_im_message_receive_group_all"}
 
 
-def _listener_subscription_missing() -> bool | None:
-    """读 dws 订阅状态文件：True=群消息订阅已丢失；None=文件不可读（不做判断）
+def _listener_subscription_missing(keys: set[str] | None = None) -> bool | None:
+    """读 dws 订阅状态文件：True=必需订阅已丢失；None=文件不可读（不做判断）
 
     订阅按 idempotencyKey 共享：强杀旧实例留下的孤儿监听进程退出时会 cancel 同一条订阅，
     把新实例的订阅一起带走。此时监听进程仍存活但永远收不到消息，只能靠订阅状态发现。
     """
+    wanted = keys if keys is not None else _group_subscription_keys()
     base = os.path.join(os.path.expanduser("~"), ".dws", "events", "open", "personal_stream")
     try:
         files = glob.glob(os.path.join(base, "*", "personal_subscriptions.json"))
         if not files:
             return None
-        keys: set[str] = set()
+        found: set[str] = set()
         for path in files:
             with open(path, encoding="utf-8") as fp:
                 for item in json.load(fp):
-                    keys.add(str(item.get("event_key") or ""))
-        return not (keys & _group_subscription_keys())
+                    found.add(str(item.get("event_key") or ""))
+        return not (found & wanted)
     except Exception:
         return None
 
 
-async def run_listener(queue: asyncio.Queue):
-    """单群监听群消息，路由快筛后入队；进程退出后自动重启。
-    双保险：stderr 有界回收 + 无输出超时视为 Stream 僵死，强制重启监听"""
-    IDLE_RESTART = int(os.getenv("IDLE_RESTART", "1800"))  # 群闲时无消息≠僵死，30min 无输出才重启
-    if len(GROUP_IDS) > 1:
-        mode = f"多群白名单（{len(GROUP_IDS)} 个群）"
-    elif GROUP_IDS:
-        mode = f"单群 {GROUP_IDS[0][-8:]}"
-    else:
-        mode = "全部群（自动绑定首个触发群）"
+def direct_listener_args() -> list[str]:
+    """管理员私聊入口：订阅全部单聊（o2o），再按发送人 + 会话 + 前缀过滤。"""
+    return ["event", "+listen-im", "--kind", "all-direct", "-f", "ndjson"]
+
+
+def _direct_subscription_keys() -> set[str]:
+    return {"user_im_message_receive_o2o_all"}
+
+
+def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
+    """群消息事件：白名单、澄清点选、@ 触发与媒体入口。"""
+    if not str(evt.get("type") or "").startswith("user_im_message_receive"):
+        return
+    purge_expired_clarifies()
+    cid = str(evt.get("conversation_id") or "")
+    # 群白名单：显式配置的多群只处理名单内事件；自动绑定模式仍只处理绑定群
+    if not is_group_allowed(cid):
+        if cid not in _skip_logged:
+            _skip_logged[cid] = None
+            print(f"[SKIP] 非目标群 {cid[-8:]} 的消息已忽略")
+        return
+    print(f"[EVT] {evt.get('sender', '')}@{cid[-8:]}: {evt.get('content', '')!r:.120}")
+    stream_mid = str(evt.get("message_id") or "").strip()
+    if stream_mid and not mark_message_seen(stream_mid):
+        # 补偿任务已先处理过这条（事件流晚到），不能重复入队。
+        return
+    # 澄清挂起（F19 §5.8）：本群有挂起澄清时，数字或选项文本优先解释为点选答案。
+    # 必须在触发词过滤前：用户可能直接回「1」，也可能带 @机器人 回。
+    pend = pending_clarifies.get(cid)
+    pend_ans = _clarify_reply_option(
+        evt.get("content") or "", pend["options"]) if pend else None
+    if pend and not pend_ans:
+        # 用户常用「去云文档搜」这类自由文本回答澄清，
+        # 不能因为没点数字/没复述选项就再次挂起。
+        pend_ans = _free_text_clarify_answer(
+            evt.get("content") or "", pend["options"])
+    if pend and pend_ans:
+        # 先校验超时与提问者，校验通过后再移除挂起，避免误销毁他人状态
+        if time.time() > pend["expires"]:
+            pending_clarifies.pop(cid, None)
+            spawn(send_reply(cid, "澄清已超时失效，请重新 @ 我描述一下～"))
+            return
+        sender_oid = str(evt.get("sender_open_dingtalk_id") or "")
+        if not _is_clarify_asker(sender_oid, pend):
+            # 其他人的回复（含误点卡片带出的引用文本）直接丢弃，
+            # 不回消息、不消费挂起，也不当成新问题处理。
+            print(f"[CLARIFY] 非原提问者文本回复，静默忽略: "
+                  f"{(sender_oid or evt.get('sender') or '空')}")
+            return
+        pending_clarifies.pop(cid, None)  # 防重放
+        combined = _combined_question(pend, pend_ans)
+        print(f"[CLARIFY] 文本点选({cid[-8:]}) -> {combined}")
+        enqueue_event(queue, ({"sender": evt.get("sender", ""),
+                               "conversation_id": cid,
+                               "sender_open_dingtalk_id": evt.get("sender_open_dingtalk_id", ""),
+                               "content": combined, "_skip_clarify": True}, combined))
+        return
+    ok, question = fast_path_ok(evt)
+    if not ok:
+        # 未被 @：不是强制回复路径。做语义判断——只有确实在说我/谈论我，
+        # 才作为主动接话触发，避免群里任何发言都惊动机器人。
+        if PROACTIVE_ENABLED:
+            spawn(_check_relevance_and_trigger(evt))
+        return
+    # 内容级去重：event_id 去重挡不住事件流对同一消息的内容重复投递，
+    # 日志证实同一 question 曾被入队两次并产生两个 turn。
+    if question and not mark_content_seen(
+            cid, str(evt.get("sender") or ""), question):
+        print(f"[DEDUP] 同群同人同问题短时间内重复，已忽略: {question[:30]}")
+        return
+    # 自动绑定只认真正 @ 机器人的消息（代聊模式下的普通消息不参与绑定）
+    if is_robot_mention(evt.get("content") or ""):
+        bind_group(cid)
+    if not question:
+        # @ 了但只有媒体：图片交给视觉理解，其它媒体给引导话术
+        content = evt.get("content") or ""
+        if IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content):
+            enqueue_event(queue, ({**evt, "_media_only": True}, ""))
+        else:
+            spawn(send_reply(cid, "收到～请直接 @ 我并发文字问题 🙂"))
+        return
+    enqueue_event(queue, (evt, question))
+
+
+def _handle_direct_stream_event(evt: dict, queue: asyncio.Queue) -> None:
+    """管理员私聊控制台事件。
+
+    三条硬门槛（缺一不可）：
+    1. 会话是启动时解析出的「自聊会话」（自己和自己的窗口）；
+    2. 发送人是配置里的管理员/所有者本人；
+    3. 文本以 `/` 开头（草稿等待补图时允许只发图片）。
+
+    其他单聊（同事发来的、自己发给同事的）一律静默忽略，既不执行也不记录内容。
+    """
+    if not dm_entry.entry_enabled():
+        return
+    if str(evt.get("type") or "") != "user_im_message_receive_o2o_all":
+        return
+    sender_id = str(evt.get("sender_open_dingtalk_id") or "")
+    if not dm_entry.is_admin_sender(sender_id, set(ADMIN_IDS) | set(OWNER_IDS)):
+        return
+    cid = str(evt.get("conversation_id") or "")
+    if not dm_entry.is_direct(cid):
+        return
+    # 2026-12-08 修复：会话主人必须等于事件发送人。
+    # 原因：多管理员共用一个监听时，仅校验“是管理员”仍可能让 B 在 A 的
+    # 自聊会话里触发命令，回复会发错人。
+    if not dm_entry.is_owner_of(cid, sender_id):
+        return
+    content = str(evt.get("content") or "")
+    command = dm_entry.strip_command(content)
+    has_media = bool(IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content))
+    question = command
+    media_only = False
+    if command is None:
+        # 没有 `/` 前缀时只接受「草稿等着的补图」（病假条），其他内容不处理
+        if not has_media:
+            return
+        import leave_flow
+        draft = leave_flow.load_draft(leave_flow.draft_key(cid, sender_id,
+                                                           str(evt.get("sender") or "")))
+        if not draft:
+            return
+        question, media_only = "", True
+    elif has_media:
+        # `/` + 图片：草稿存在时优先当成补材料，避免图片描述里的事由覆盖方案
+        import leave_flow
+        if leave_flow.load_draft(leave_flow.draft_key(
+                cid, sender_id, str(evt.get("sender") or ""))):
+            question, media_only = "", True
+    stream_mid = str(evt.get("message_id") or "").strip()
+    if stream_mid and not mark_message_seen(stream_mid):
+        return
+    if question and not mark_content_seen(cid, str(evt.get("sender") or ""), question):
+        print(f"[DEDUP] 私聊命令重复，已忽略: {question[:30]}")
+        return
+    print(f"[DM] {evt.get('sender', '')}: {_safe_log_text(cid, question[:80])!r}")
+    item = {**evt, "_dm": True}
+    if media_only:
+        item["_media_only"] = True
+    enqueue_event(queue, (item, question))
+
+
+async def _supervise_stream(args_provider, label: str, keys_provider,
+                            on_event) -> None:
+    """守护一条 dws 事件流：进程退出或订阅丢失都会自动重建。
+
+    stderr 有界回收（只看最近几条），无输出超时视为 Stream 僵死强制重启。
+    """
+    IDLE_RESTART = int(os.getenv("IDLE_RESTART", "1800"))  # 闲时无消息≠僵死
     while True:
         try:
             cmd = find_dws()
@@ -6508,16 +7418,17 @@ async def run_listener(queue: asyncio.Queue):
             print(f"[ERROR] {e}；30 秒后重试")
             await asyncio.sleep(30)
             continue
-        print(f"[BOOT] 启动监听（{mode}）: {' '.join(listener_args()[1:])}")
+        args = args_provider()
+        print(f"[BOOT] 启动监听（{label}）: {' '.join(args[1:])}")
         try:
             proc = await asyncio.create_subprocess_exec(
-                *cmd, *listener_args(),
+                *cmd, *args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 creationflags=NO_WINDOW_FLAGS,
             )
         except Exception as e:
-            print(f"[ERROR] 监听启动失败: {e}；10 秒后重试")
+            print(f"[ERROR] {label} 监听启动失败: {e}；10 秒后重试")
             await asyncio.sleep(10)
             continue
         last_stderr: list[str] = []
@@ -6539,7 +7450,7 @@ async def run_listener(queue: asyncio.Queue):
                 await asyncio.sleep(60)
                 if proc.returncode is not None:
                     return
-                missing = _listener_subscription_missing()
+                missing = _listener_subscription_missing(keys_provider())
                 if missing is None:
                     misses = 0
                     continue
@@ -6547,9 +7458,9 @@ async def run_listener(queue: asyncio.Queue):
                     misses = 0
                     continue
                 misses += 1
-                print(f"[WATCH] 群消息订阅缺失（第 {misses} 次检测）")
+                print(f"[WATCH] {label}订阅缺失（第 {misses} 次检测）")
                 if misses >= 2:
-                    print("[WATCH] 订阅已失效，重启监听重新订阅")
+                    print(f"[WATCH] {label}订阅已失效，重启监听重新订阅")
                     await _kill_proc(proc)
                     return
 
@@ -6559,11 +7470,12 @@ async def run_listener(queue: asyncio.Queue):
                 try:
                     line = await asyncio.wait_for(proc.stdout.readline(), timeout=IDLE_RESTART)
                 except TimeoutError:
-                    print(f"[WARN] 监听 {IDLE_RESTART}s 无输出，判定 Stream 僵死，重启")
+                    print(f"[WARN] {label} {IDLE_RESTART}s 无输出，判定 Stream 僵死，重启")
                     break
                 if not line:
                     if last_stderr:
-                        print(f"[ERROR] 监听退出，stderr: {_stderr_summary(last_stderr)}{_dws_sandbox_hint(last_stderr)}")
+                        print(f"[ERROR] {label} 监听退出，stderr: "
+                              f"{_stderr_summary(last_stderr)}{_dws_sandbox_hint(last_stderr)}")
                     break
                 line = line.decode("utf-8", "replace").strip()
                 if not line.startswith("{"):
@@ -6572,85 +7484,44 @@ async def run_listener(queue: asyncio.Queue):
                     evt = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if not str(evt.get("type") or "").startswith("user_im_message_receive"):
-                    continue
-                purge_expired_clarifies()
-                cid = str(evt.get("conversation_id") or "")
-                # 群白名单：显式配置的多群只处理名单内事件；自动绑定模式仍只处理绑定群
-                if not is_group_allowed(cid):
-                    if cid not in _skip_logged:
-                        _skip_logged[cid] = None
-                        print(f"[SKIP] 非目标群 {cid[-8:]} 的消息已忽略")
-                    continue
-                print(f"[EVT] {evt.get('sender', '')}@{cid[-8:]}: {evt.get('content', '')!r:.120}")
-                stream_mid = str(evt.get("message_id") or "").strip()
-                if stream_mid and not mark_message_seen(stream_mid):
-                    # 补偿任务已先处理过这条（事件流晚到），不能重复入队。
-                    continue
-                # 澄清挂起（F19 §5.8）：本群有挂起澄清时，数字或选项文本优先解释为点选答案。
-                # 必须在触发词过滤前：用户可能直接回「1」，也可能带 @机器人 回。
-                pend = pending_clarifies.get(cid)
-                pend_ans = _clarify_reply_option(
-                    evt.get("content") or "", pend["options"]) if pend else None
-                if pend and not pend_ans:
-                    # 用户常用「去云文档搜」这类自由文本回答澄清，
-                    # 不能因为没点数字/没复述选项就再次挂起。
-                    pend_ans = _free_text_clarify_answer(
-                        evt.get("content") or "", pend["options"])
-                if pend and pend_ans:
-                    # 先校验超时与提问者，校验通过后再移除挂起，避免误销毁他人状态
-                    if time.time() > pend["expires"]:
-                        pending_clarifies.pop(cid, None)
-                        spawn(send_reply(cid, "澄清已超时失效，请重新 @ 我描述一下～"))
-                        continue
-                    sender_oid = str(evt.get("sender_open_dingtalk_id") or "")
-                    if not _is_clarify_asker(sender_oid, pend):
-                        # 其他人的回复（含误点卡片带出的引用文本）直接丢弃，
-                        # 不回消息、不消费挂起，也不当成新问题处理。
-                        print(f"[CLARIFY] 非原提问者文本回复，静默忽略: "
-                              f"{(sender_oid or evt.get('sender') or '空')}")
-                        continue
-                    pending_clarifies.pop(cid, None)  # 防重放
-                    combined = _combined_question(pend, pend_ans)
-                    print(f"[CLARIFY] 文本点选({cid[-8:]}) -> {combined}")
-                    enqueue_event(queue, ({"sender": evt.get("sender", ""),
-                                           "conversation_id": cid,
-                                           "sender_open_dingtalk_id": evt.get("sender_open_dingtalk_id", ""),
-                                           "content": combined, "_skip_clarify": True}, combined))
-                    continue
-                ok, question = fast_path_ok(evt)
-                if not ok:
-                    # 未被 @：不是强制回复路径。做语义判断——只有确实在说我/谈论我，
-                    # 才作为主动接话触发，避免群里任何发言都惊动机器人。
-                    if PROACTIVE_ENABLED:
-                        spawn(_check_relevance_and_trigger(evt))
-                    continue
-                # 内容级去重：event_id 去重挡不住事件流对同一消息的内容重复投递，
-                # 日志证实同一 question 曾被入队两次并产生两个 turn。
-                if question and not mark_content_seen(
-                        cid, str(evt.get("sender") or ""), question):
-                    print(f"[DEDUP] 同群同人同问题短时间内重复，已忽略: {question[:30]}")
-                    continue
-                # 自动绑定只认真正 @ 机器人的消息（代聊模式下的普通消息不参与绑定）
-                if is_robot_mention(evt.get("content") or ""):
-                    bind_group(cid)
-                if not question:
-                    # @ 了但只有媒体：图片交给视觉理解，其它媒体给引导话术
-                    content = evt.get("content") or ""
-                    if IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content):
-                        enqueue_event(queue, ({**evt, "_media_only": True}, ""))
-                    else:
-                        spawn(send_reply(cid, "收到～请直接 @ 我并发文字问题 🙂"))
-                    continue
-                enqueue_event(queue, (evt, question))
+                try:
+                    on_event(evt)
+                except Exception as e:
+                    print(f"[ERROR] {label} 事件处理异常: {type(e).__name__}: {e}")
         except Exception as e:
-            print(f"[ERROR] 监听异常: {e}")
+            print(f"[ERROR] {label} 监听异常: {e}")
         finally:
             await _kill_proc(proc)
             await _cancel_task(stderr_task)
             await _cancel_task(watch_task)
-        print("[WARN] 监听进程退出，5 秒后重启...")
+        print(f"[WARN] {label} 监听进程退出，5 秒后重启...")
         await asyncio.sleep(5)
+
+
+async def run_listener(queue: asyncio.Queue):
+    """并行监听群消息与管理员私聊入口；每条流各自守护、各自重连。"""
+    if len(GROUP_IDS) > 1:
+        mode = f"多群白名单（{len(GROUP_IDS)} 个群）"
+    elif GROUP_IDS:
+        mode = f"单群 {GROUP_IDS[0][-8:]}"
+    else:
+        mode = "全部群（自动绑定首个触发群）"
+    tasks = [spawn(
+        _supervise_stream(listener_args, mode, _group_subscription_keys,
+                          lambda e: _handle_group_stream_event(e, queue)),
+        name="群消息监听")]
+    if dm_entry.entry_enabled() and (ADMIN_IDS or OWNER_IDS):
+        await ensure_self_chat_id()
+        if _SELF_CHAT_ID:
+            tasks.append(spawn(
+                _supervise_stream(direct_listener_args, "管理员私聊入口",
+                                  _direct_subscription_keys,
+                                  lambda e: _handle_direct_stream_event(e, queue)),
+                name="私聊入口监听"))
+            print("[BOOT] 管理员私聊入口已监听（/ 开头执行，群里请假自动转到私聊）")
+        else:
+            print("[WARN] 私聊入口会话未解析，暂不监听单聊；群内请假仍按群流程处理")
+    await asyncio.gather(*tasks)
 
 
 def _recent_chat_lines(chat_id: str, limit: int = 3) -> list[str]:
@@ -7237,6 +8108,7 @@ async def app():
     _write_health()
     spawn(_health_loop())
     spawn(_history_flush_loop())
+    spawn(_intent_warm_loop())
     if PROACTIVE_ENABLED:
         BUS.subscribe("trigger.clock", _enqueue_proactive)
         BUS.subscribe("trigger.reminder", _enqueue_proactive)

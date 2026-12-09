@@ -170,17 +170,25 @@ class SpeakGateTest(unittest.TestCase):
         self.assertEqual(third.hard_gate, "daily_cap")
 
     def test_audit_and_journal(self):
+        # 基线：test_relevance / test_risk_gate 等文件也会把 speak_gate.decision
+        # 排进同一个全局日志队列，flush 时一起落库。断言只看「本用例新增的那条」，
+        # 不再要求整张表为空（否则结果依赖测试执行顺序）。
+        from agent_core import log_store
+        log_store.flush(timeout=10)
+        with sqlite3.connect(self.tmp_log, timeout=10) as conn:
+            base = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM journal_events").fetchone()[0]
         d = self._decide(trigger(trace_id="audit"))
         rows = sg.recent_decisions(10, "c1")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["action"], sg.SPEAK)
         self.assertEqual(rows[0]["trigger_kind"], "message")
         # 日志写入已异步化（避免阻塞事件循环），查库前必须先 flush 落库。
-        from agent_core import log_store
-        self.assertTrue(log_store.flush(timeout=5), "日志队列未在 5s 内落库完成")
-        with sqlite3.connect(self.tmp_log) as conn:
+        self.assertTrue(log_store.flush(timeout=10), "日志队列未在 10s 内落库完成")
+        with sqlite3.connect(self.tmp_log, timeout=10) as conn:
             n = conn.execute(
-                "SELECT COUNT(*) FROM journal_events WHERE event='speak_gate.decision'"
+                "SELECT COUNT(*) FROM journal_events "
+                "WHERE event='speak_gate.decision' AND id > ?", (base,)
             ).fetchone()[0]
         self.assertEqual(n, 1)
         self.assertGreater(d.id, 0)

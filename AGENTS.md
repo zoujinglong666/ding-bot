@@ -1,0 +1,264 @@
+# AGENTS.md
+
+本文件写给接手本仓库的 AI Agent（以及人类评审者）。
+
+**读法**：先读 `PROJECT_GUIDE.md`（注意该文件是 **GBK 编码**，用 `Get-Content` 会乱码，需按 GBK 解码）了解功能与架构全貌，再回来读本文件的强制规则。两者冲突时，本文件的"不变量"和"禁止事项"优先。
+
+**一句话定位**：这是一个事件驱动的钉钉群 Agent 运行时。大模型只负责理解与表述，事实现取于工具，答复必须过证据与覆盖校验才能发出。
+
+---
+
+## 0. 本文件的核心主张
+
+这个仓库过去的 bug **不是"缺某个判断"，而是"判断散落在几十个地方且互相不知道"**。因此：
+
+> 修复一个问题时，**默认不允许新增正则/关键词补丁、不允许在某个分支里再插一个 if**。
+> 必须先回答："该不变量应该由哪个阶段统一保证？" 把判断上移到一个唯一归属点，再删掉散落的同类判断。
+
+判断标准很简单：**如果你这次的改动让同类判断多了一处，就是错的；让它少了一处，才是对的。**
+
+---
+
+## 1. 不变量（任何改动不得破坏）
+
+| 编号 | 不变量 | 落地位置（目标） | 违反表现 |
+|---|---|---|---|
+| **I1 单出口** | 一轮对话只允许一个出口发送消息；handler 只能返回答案文本，不得自行 `send_reply` | `compose` 阶段 | 同一问题两条回复、机器人自问自答 |
+| **I2 覆盖必达** | `intent.sub_questions` 的每一条要么被标记已覆盖，要么在最终答复中显式说明未覆盖 | `coverage` 阶段 | 只答半句（2026-12-08「产品经理名单 + 按姓氏写歌」） |
+| **I3 故障必告** | 模型链路失败（超时/连接/限流）必须向用户说明原因，禁止用降级结果冒充答案 | `model_error` 策略 | 模型超时却回"本群今天没有红包" |
+| **I4 事实必有据** | 人员/文档/构建等事实，只能来自工具结构化结果；无证据则如实说查不到 | 证据门禁 | 编造人名、链接、构建状态 |
+| **I5 快路径不越权** | 确定性快路径只能处理自己意图白名单内的问题；不可信来源（rule-fallback / rate-limit）默认 **deny** | `fast_path` 注册表 | 「谁发言最多」被红包路径抢答 |
+
+**推论**：任何"某个 handler 自己判断要不要执行"的设计都是反模式——它把 I5 复制 N 份，必然漏。
+
+---
+
+## 2. 正确路线（做改动时的标准流程）
+
+### 2.1 目标架构：4 阶段流水线
+
+```
+gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
+           → execute(声明式快路径 | ReAct)
+           → coverage(统一验收) → compose(一次发送 + 故障提示)
+```
+
+- **execute 阶段**只产出 `PartialAnswer(text, source, covered_sub_ids)`，不发消息、不做覆盖判断。
+- **coverage 阶段**唯一负责 I2：比对 `covered_sub_ids` 与 `sub_questions`，缺口交回管线补答一次。
+- **compose 阶段**唯一负责 I1/I3：拼接、去重、模型异常说明、单次发送。
+
+补充（2026-12-08）：**子问题不得另起一套执行器**。`multi_task` 的每个子问题必须经同一
+`dispatch_intent`（先查 `INTENT_ROUTES` 确定性 handler，未命中才回落 ReAct）；子问题绕过路由
+= 该子问题凭空失去一条能力（事故：多任务里的「我们部门的产品经理」被送进通用规划器，
+答成「前端组没有产品经理」）。
+
+### 2.2 一次改动的正确姿势（按顺序）
+
+1. **先复现**：用真实事故构造黄金用例写进 `tests/run_verified.py`，跑出失败基线。没有失败用例不动代码。
+2. **定位归属层**：这个 bug 属于哪个阶段（入站 / 意图 / 执行 / 覆盖 / 发送）？只能改那一层。
+3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
+4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 114 例）。
+5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
+6. **重启验证**：`reply_bot.py`、`push_bot.py` 两个进程都要重启，确认真实链路生效。
+
+### 2.3 允许的例外（可以不重构）
+
+- 纯配置/常量调整（阈值、超时、话术文案），不影响控制流。
+- 新增一个**全新**能力，且它遵守 2.1 的 `PartialAnswer` 契约、在注册表登记。
+- 修复明显的手误（变量名、参数顺序），不涉及判断逻辑。
+
+除上述三种，其余改动都必须回答"判断上移到了哪里"。
+
+---
+
+## 3. 禁止事项（明确禁止"打补丁"）
+
+下面每一条都在本仓库真实发生过，请勿重复。
+
+### 3.1 硬禁止
+
+1. **禁止新增关键词/正则补丁来阻挡误触发**。
+   - 反例：`_redpacket_worth_answer`、`_rest_clauses`、`_product_link_worth_answer` 这类"handler 内部再判一次"的门槛。
+   - 正确做法：在 `fast_path` 注册表声明 `intents/scopes/guard`，由一处统一裁决。
+   - 存量补丁**只允许减少，不允许增加**（迁移顺序见 §6）。
+
+2. **禁止在快路径里 `return` 而不经过 coverage**。
+   - 反例：`maybe_handle_policies` → `reply_with_history` → `return`，绕过 `ensure_answer_complete`。
+   - 正确做法：快路径只返回 `PartialAnswer`，覆盖校验由统一阶段执行。
+
+3. **禁止在 handler/分支里自己调用 `send_reply`**。
+   - 唯一合法发送点：`compose`（以及管理员命令、澄清卡片等显式旁路，需在注释中标注理由）。
+
+4. **禁止用"降级结果"冒充正常答案**。
+   - 模型失败、工具失败、限流，都必须让用户看到原因；宁可少答，不可假答。
+
+5. **禁止把修复藏在 prompt 里**。
+   - 改提示词只解决"模型没想到"，不解决"流程没有关"。prompt 改动必须与代码侧约束同时落地，否则一律视为无效修复。
+
+6. **禁止关闭确定性快路径来规避误触发**。
+   - 查人、查构建等快路径是延迟优势来源；正确方向是收紧门禁，不是拆除。
+
+7. **禁止"顺手"扩大改动面**。
+   - 一次提交只解决一个不变量；跨层重构必须拆成独立提交并保持行为等价。
+
+### 3.2 判断是否属于"打补丁"的自检
+
+改动前问自己三个问题，任一为"是"即违规：
+
+- 这个 if 是不是在"某个已知 bug 的具体位置"上加的？→ 是则属于补丁。
+- 加完之后，同类判断在仓库里是不是变多了（多了一个副本）？→ 是则属于补丁。
+- 如果有人明天写一个相似的 handler，他会不会忘掉这个判断？→ 会则属于补丁。
+
+---
+
+## 4. 症状 → 正确处置（不要凭直觉改）
+
+| 用户症状 | 错误改法 | 正确改法 |
+|---|---|---|
+| 答非所问（问了 A 回了 B） | 在 B 的 handler 里加"关键词不匹配就 return" | 查 `fast_path` 门禁与 handler 契约：不可信来源默认 deny；handler 只处理白名单意图 |
+| 只答了一半 | 在快路径加正则切分问句 | coverage 阶段用 `sub_questions` 判定缺口并补答；切分只是最后的兜底 |
+| 模型挂了仍回复 | 改文案说"AI 开小差" | `model_error` 策略统一：识别→记本轮→短熔断→明确告知 |
+| 同类问题反复出现 | 每个入口打一次补丁 | 找到不变量，上移到一个阶段，删掉各处副本 |
+| 两条回复/重复发送 | 加去重 if | 收敛到单出口 `compose` |
+| 延迟高（>20s） | 调大超时 | 分阶段预算（intent/plan/execute/compose），超时即进入 compose 并标注 |
+
+---
+
+## 5. 代码地图（省探索成本）
+
+| 关注点 | 位置 |
+|---|---|
+| 主链路（一大段 if 链，**重构靶点**） | `reply_bot.py` `_handle_event_impl`（约 6487 行起），快路径链约 6799–6930 行 |
+| 请求包装/trace | `reply_bot.handle_event` |
+| 快路径门禁 | `agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny） |
+| 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
+| 宿槽归一 | `agent_core/query_fragments.py` |
+| 策略分发 | `agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
+| 覆盖校验（I2 唯一入口） | `agent_core/delivery/coverage.py` `resolve_gaps` |
+| 覆盖兜底补答 | `agent_core/delivery/render.py` `ensure_answer_complete` |
+| 模型异常策略 | `reply_bot.py` `_note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
+| 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
+| 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
+
+### 已知陷阱
+
+- `verify_task_completion` 对 `list` 型偏严：两人名单不带列表符号会被判"漏答"，会导致重复作答。
+- `_SUB_SPLIT_RE` 只切「以及/并且/还有/另外/同时/顺便/；」，不切空格与顿号；直接扩展会影响全局覆盖判定，需配黄金用例。
+- `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
+- `PROJECT_GUIDE.md` 为 GBK 编码。
+- 单文件 `reply_bot.py` 约 8000 行，**禁止整体重写**；只做定点抽取（先抽 `Turn`，再抽阶段）。
+
+---
+
+## 6. 存量债务与迁移顺序（下一个 Agent 的主线任务）
+
+当前状态：P0 已完成（黄金用例见 `tests/run_verified.py` 中带 `P0 黄金` 标注的用例）。已清理的补丁：
+
+```text
+已清理（禁止重新引入）：
+  reply_bot._redpacket_worth_answer      → agent_core/fast_path.py FastPathSpec(untrusted="pattern")
+  reply_bot._product_link_worth_answer   → agent_core/fast_path.py FastPathSpec(untrusted="pattern")
+  reply_bot._rest_clauses                → agent_core/delivery/coverage.py remaining_clauses
+  reply_bot._policy_rest_questions       → agent_core/delivery/coverage.py resolve_gaps
+  reply_bot._run_plan 静默 break         → 未执行步骤写入 observations（不许「没查」冒充「没有」）
+  意图→handler 映射写两遍（dispatch_intent 内联 + ensure_answer_complete 子集）
+                                        → INTENT_ROUTES 唯一注册表 + ANSWER_COMPLETE_INTENTS
+  tool_evidence._extract_artifacts 只抠 nodeId/userId/id
+                                        → 结构化字段优先（$1.部门 可引用），ID 抽取降为兜底
+
+待清理（只减不增）：
+  reply_bot._with_model_error_notice（保留语义，迁入 compose）
+  agent_core/delivery/render.ensure_answer_complete（与 coverage 合并）
+```
+
+迁移顺序（**不可跳步**）：
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| **P0** ✅ | 历史事故写成黄金用例（红包抢答、只答一半、模型中断、编号多问、空格分隔复合句） | 已落地：`redpacket_worth_matrix` / `rest_clause_matrix` / `model_error_notice` / `golden_multi_task_split` / `golden_model_error_answer` / `fast_path_matrix_consistent` |
+| **P1** | 抽取 `Turn` + `compose`，全部发送收敛到一处，行为保持不变 | 现有全量用例绿，日志可对比 |
+| **P2** ⏳ | 覆盖判定已统一到 `coverage.resolve_gaps`；剩余：让 `ensure_answer_complete` 复用同一入口并删除其重复判定 | P0 全绿，且换行/顿号/「然后」变体也绿 |
+| **P3** ✅ | 快路径注册表 `FAST_PATHS` + 不可信来源默认 deny（`untrusted=deny/allow/pattern`） | `fast_path_matrix_consistent` 覆盖 deny/allow/pattern 三类 |
+| **P4** | 分阶段预算 + 故障策略集中到单点 | 高延迟回合可解释、可截断 |
+
+**没有 P0 的黄金用例，禁止动 P1 的抽取**，否则无法证明等价。
+
+---
+
+## 7. 验证与交付
+
+```powershell
+# 单元用例（基线：122 例全 PASS）
+python -X utf8 tests/run_verified.py --kinds unit
+
+# 语法/导入自检
+python -X utf8 -c "import reply_bot"
+
+# 重启（两个进程都要）
+# 终止匹配 reply_bot.py / push_bot.py 的 python.exe，再以 -X utf8 -u 启动
+# 校验：health.json 的 pid 与 heartbeat 必须更新（心跳 30s 一次，勿以 20s 未变判故障）
+```
+
+排查顺序（不要靠猜）：`request_traces`（意图/工具/错误）→ `journal_events`（`intent.decided`、`turn.completed`）→ `console_logs`（模型异常、命中分支）。
+
+**状态文件路径只有一处**：`agent_core/state_paths.py`（`state_dir()` / `state_path()`）。它负责
+`agent_logs` / `memory` / `speak_gate` / `feedback` / `affect` / `outbox` 六库与 `histories.json`。
+
+- 测试进程（入口在 `tests/` 下或以 `test_` 开头）**自动**落到临时目录，不写生产库；自检会打印实际目录。
+- 需要手工隔离/搬移时设 `AGENT_STATE_DIR=<目录>`；单文件仍可用 `AGENT_LOG_DB` 等原有变量覆盖。
+- **禁止**在任何模块里重新 `os.getenv(...) or ROOT / "xxx.sqlite"` 拼路径——那正是 2026-12-08
+  自检把 `agent_logs.sqlite` 写满 7MB、`histories.json` 混进 `测试用户` 会话的原因。
+- 手工清理：`DELETE FROM` 各表后 `VACUUM`；先停掉 `reply_bot.py` / `push_bot.py`，否则进程内的
+  会话缓存会在下一次写入时把清掉的 `histories.json` 又刷回来。
+
+---
+
+## 8. 评审清单（提交前逐条打勾）
+
+- [ ] 有失败用例先行，且改完后它变绿？
+- [ ] 判断是否上移到了一个唯一归属层，而不是新增副本？
+- [ ] §3.1 的七条硬禁止一条都没碰？
+- [ ] 全量 unit 用例绿（不因本次改动新增失败）？
+- [ ] 新增/修改的 handler 是否只返回 `PartialAnswer`、未自行发送？
+- [ ] 模型/工具失败路径是否都会告知用户？
+- [ ] 若引入新词表/正则，是否说明"为什么不能放在注册表/结构化字段里"？
+- [ ] 是否更新了本文件 §6 的债务清单（删掉的补丁要划掉）？
+
+---
+
+## 9. 术语
+
+- **快路径（fast path）**：不经过 ReAct 的确定性处理（查人、查构建、查群成员），优势是延迟与稳定性。
+- **不可信来源**：`rule-fallback` / `rate-limit` 等非模型、非向量路由的意图来源。
+- **覆盖（coverage）**：一条消息的多个诉求是否都被答复。
+- **降级**：模型或工具不可用时用确定性手段作答；**必须显式告知用户**，不得伪装成正常答案。
+
+---
+
+## 10. 评测口径（唯一 KPI）
+
+**主 KPI 是答案，不是意图标签。** `evals/dataset.py` 的 `GOLD_CASES` 只测分类准确率，属于诊断指标，
+**禁止**用它来判断「这次改动是否让机器人变好了」——否则必然回到"加规则刷分"。
+
+答案级评测（`evals/answer_eval.py` + `evals/answer_cases.json`）：
+
+| 指标 | 口径 | 目标 |
+|---|---|---|
+| `forbidden_rate` 禁止项违规率 | `must_not` 命中 / 总数（跑题、编造） | **0**，>0 拒绝合入 |
+| `fact_hit_rate` 事实命中率 | `must_facts` 命中 / 总数 | ≥ 0.95 |
+| `coverage_rate` 覆盖达成率 | `must_cover` 全覆盖的用例占比 | ≥ 0.95 |
+| `abstain_accuracy` 弃权正确率 | 该弃权时弃权、不该弃权时不弃权 | ≥ 0.90 |
+| `pass_rate` 用例通过率 | 全部断言通过 | 单调不降 |
+
+流程：
+
+```powershell
+python -X utf8 evals/run_answer_evals.py selftest                    # 判分器自检（CI 必跑）
+python -X utf8 evals/run_answer_evals.py capture  --since 2026-12-08  # 从 journal 抽真实答复
+python -X utf8 evals/run_answer_evals.py score --answers <jsonl>      # 出指标
+```
+
+- 每起线上事故**必须**回填一条用例（`evals/answer_cases.json`，带 `trace` 溯源）。
+- 真实答复的采集点：`reply_bot` 的 `turn.answered` 事件（`EVAL_CAPTURE=0` 可关闭），
+  记录问题与答复原文；它是观测，**不得**参与任何业务判断。
+- 采集/判分都遵守"先代码判分，再 LLM 判分，最后人工抽检"，能确定性判的不交给模型。

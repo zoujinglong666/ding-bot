@@ -11,3 +11,6 @@ pydantic==2.14.4
 fastembed==0.9.1
 # Jev（TypeSafe System One 决策模型）官方 SDK；未配置密钥时自动降级，不影响主链路
 typesafe-sdk==0.7.6
+
+# 测试依赖：属性测试（tests/test_property_invariants.py）
+hypothesis==6.170.33

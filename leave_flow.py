@@ -444,12 +444,28 @@ _NOT_REQUEST_RE = re.compile(
 _REQUEST_RE = re.compile(
     r"(帮我|给我|我要|我想|想要|申请|提交|走个|走一下|请个|请一下|提个|报个|开个)")
 _QUESTION_TAIL_RE = re.compile(r"[?？]\s*$|吗\s*$|呢\s*$")
+_LEAVE_QUERY_RE = re.compile(
+    r"(查看|查询|查一下|查查|查|看看|看|列出|我的|我发起的|记录|历史|进度|状态|审批单|单子|余额|剩余|还有几天)"
+    r".{0,12}(请假|休假|调休|年假|病假|事假|假条|审批)"
+    r"|(请假|休假|调休|年假|病假|事假).{0,12}(记录|历史|进度|状态|审批|单子|余额|剩余|几天)")
+
+
+def is_leave_query(text: str) -> bool:
+    """是否是“查看/查询请假记录”，不是发起请假。
+
+    2026-12-08 修复：查询语义单独识别。
+    原因：「查看我的请假」含请假二字，旧规则把它当发起请求，直接回请假模板。
+    """
+    raw = str(text or "").strip()
+    return bool(raw and _LEAVE_QUERY_RE.search(raw))
 
 
 def is_leave_request(text: str) -> bool:
     """窄口径：只有明确在为「自己」发起请假时才走快路径。"""
     t = str(text or "").strip()
     if not t or not _LEAVE_CUE_RE.search(t):
+        return False
+    if is_leave_query(t):
         return False
     if re.search(r"(谁|哪些人).{0,4}(请假|休假|调休)", t):
         return False
@@ -467,6 +483,106 @@ _CONFIRM_RE = re.compile(
     r"^(?:确认提交请假|确认提交|确认请假|确认|确定|提交|可以|行|好的?|嗯+|ok|okay)$",
     re.I)
 _CANCEL_RE = re.compile(r"(取消请假|取消|算了|不请了|先不请|不用了|不提交)")
+_TEMPLATE_REQUEST_RE = re.compile(r"(请假|休假|调休).{0,8}(模板|格式|填写|怎么填)")
+_PLACEHOLDER_RE = re.compile(r"^[（(\[【]?\s*(填写|请填|示例|必填|可改|不能|yyyy|__|—|-)+\s*[)）\]】]?$")
+
+_FORM_FIELDS = {
+    "leave_type": re.compile(r"^(?:类型|假期类型|请假类型)\s*[:：]\s*(.+)$"),
+    "time": re.compile(r"^(?:时间|起止时间|请假时间)\s*[:：]\s*(.+)$"),
+    "reason": re.compile(r"^(?:事由|请假事由|原因)\s*[:：]\s*(.+)$"),
+    "agent": re.compile(r"^(?:职务代理人|代理人|委托给)\s*[:：]\s*(.+)$"),
+    "hire_date": re.compile(r"^(?:入职日期|入职时间)\s*[:：]\s*(.+)$"),
+}
+
+
+def _clean_form_value(value: str) -> str:
+    out = re.sub(r"\s*（[^）]*）\s*$", "", str(value or "").strip())
+    out = out.strip(" -*_·")
+    return "" if _PLACEHOLDER_RE.match(out) else out[:80]
+
+
+def build_leave_template(defaults: dict | None = None, now: datetime | None = None) -> str:
+    """生成一次填完的请假模板；默认值来自用户记住的入职日期/代理人。
+
+    2026-12-08 修复：先给可复制模板，不再逐字段追问。
+    原因：用户反馈“一说请假就问半天”，模板一次性收集可把多轮对话压成一轮。
+    """
+    d = dict(defaults or {})
+    today = (now or datetime.now()).date()
+    day = (today + timedelta(days=1)).strftime("%Y-%m-%d")
+    typ = _clean_form_value(d.get("leave_type") or "")
+    reason = _clean_form_value(d.get("reason") or "")
+    agent = _clean_form_value(d.get("agent") or "")
+    hire = _clean_form_value(d.get("hire_date") or "")
+    return (
+        "请假模板（复制下面几行填写后直接发我）：\n"
+        f"类型：{typ or '（填写：调休/事假/病假/年假）'}\n"
+        f"时间：{day} 09:00 → {day} 18:30（可改）\n"
+        f"事由：{reason or '（填写事由）'}\n"
+        f"职务代理人：{agent or '（填写同事姓名，不能是你本人）'}\n"
+        f"入职日期：{hire or '（填写 yyyy-MM-dd）'}\n\n"
+        "注意：职务代理人请填同事，不能是申请人本人。\n"
+        "填完直接发回来，我会一次生成方案；确认后再提交。"
+    )
+
+
+def parse_leave_form(text: str, now: datetime | None = None) -> dict | None:
+    """解析用户按模板填写的结构化请假信息；不是模板则返回 None。"""
+    lines = [re.sub(r"^\s*[-*·]\s*", "", x).strip()
+             for x in str(text or "").splitlines() if x.strip()]
+    found: dict[str, str] = {}
+    for line in lines:
+        for name, pat in _FORM_FIELDS.items():
+            m = pat.match(line)
+            if m:
+                found[name] = _clean_form_value(m.group(1))
+                break
+    if len(found) < 3 or not (found.get("time") or found.get("leave_type")):
+        return None
+    parsed = parse_leave_request(found.get("time") or "", now)
+    hire = found.get("hire_date") or ""
+    hm = _HIRE_DATE_RE.search(hire)
+    if hm:
+        hire = "-".join([hm.group(1), hm.group(2).zfill(2), hm.group(3).zfill(2)])
+    else:
+        hire = ""
+    return {
+        "leave_type": normalize_leave_type(found.get("leave_type") or ""),
+        "start": parsed.get("start") or "",
+        "end": parsed.get("end") or "",
+        "start_date": parsed.get("start_date") or "",
+        "end_date": parsed.get("end_date") or "",
+        "period": parsed.get("period") or "",
+        "half_day": parsed.get("half_day") or False,
+        "reason": found.get("reason") or "",
+        "agent": found.get("agent") or "",
+        "hire_date": hire,
+        "is_form": True,
+    }
+
+
+def needs_leave_template(text: str, defaults: dict | None = None,
+                         now: datetime | None = None) -> bool:
+    """是否应该先发模板：用户没一次给全必填字段时就发，避免逐项追问。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    if detect_confirm(raw) or detect_cancel(raw):
+        return False
+    if _TEMPLATE_REQUEST_RE.search(raw):
+        return True
+    if not is_leave_request(raw):
+        return False
+    form = parse_leave_form(raw, now)
+    if form:
+        return not (form.get("leave_type") and form.get("start")
+                    and form.get("agent") and form.get("hire_date"))
+    parsed = parse_leave_request(raw, now)
+    sup = parse_leave_supplement(raw)
+    d = dict(defaults or {})
+    return not (parsed.get("leave_type") and parsed.get("start")
+                and (sup.get("agent") or d.get("agent"))
+                and (sup.get("hire_date") or d.get("hire_date")))
 
 
 def detect_confirm(text: str) -> bool:

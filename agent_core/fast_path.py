@@ -1,63 +1,147 @@
 # -*- coding: utf-8 -*-
-"""快路径门禁：只消费结构化语义，不解释用户原文。"""
+"""快路径门禁：只消费结构化语义，不解释用户原文。
+
+设计约束（AGENTS.md I5「快路径不越权」）：
+- 每条快路径的能力边界只在这里声明一次，handler 内部不再自带「要不要执行」的判断；
+- 可信来源（意图模型 / 向量路由）走 intents + scopes 白名单；
+- 不可信来源（rule-fallback / rate-limit / 无来源）默认 deny；
+  只有两类可以放行：规则层能可靠识别的固定命令（allow），
+  或原文必须出现明确特征才允许（pattern）。
+"""
 from __future__ import annotations
+
+import re
+from dataclasses import dataclass
 
 from agent_core.intent_source import is_trusted_source
 
+
+@dataclass(frozen=True)
+class FastPathSpec:
+    """一条快路径的完整能力声明。"""
+
+    name: str
+    intents: frozenset[str]
+    scopes: frozenset[str]
+    # deny  —— 不可信来源一律不允许（默认，最安全）
+    # allow —— 允许（规则层能可靠识别的固定命令，如构建）
+    # pattern + pattern —— 原文必须命中特征才允许（如提到红包、明确索取链接）
+    untrusted: str = "deny"
+    pattern: re.Pattern | None = None
+    enabled: bool = True
+
+
+# 产品链接：只在「确实在索取链接」时放行（「这个原型图怎么实现」不能被抢答成链接列表）
+_LINK_ASK_RE = re.compile(r"(链接|地址|网址|url|发我|给我|在哪|在哪里|有吗|是多少|是什么)", re.I)
+# 红包统计：原文必须提到红包（规则层从不产出 redpacket 意图，不能靠意图名兜底）
+_RED_PACKET_RE = re.compile(r"(红包|red\s*packet)", re.I)
+
+_SPECS: tuple[FastPathSpec, ...] = (
+    FastPathSpec(
+        name="product_link",
+        intents=frozenset({"document_qa", "knowledge", "action", "general"}),
+        scopes=frozenset({"external", "org"}),
+        untrusted="pattern", pattern=_LINK_ASK_RE,
+    ),
+    FastPathSpec(
+        name="group_owner",
+        intents=frozenset({"role_members", "person_profile", "general",
+                           "knowledge", "group_members"}),
+        scopes=frozenset({"group"}),
+    ),
+    FastPathSpec(
+        name="compound",
+        intents=frozenset({"action", "general"}),
+        scopes=frozenset({"org", "group", "dept", "external"}),
+    ),
+    # unspoken（谁没发言）与「总结某人发言」同属群消息分析，靠意图标签区分不可靠，
+    # 统一交给 planner + search_chat，由工具结果决定回答形态。
+    FastPathSpec(
+        name="unspoken",
+        intents=frozenset({"unspoken"}),
+        scopes=frozenset({"group"}),
+        enabled=False,
+    ),
+    FastPathSpec(
+        name="pipeline_log",
+        intents=frozenset({"action", "general", "build_troubleshoot"}),
+        scopes=frozenset({"org", "external"}),
+    ),
+    # 构建是固定命令，规则层（_is_build_request / requested_build_branches）识别可靠，
+    # 模型不可用时也要能触发，因此允许不可信来源。
+    FastPathSpec(
+        name="build",
+        intents=frozenset({"action", "general"}),
+        scopes=frozenset({"org"}),
+        untrusted="allow",
+    ),
+    FastPathSpec(
+        name="redpacket",
+        intents=frozenset({"redpacket"}),
+        scopes=frozenset({"group"}),
+        untrusted="pattern", pattern=_RED_PACKET_RE,
+    ),
+    FastPathSpec(
+        name="whole_org",
+        intents=frozenset({"whole_org"}),
+        scopes=frozenset({"org"}),
+    ),
+    # 一把手：handler 自身按结构化槽位 + 明确问法过滤，规则层可给出 leader/person_profile，
+    # 允许不可信来源以免模型故障时完全失去「董事长是谁」这类固定问法。
+    FastPathSpec(
+        name="top_leader",
+        intents=frozenset({"executives", "leader", "person_profile", "general"}),
+        scopes=frozenset({"org"}),
+        untrusted="allow",
+    ),
+)
+
+FAST_PATHS: dict[str, FastPathSpec] = {spec.name: spec for spec in _SPECS}
+
+# 兼容旧模块内名称（只读视图，新代码请用 FAST_PATHS）
 FAST_PATH_MODEL_INTENTS: dict[str, set[str]] = {
-    "product_link": {"document_qa", "knowledge", "action", "general"},
-    "group_owner": {"role_members", "person_profile", "general", "knowledge", "group_members"},
-    "compound": {"action", "general"},
-    "unspoken": {"unspoken"},
-    "pipeline_log": {"action", "general", "knowledge", "build_troubleshoot"},
-    "build": {"action", "general"},
-    "redpacket": {"redpacket"},
-    "whole_org": {"whole_org"},
-    "top_leader": {"executives", "leader", "person_profile", "general"},
-}
-
-# 需要"基于真实数据解读"的意图不走固定模板快路径。
-# unspoken（谁没发言）与"总结某人发言"同属群消息分析，靠意图标签区分不可靠：
-# 2026-12-04 14:26 的误判就是把"总结李四发言"判成 unspoken 后套群成员模板。
-# 这类意图统一交给 planner + search_chat，让工具结果决定回答形态。
-DISABLED_FAST_PATHS: frozenset[str] = frozenset({"unspoken"})
-
+    spec.name: set(spec.intents) for spec in _SPECS}
 FAST_PATH_SCOPES: dict[str, set[str]] = {
-    "product_link": {"external", "org"},
-    "group_owner": {"group"},
-    "compound": {"org", "group", "dept", "external"},
-    "unspoken": {"group"},
-    "pipeline_log": {"org", "external"},
-    "build": {"org"},
-    "redpacket": {"group"},
-    "whole_org": {"org"},
-    "top_leader": {"org"},
-}
+    spec.name: set(spec.scopes) for spec in _SPECS}
+DISABLED_FAST_PATHS: frozenset[str] = frozenset(
+    spec.name for spec in _SPECS if not spec.enabled)
+
+
+def _untrusted_allowed(spec: FastPathSpec, question: str) -> bool:
+    if spec.untrusted == "allow":
+        return True
+    if spec.untrusted == "pattern" and spec.pattern is not None:
+        return bool(spec.pattern.search(str(question or "")))
+    return False
 
 
 def model_allows_fast_path(
     name: str, intent_decision: dict | None, decision_scope: str = "",
+    question: str = "",
 ) -> bool:
-    if name in DISABLED_FAST_PATHS:
+    """这条快路径是否可以执行。
+
+    唯一裁决点：handler 不再自带「要不要执行」的判断，只负责「怎么执行」。
+    question 仅用于不可信来源的原文特征校验（spec.pattern）。
+    """
+    spec = FAST_PATHS.get(name)
+    if spec is None or not spec.enabled:
         return False
+    # 没有意图决策 = 不知道自己在处理什么，不允许确定性路径抢答；
+    # 各 handler 的前置条件（slots/文本）只是第二道防线，不再是第一道。
     if not intent_decision:
-        return True
-    # 可信来源（意图模型 / 向量路由层）必须过白名单；
-    # 否则「今天谁发言最多」会被 redpacket 等快路径当成非模型结果无条件放行而答错。
-    # 其余来源（rule-fallback / rate-limit 等）仍 fail-open，交由各自 handler 自行判断。
+        return False
     if not is_trusted_source(intent_decision.get("source")):
-        return True
-    allowed = FAST_PATH_MODEL_INTENTS.get(name)
-    if not allowed:
-        return True
-    if str(intent_decision.get("intent") or "") not in allowed:
+        return _untrusted_allowed(spec, question)
+    if str(intent_decision.get("intent") or "") not in spec.intents:
         return False
     scope = (decision_scope or "").strip().lower()
-    allowed_scopes = FAST_PATH_SCOPES.get(name)
-    return not (scope and scope != "unknown" and allowed_scopes and scope not in allowed_scopes)
+    if scope and scope != "unknown" and spec.scopes and scope not in spec.scopes:
+        return False
+    return True
 
 
 # 兼容旧模块内名称
+_model_allows_fast_path = model_allows_fast_path
 _FAST_PATH_MODEL_INTENTS = FAST_PATH_MODEL_INTENTS
 _FAST_PATH_SCOPES = FAST_PATH_SCOPES
-_model_allows_fast_path = model_allows_fast_path
