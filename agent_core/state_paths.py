@@ -10,8 +10,8 @@
 1. 单文件覆盖：AGENT_LOG_DB / MEMORY_DB_PATH / SPEAK_GATE_DB / FEEDBACK_DB /
    AFFECT_DB / V2_OUTBOX_DB / AGENT_HISTORY_FILE（保持既有兼容）；
 2. AGENT_STATE_DIR：把全部落盘数据整体搬到指定目录；
-3. 测试进程（入口在 tests/ 下，或入口文件名以 test_ 开头）：自动落到临时目录，
-   测试数据永远不进生产库；
+3. 测试进程（入口在 tests/ 下、入口文件名以 test_ 开头，或 `python -m unittest/pytest`）：
+   自动落到临时目录，测试数据永远不进生产库；
 4. 都没有才落仓库根目录（生产默认行为不变）。
 """
 from __future__ import annotations
@@ -27,16 +27,24 @@ _TEST_STATE_DIR: str | None = None
 
 
 def _is_test_process() -> bool:
-    """入口脚本是不是测试/自检（tests/ 目录、或 test_*.py）。
+    """入口是不是测试/自检进程。
 
-    生产入口固定是 reply_bot.py / push_bot.py / bot.py，判定不会误伤；
-    这样无论用 `python tests/xxx.py` 还是 pytest，都不会写到生产状态文件。
+    生产入口固定是 reply_bot.py / push_bot.py / bot.py，判定不会误伤。
+    必须同时覆盖 `python tests/xxx.py`、`python -m unittest ...` 与 pytest：
+    2026-12-09 属性测试用 `python -m unittest` 启动，argv[0] 是标准库里的
+    unittest/__main__.py，只看脚本名会漏判，结果又往生产库写了 1382 行日志。
     """
+    if len(sys.argv) > 1:
+        module = sys.argv[1]
+        if module in ("unittest", "pytest", "hypothesis") or module.startswith("tests."):
+            return True
     argv = sys.argv[0] if sys.argv else ""
     if not argv or argv.startswith("-"):
         return False
     script = Path(argv).resolve()
-    return script.parent.name == "tests" or script.name.startswith("test_")
+    return (script.parent.name == "tests"
+            or script.name.startswith("test_")
+            or script.name in ("pytest", "py.test"))
 
 
 def state_dir() -> Path:

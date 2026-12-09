@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from hypothesis import given, settings, strategies as st
@@ -125,8 +126,11 @@ class TestStateBoundProperties(unittest.TestCase):
     @settings(deadline=None)
     @given(st.lists(st.booleans(), min_size=1, max_size=8))
     def test_partial_chunk_success_marks_scope(self, results: list[bool]) -> None:
+        # 默认群必须登记为 cid：本地安全门禁禁止「非空但未识别的群」回退到默认群，
+        # 否则测试会按已废弃的串群行为断言发送成功。
         with patch.object(md, "ROBOT_WEBHOOK", "https://x.invalid?access_token=t"), \
                 patch.object(md, "EXTRA_GROUP_DELIVERIES", {}), \
+                patch.object(md, "_DEFAULT_CONFIG", SimpleNamespace(chat_id="cid")), \
                 patch.object(md, "_split_text", return_value=["chunk"] * len(results)), \
                 patch.object(md, "_post_chunk", side_effect=results):
             md._SCOPE_SENT.clear()

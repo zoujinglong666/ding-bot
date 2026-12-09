@@ -204,7 +204,8 @@ python -X utf8 -c "import reply_bot"
 **状态文件路径只有一处**：`agent_core/state_paths.py`（`state_dir()` / `state_path()`）。它负责
 `agent_logs` / `memory` / `speak_gate` / `feedback` / `affect` / `outbox` 六库与 `histories.json`。
 
-- 测试进程（入口在 `tests/` 下或以 `test_` 开头）**自动**落到临时目录，不写生产库；自检会打印实际目录。
+- 测试进程（入口在 `tests/` 下、`test_*.py`，或 `python -m unittest/pytest`）**自动**落到临时目录，
+  不写生产库；自检会打印实际目录。
 - 需要手工隔离/搬移时设 `AGENT_STATE_DIR=<目录>`；单文件仍可用 `AGENT_LOG_DB` 等原有变量覆盖。
 - **禁止**在任何模块里重新 `os.getenv(...) or ROOT / "xxx.sqlite"` 拼路径——那正是 2026-12-08
   自检把 `agent_logs.sqlite` 写满 7MB、`histories.json` 混进 `测试用户` 会话的原因。
