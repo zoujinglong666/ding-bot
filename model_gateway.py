@@ -48,7 +48,7 @@ DEFAULT_MODEL = "THUDM/GLM-Z1-9B-0414"
 # 仍是同一 provider（硅基流动 OpenAI 兼容端点），不引入第二个网关。
 DEFAULT_INTENT_MODEL = "Qwen/Qwen3-8B"
 DEFAULT_MEDIA_BASE = "https://apihub.agnes-ai.com/v1"
-DEFAULT_IMAGE_MODEL = "agnes-image-2.1-flash"
+DEFAULT_IMAGE_MODEL = "agnes-image-2.0-flash"
 DEFAULT_VIDEO_MODEL = "agnes-video-2.5-flash"
 
 

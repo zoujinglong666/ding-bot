@@ -119,7 +119,7 @@ async def _generate_image_once(prompt: str, timeout: float) -> tuple[str | None,
         "model": IMAGE_MODEL,
         "prompt": prompt,
         "size": IMAGE_SIZE,
-        "response_format": "url",  # 裸 HTTP 调用必须放顶层（extra_body 只属于 SDK）
+        "extra_body": {"response_format": "url"},
     }
     headers = {"Authorization": f"Bearer {os.getenv('AGNES_API_KEY')}"}
     try:
