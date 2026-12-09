@@ -1555,6 +1555,39 @@ def _golden_plan_routes_self_role_step() -> str:
     return f"tools={calls} routed={obs[0].get('routed')} obs={len(obs)}"
 
 
+def _golden_handoff_self_role_single() -> str:
+    """P0 黄金：自指部门 + 岗位由应用层 handoff，不再让模型在两条路径间摇摆。"""
+    obj = {"intent": "dept_members", "goal": "查本部门产品经理",
+           "slots": {"role": "产品经理", "dept": "我们部门"}}
+    out = agent_intent._normalize_intent_result(
+        obj, {"intent": "general"}, "我们部门有哪些产品经理")
+    slots = out.get("slots") or {}
+    return (f"intent={out.get('intent')} role={slots.get('role')} "
+            f"dept={slots.get('dept')} source={out.get('source')}")
+
+
+def _golden_handoff_self_role_multi() -> str:
+    """P0 黄金：同一条消息里「查名单 + 按姓氏写歌」必须拆成两子任务并 handoff。"""
+    obj = {"intent": "role_members", "goal": "查名单并写歌",
+           "slots": {"role": "产品经理", "dept": "我们部门"}}
+    out = agent_intent._normalize_intent_result(
+        obj, {"intent": "general"},
+        "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌")
+    slots = out.get("slots") or {}
+    subs = out.get("sub_intents") or []
+    return (f"intent={out.get('intent')} tasks={len(slots.get('subtasks') or [])} "
+            f"first={subs[0].get('intent') if subs else ''}")
+
+
+def _golden_handoff_skips_profile() -> str:
+    """越界保护：问画像/风格不该被 handoff 成岗位查询。"""
+    obj = {"intent": "person_profile", "goal": "看画像",
+           "slots": {"role": "产品经理", "dept": "我们部门"}}
+    out = agent_intent._normalize_intent_result(
+        obj, {"intent": "general"}, "分析我们部门的产品经理的性格画像")
+    return f"intent={out.get('intent')}"
+
+
 def _plan_ref_matrix() -> str:
     """P0 黄金：上一步结构化字段必须能被 $1.字段 引用；引用不到必须留痕，不能静默丢弃。"""
     with_fields = {"ok": True, "tool": "user_detail",
@@ -1866,6 +1899,14 @@ def build_cases() -> list[Case]:
           "n=2", _golden_multi_task_subtasks_filled, match="eq"),
         C("plan_routes_self_role_step", "自指岗位查询先走确定性 handler 而非裸查通讯录",
           "tools=[] routed=ROLE obs=1", _golden_plan_routes_self_role_step, match="eq"),
+        C("handoff_self_role_single", "自指岗位单问由应用层 handoff 到 role_members",
+          "intent=role_members role=产品经理 dept=我们部门 source=llm",
+          _golden_handoff_self_role_single, match="eq"),
+        C("handoff_self_role_multi", "自指岗位 + 后续创作拆成两子任务并 handoff",
+          "intent=multi_task tasks=2 first=role_members",
+          _golden_handoff_self_role_multi, match="eq"),
+        C("handoff_skips_profile", "画像类问题不得被 handoff 成岗位查询",
+          "intent=person_profile", _golden_handoff_skips_profile, match="eq"),
         C("run_plan_intent_decision", "回归：_run_plan 必须能拿到 intent_decision",
           "obs=1 ctx_intent=speaker_stats", _run_plan_with_intent_decision, match="eq",
           repro="曾因 _run_plan 缺 intent_decision 参数导致 NameError"),

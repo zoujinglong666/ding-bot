@@ -40,6 +40,12 @@ def is_self_dept_hint(dept: str) -> bool:
 _is_self_dept_hint = is_self_dept_hint
 
 
+def mentions_self_dept(text: str) -> bool:
+    """文本里是否出现「我们部门 / 本组」这类自指（与 is_self_dept_hint 同源）。"""
+    value = str(text or "")
+    return any(word in value for word in _SELF_DEPT_WORDS)
+
+
 def needs_self_resolution(args: dict | None) -> bool:
     """参数里是否有需要在执行前消解的自指部门。"""
     for value in (args or {}).values():

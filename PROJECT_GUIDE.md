@@ -190,9 +190,11 @@ TaskSpec {
    替换成真实部门；同样的判断不再散落在 role / profile / search_contact 各处；
 4. **有界修复**：工具失败时把 `tool / args / 原始返回` 回灌规划器只改一步（整轮最多一次），
    失败步骤留痕而不静默 `break`；步骤绑定 `sub_id`，供覆盖验收核对子问题。
-5. **先路由再规划**：自指岗位查询（`role` + 「我们部门」）先交给 `role_members` 确定性 handler，
-   由它解析本人真实部门并沿组织层级向上找；模型漏给 `subtasks` 时由契约层按原文补两个诉求，
-   避免整句被单点规划器吞掉（旧的「答成前端组 4 个无关成员」）。
+5. **先路由再规划（应用层 handoff）**：「我们部门/本组 + 明确岗位」一旦命中，
+   意图契约层就把意图强制归一到 `role_members`（双诉求则归一成 `multi_task` 且把
+   `role_members` 设为第一子意图），**不让模型在两条能力不同的路径间随机选**；
+   只有 `role_members` handler 会沿组织层级上溯，通用 `search_contact` 停在 HR 叶子部门。
+   画像/风格类问题显式排除，避免 handoff 越界。
 
 黄金用例在 `tests/run_verified.py`：`plan_contract_rejects_bad_args` /
 `plan_self_reference_flagged` / `plan_run_resolves_self` / `plan_parallel_waves` /
