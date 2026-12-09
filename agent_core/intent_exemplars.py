@@ -62,6 +62,7 @@ INTENT_EXEMPLARS: dict[str, tuple[str, ...]] = {
     ),
     "document_qa": (
         "找一下排期文档", "总结一下这份需求文档", "把文档链接发群里", "读一下验收标准",
+        "帮我看看那份需求文档讲了啥", "把会议纪要文档发我", "搜一下产品文档里的接口定义",
     ),
     "calendar": (
         "我今天有什么日程", "明天几点开会", "帮我约个会", "查一下本周日程",
@@ -78,6 +79,8 @@ INTENT_EXEMPLARS: dict[str, tuple[str, ...]] = {
     ),
     "action": (
         "帮我建个待办", "把结果发到群里", "帮我请假", "给张三发个私聊",
+        "提醒我下午三点开会", "安排一个日程", "把这份纪要发给李四",
+        "审批一下这个申请", "记一下：明天交周报",
     ),
     "chitchat": (
         "你好", "谢谢", "在吗", "最近怎么样", "辛苦了", "哈哈",
@@ -104,9 +107,13 @@ INTENT_EXEMPLARS: dict[str, tuple[str, ...]] = {
     ),
     "build": (
         "构建 dev", "重新构建", "跑一下流水线", "发布到测试环境",
+        "把 uat 分支构建一下", "触发一次 dev 构建", "看看上次构建日志",
+        "流水线跑起来", "打包测试环境",
     ),
     "multi_task": (
         "先查文档再总结", "1. 解释原理 2. 画个图 请回答以上问题",
+        "查一下张三的部门，顺便看看他的联系方式", "先统计发言再告诉我谁没来",
+        "这两个问题一起回答",
     ),
     "unspoken": (
         "今天谁没发言", "谁在潜水", "谁没冒泡", "哪些人一直没说话",
@@ -153,8 +160,8 @@ def similarity(a: str, b: str) -> float:
 
 
 # 一句话区分，仅在「两个意图得分接近」时注入，避免模型靠字面重叠乱猜。
-# 覆盖全部意图是为了让易混淆提示不必为缺失定义做特判。
-INTENT_HINTS: dict[str, str] = {
+# 这里只存文案；意图清单的唯一数据源是上面的 INTENT_EXEMPLARS。
+_HINT_TEXT: dict[str, str] = {
     "unspoken": "找没发言/潜水的人（否定语义）",
     "speaker_stats": "统计发言量、活跃度、排名（肯定语义）",
     "person_profile": "某人的身份/职位/部门/是否领导，依据通讯录",
@@ -185,6 +192,19 @@ INTENT_HINTS: dict[str, str] = {
     "multi_task": "一句话里有多个独立诉求，需要拆解",
     "redpacket": "群红包记录与名单",
 }
+
+# 意图清单与区分说明全部从 INTENT_EXEMPLARS 派生：新增意图只需在示例表里登记，
+# 漏写区分说明会在 import 期直接报错（fail fast），不会再出现几份清单悄悄漂移。
+INTENT_HINTS: dict[str, str] = {
+    intent: _HINT_TEXT[intent] for intent in INTENT_EXEMPLARS
+}
+ALLOWED_INTENTS: frozenset[str] = frozenset(INTENT_EXEMPLARS)
+
+
+def all_intents() -> tuple[str, ...]:
+    """当前系统支持的全部意图（唯一数据源 = INTENT_EXEMPLARS）。"""
+    return tuple(INTENT_EXEMPLARS)
+
 
 # 「易混淆」判定的两个阈值：分数差与最低分
 AMBIGUOUS_MARGIN = 0.06

@@ -61,12 +61,14 @@ class TestClarifyLoop(unittest.TestCase):
         self.assertIn("actionable_plan", out["reasons"])
         self.assertFalse(out["should_clarify"])
 
-    def test_competing_with_reasons_is_not_penalized(self) -> None:
+    def test_competing_reasons_no_longer_change_score(self) -> None:
+        # 校准改为分桶实测：竞争意图理由空泛只记录原因，不再手调 -0.1 扣分。
         strong = _intent("commit", 0.9)
         weak = _intent("commit", 0.9)
         strong["competing_intents"] = [{"intent": "chitchat", "why_rejected": "有明确查询动作"}]
         weak["competing_intents"] = [{"intent": "chitchat", "why_rejected": ""}]
-        self.assertGreater(calibrate(strong)["score"], calibrate(weak)["score"])
+        self.assertEqual(calibrate(strong)["score"], calibrate(weak)["score"])
+        self.assertIn("weak_competing=1", " ".join(calibrate(weak)["reasons"]))
 
     def test_two_weak_candidates_still_clarify_on_commit(self) -> None:
         """证据化门禁：两个候选都没有拒绝理由时，commit 不能覆盖歧义。"""

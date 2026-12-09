@@ -82,6 +82,7 @@ from agent_core.triggers import (
 from agent_core.web_fetch import fetch_url
 from agent_core.verifier import redact_unsupported, verify_answer_evidence
 from agent_core.confidence import calibrate as calibrate_intent
+from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
 from agent_core.semantic_router import route as semantic_route
 from agent_core.semantic_router import warmup as semantic_router_warmup
 from agent_core.jev import jev_choice
@@ -248,6 +249,7 @@ from langchain_bridge.chains import invoke_named
 from langchain_bridge.config import flow_enabled, prompt_version, tracing_enabled
 from langchain_bridge.graphs import run_v2_build_graph
 from agent_intent import (
+    ABSTAIN_CLARIFY, ABSTAIN_INTENT, mark_abstain,
     EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE,
     EXEC_TITLE_INCLUDE, INTENT_ACTION_PRIMITIVES,
     INTENT_SYSTEM_PROMPT, INTENT_TOOLS,
@@ -631,7 +633,7 @@ async def _langchain_text(name: str, *, system: str = "", user: str = "",
 METRICS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "metrics.json")
 HEALTH_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "health.json")
 TRACE_ID: contextvars.ContextVar[str] = contextvars.ContextVar("trace_id", default="-")
-TRACE_DATA: contextvars.ContextVar[dict] = contextvars.ContextVar("trace_data", default={})
+TRACE_DATA: contextvars.ContextVar[dict | None] = contextvars.ContextVar("trace_data", default=None)
 # 本轮模型是否失败过（非 429，如超时/连接中断）：为空表示没失败。
 # 用于在「固定命令兜底答复」后补一句模型异常说明，避免用户把降级结果当成正常作答。
 MODEL_TURN_ERROR: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -681,19 +683,28 @@ def _log(msg: str) -> None:
     print(f"[trace={TRACE_ID.get()}] {msg}")
 
 
+def _trace_ctx() -> dict:
+    """取当前 trace 的数据字典；未开启 trace 时按上下文惰性创建，避免共享可变默认值。"""
+    d = TRACE_DATA.get()
+    if d is None:
+        d = {}
+        TRACE_DATA.set(d)
+    return d
+
+
 def _trace_set(key: str, value) -> None:
-    TRACE_DATA.get()[key] = value
+    _trace_ctx()[key] = value
 
 
 def _trace_add(key: str, n: int = 1) -> None:
-    d = TRACE_DATA.get()
+    d = _trace_ctx()
     d[key] = int(d.get(key) or 0) + n
 
 
 def _langchain_trace(key: str, value) -> None:
     """把 LangChain 回调写入现有 request_trace 字段。"""
     if key == "lc_tokens" and isinstance(value, dict):
-        tokens = TRACE_DATA.get().setdefault("lc_tokens", {})
+        tokens = _trace_ctx().setdefault("lc_tokens", {})
         for field, count in value.items():
             if count is not None:
                 tokens[field] = int(tokens.get(field) or 0) + int(count)
@@ -707,7 +718,7 @@ def _langchain_trace(key: str, value) -> None:
 
 
 def _trace_tool(name: str, ok: bool) -> None:
-    d = TRACE_DATA.get()
+    d = _trace_ctx()
     d.setdefault("tools", []).append(name)
     if not ok:
         d["tool_failures"] = int(d.get("tool_failures") or 0) + 1
@@ -2451,6 +2462,17 @@ def _apply_role_count_guard(question: str, intent: dict) -> dict:
     return fixed
 
 
+def _route_slots(question: str, intent: str) -> dict:
+    """向量命中时补齐槽位：统计类给时间，人簇复用规则层的零成本槽位抽取。"""
+    if intent in ("speaker_stats", "unspoken", "redpacket", "whole_org", "group_members"):
+        return {"time": "今天"}
+    if intent in EXPANDED_ROUTE_INTENTS:
+        rule = classify_intent(question)
+        if rule.get("intent") == intent:
+            return dict(rule.get("slots") or {})
+    return {}
+
+
 def _intent_from_route(question: str, vr: dict) -> dict:
     """把向量路由结果包装成与 classify_intent_llm 同构的意图字典。"""
     intent = str(vr.get("intent") or "general")
@@ -2467,9 +2489,7 @@ def _intent_from_route(question: str, vr: dict) -> dict:
         # slots 必须与快路径的门槛一致：maybe_answer_redpacket / maybe_answer_whole_org
         # 都是 `if not slots: return None`，空 slots 会让确定性快路径被静默跳过、
         # 白白退回 LLM。所有只读统计类意图都给出时间槽。
-        "slots": ({"time": "今天"}
-                  if intent in ("speaker_stats", "unspoken", "redpacket",
-                                "whole_org", "group_members") else {}),
+        "slots": _route_slots(question, intent),
         "answer_shape": "list" if listy else "text",
         "scope": ("org" if intent == "whole_org"
                   else "group" if intent in ("speaker_stats", "unspoken",
@@ -2689,7 +2709,7 @@ async def run_card_listener(queue: asyncio.Queue):
             continue
         last_stderr: list[str] = []
 
-        async def drain_card_stderr():
+        async def drain_card_stderr(proc=proc, last_stderr=last_stderr):
             while True:
                 ln = await proc.stderr.readline()
                 if not ln:
@@ -2930,7 +2950,7 @@ async def run_recall_listener(group: str | None = None):
             continue
         last_stderr: list[str] = []
 
-        async def drain_recall_stderr():
+        async def drain_recall_stderr(proc=proc, last_stderr=last_stderr):
             while True:
                 ln = await proc.stderr.readline()
                 if not ln:
@@ -3417,6 +3437,9 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
     1) Planner 把问题拆成工具步骤并先执行（多步依赖用 $1/$1.nodeId 串联）
     2) 把真实结果回喂给模型做最终回答；仍缺信息可继续 [TOOL]（最多 4 轮）
     未用工具的纯问答可入 FAQ 缓存（§5.9）"""
+    if str((intent_decision or {}).get("intent") or "") == ABSTAIN_INTENT:
+        # 最后一道闸：任何调用方都不该拿弃权结果去规划工具。
+        return str((intent_decision or {}).get("clarify_question") or ABSTAIN_CLARIFY), False
     if admin is None:
         admin = is_admin(sender_id, sender)
     factual = (_is_person_fact_question(question, decision=intent_decision)
@@ -4074,11 +4097,11 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
         conf = float(intent.get("confidence") or 0)
     except (TypeError, ValueError):
         conf = 0.0
-    if conf < INTENT_TOOL_MIN_CONF or intent.get("need_clarify"):
+    if ((conf < INTENT_TOOL_MIN_CONF or intent.get("need_clarify"))
+            and label not in LOW_CONF_SAFE_INTENTS):
         # 低置信时不 fail-open 到全量工具：写操作/人员档案类先由澄清层问清对象，
         # 只读类保持自身白名单，避免误执行和答非所问。
-        if label not in LOW_CONF_SAFE_INTENTS:
-            return None
+        return None
     if len(intent.get("sub_questions") or []) > 1:
         return None  # 复合问题可能跨领域，保留全量
     if label == "action" and question:
@@ -4100,15 +4123,17 @@ def _recent_context(chat_id: str, sender: str, limit: int = 2) -> str:
     return compact_history(list(histories.get((chat_id, sender), [])), recent=limit)
 
 
-def _intent_static_head() -> tuple[str, str]:
+def _intent_static_head(tools: set[str] | None = None) -> tuple[str, str]:
     """意图 prompt 的静态段（工具清单 + 固定约束）。
 
     单独抽出来有两个用途：1) 每次调用与预热共享同一段前缀，供应商前缀缓存才能命中；
     2) 保证静态内容永远排在动态内容（原文/上下文/示例）之前——顺序错了命中率就废。
+    tools 传入时只暴露该领域工具（降本），不传仍给全量以保持预热前缀一致。
     """
+    names = sorted(tools if tools is not None else TOOL_REGISTRY)
     actions_text = (INTENT_ACTION_PRIMITIVES
                     + "\n可用工具（probe_data / commit 时写进 plan[].input.tool）：\n"
-                    + "、".join(sorted(TOOL_REGISTRY)))
+                    + "、".join(names))
     constraints_text = (
         "- 写操作（发消息、创建、删除、触发构建）必须先确认对象再 commit\n"
         "- 不得编造 current_input 中不存在的实体")
@@ -4139,8 +4164,8 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         return fallback
     if _model_blocked(chat_id):
         fallback["source"] = "rate-limit"
-        print("[MODEL] 限流冷却中，意图识别走规则兜底")
-        return fallback
+        print("[MODEL] 限流冷却中，意图识别走规则兜底 -> 显式弃权")
+        return mark_abstain(fallback)
     try:
         budget = min(INTENT_TIMEOUT, _remaining(deadline))
         hint = json.dumps({"intent": fallback["intent"], "slots": fallback["slots"],
@@ -4155,7 +4180,17 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         if fallback["intent"] == "document_qa":
             cues.append("规则初步识别为文档诉求，请结合问题判断是否 document_qa")
         cue_text = "\n".join(f"- {item}" for item in cues)
-        actions_text, constraints_text = _intent_static_head()
+        # 降本：按规则初判只暴露该领域工具，不再把全量 30 个工具名塞进 prompt。
+        # 初判未命中（general）时给全部只读工具兜底，写操作/owner 工具不进 prompt：
+        # 真正要写时下游仍有独立闸门，模型不该靠「看到工具名」去猜写操作。
+        prior_label = str(fallback.get("intent") or "")
+        prior_tools = set(INTENT_TOOLS.get(prior_label) or ()) or (
+            set(TOOL_REGISTRY) - WRITE_TOOLS - OWNER_ONLY_TOOLS)
+        prior_tools &= set(TOOL_REGISTRY)
+        actions_text, constraints_text = _intent_static_head(prior_tools)
+        # 用户身份是动态信息，放在静态段之后，避免污染供应商前缀缓存。
+        constraints_text = (f"- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
+                            + constraints_text)
         # 动态注入相似标注示例：用「问法 → intent」帮模型覆盖长尾说法，
         # 而不是继续往规则层堆正则（借鉴 semantic-router 的 utterance 思路）。
         exemplar_text = format_exemplars(ask, k=6)
@@ -4221,7 +4256,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             obj = _parse_json_obj(retry.choices[0].message.content or "")
         if not obj:
             raise ValueError("意图识别未返回 JSON")
-        result = _normalize_intent_result(obj, fallback, q, context)
+        result = mark_abstain(_normalize_intent_result(obj, fallback, q, context))
         _trace_set("intent", result["intent"])
         # 2026-12-08 新增：把 mode/缺槽/门禁影子结果写入 Trace。
         # 原因：只记 intent 无法区分「查询」和「创建」，也无法复盘为何误执行。
@@ -4246,8 +4281,10 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         fallback["source"] = "rule-fallback"
         print(f"[INTENT] LLM 识别失败，规则兜底: {type(e).__name__}: {e} "
               f"intent={fallback['intent']} conf={fallback['confidence']}")
-        # 2026-12-08 新增：规则兜底也走同一契约，不能绕过 mode/missingSlots。
+        # 规则兜底也要走同一契约（mode/missingSlots/gate）；远端新增的弃权约束叠加其上：
+        # 没认出来就显式标 abstain，不能伪装成 general 继续走工具链。
         fallback = _normalize_intent_result({}, fallback, q, context)
+        fallback = mark_abstain(fallback)
         _trace_set("intent_mode", fallback.get("mode"))
         _trace_set("intent_missing_slots", fallback.get("missingSlots") or [])
         _trace_set("intent_gate", fallback.get("gate"))
@@ -5490,7 +5527,7 @@ async def maybe_answer_whole_org(chat_id: str, sender: str, question: str,
             ccounts = await asyncio.wait_for(
                 asyncio.gather(*(_dept_member_count(c["deptId"]) for c in children)),
                 timeout=max(10.0, min(60.0, _remaining(deadline))))
-            parts = [f"{c['name']}（{n} 人）" for c, n in zip(children, ccounts) if n]
+            parts = [f"{c['name']}（{n} 人）" for c, n in zip(children, ccounts, strict=False) if n]
             if parts:
                 lines.append(f"「{main['name']}」一级部门：" + "、".join(parts))
     except Exception as e:
@@ -5690,6 +5727,10 @@ async def dispatch_intent(intent, chat_id, sender, question, sender_id, deadline
     # 各 handler 内部原有的解析保留作幂等兜底，直接调用路径行为不变。
     clean_question = strip_mentions(question)
     label = str((intent or {}).get("intent") or "")
+    if label == ABSTAIN_INTENT:
+        # 弃权不许进任何确定性 handler：否则「没认出来」会被某个宽容的
+        # handler 接走，用户看到的仍是编出来的答案。
+        return None, str((intent or {}).get("clarify_question") or ABSTAIN_CLARIFY)
     ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
     budget = min(60.0, _remaining(deadline))
 
@@ -6764,6 +6805,17 @@ async def _handle_event_impl(evt: dict, question: str):
     intent["confidence"] = calib["score"]
     print(f"[CONF] score={calib['score']} band={calib['band']} "
           f"reasons={calib['reasons']}")
+    # 显式弃权：规则兜底/限流时「没认出来」不能再伪装成 general 进工具链。
+    # 必须早于 _skip_clarify、contract 门禁与所有快路径，否则卡片回灌会绕过澄清继续查工具。
+    if str(intent.get("intent") or "") == ABSTAIN_INTENT:
+        note = str(intent.get("clarify_question") or ABSTAIN_CLARIFY)
+        abstain_reply = f"{display_name(sender, sender_id)}，{note}"
+        sent = await send_reply(chat_id, abstain_reply)
+        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
+                       abstain_reply, sender)
+        print(f"[REPLY][ABSTAIN] -> {sender}: {'成功' if sent else '失败'}")
+        return
+
     # 2026-12-08 新增：优先意图接统一 mode/missingSlots 门禁，其余意图仅影子观察。
     # 原因：confidence/actionable_plan 互相覆盖造成“查询变创建、吐槽变查人”。
     intent = apply_intent_contract(intent, question)
@@ -7433,7 +7485,7 @@ async def _supervise_stream(args_provider, label: str, keys_provider,
             continue
         last_stderr: list[str] = []
 
-        async def drain_stderr():
+        async def drain_stderr(proc=proc, last_stderr=last_stderr):
             while True:
                 line = await proc.stderr.readline()
                 if not line:
@@ -7443,7 +7495,7 @@ async def _supervise_stream(args_provider, label: str, keys_provider,
 
         stderr_task = spawn(drain_stderr())
 
-        async def watch_subscription():
+        async def watch_subscription(proc=proc):
             """订阅被其他实例退出清理误取消时，连续两次缺失就重启监听进程"""
             misses = 0
             while proc.returncode is None:
@@ -8190,7 +8242,7 @@ def main():
     try:
         find_dws()
     except DwsNotFound as e:
-        raise SystemExit(str(e))
+        raise SystemExit(str(e)) from e
     # 启动时预热长期记忆库，确保幻觉溯源字段的存量迁移立即执行，
     # 而不是等到首条记忆写入时才 lazily 触发。
     try:

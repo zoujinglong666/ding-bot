@@ -60,7 +60,9 @@ def _private_ip(ip: str) -> bool:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return True
-    return not addr.is_global
+    # is_global 对组播（如 224.0.0.1）返回 True，但它不是可安全访问的公网单播地址。
+    # 属性测试给出的反例：multicast / reserved 会被误放行。
+    return (not addr.is_global or addr.is_multicast or addr.is_reserved)
 
 
 _REDIRECT_STATUS = {301, 302, 303, 307, 308}

@@ -1,18 +1,21 @@
 # -*- coding: utf-8 -*-
 """可信置信度校准（阶段 A-2）。
 
-模型自报的 confidence 不可靠，这里把它降级为「一个信号」，
-用可核验的外部信号重新校准：
+三条标尺互不混用：
 
-- evidence：quote 是否逐字来自输入（已在归一化阶段过滤）
-- competing_intents：模型自己承认存在竞争意图
-- ambiguity：模型声明的歧义类型
-- next_action：模型自己要求澄清/放弃
-- route_agreement：向量路由层与模型的判断是否一致（跨层交叉验证）
+- vector：向量相似度 → 由标注集分桶实测的正确率（含改写集）；
+- rule：规则兜底置信度 → 由标注集分桶实测的正确率（排除 general 弃权桶）；
+- llm：模型自报置信度 → 没有带模型输出的标注集，不能冒充「实测校准过」，
+  只施加 prompt 契约的硬上限（无 evidence / 歧义 / 跨层不一致），不再做
+  +0.05 / -0.1×n 这类手调加减分。
 
-向量路由层的相似度直接作为置信度（不依赖模型自报）。
+校准表由 evals/calibrate_confidence.py 生成，evals/check_calibration.py 在 CI 对账。
+band 阈值（0.85/0.6）和 should_clarify 是决策门槛，不是置信度估计值。
 """
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 BAND_HIGH = "high"
 BAND_MID = "mid"
@@ -24,6 +27,49 @@ _MID = 0.6
 
 def _clamp(v: float) -> float:
     return max(0.0, min(1.0, v))
+
+
+# 分桶实测表：由 evals/calibrate_confidence.py 生成，CI 用 check_calibration 对账。
+# 三个标尺互不混用：llm=模型自报置信度，rule=规则兜底置信度，vector=向量相似度。
+_TABLE_PATH = Path(__file__).with_name("confidence_buckets.json")
+
+
+def _load_table() -> dict:
+    try:
+        data = json.loads(_TABLE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, list)}
+
+
+_TABLE = _load_table()
+
+
+def calibrated_score(raw: float, scale: str) -> float:
+    """把原始分数映射到该标尺上的实测正确率（桶间线性插值）。
+
+    没有校准表时退化为恒等映射，保证离线/缺文件时行为可预期。
+    """
+    raw = _clamp(raw)
+    table = _TABLE.get(scale) or []
+    points = sorted(((float(b["lo"]) + float(b["hi"])) / 2,
+                      _clamp(float(b["accuracy"]))) for b in table
+                     if b.get("n"))
+    if not points:
+        return raw
+    # 低于最低桶下界属于「标注集没覆盖到的区域」，不能套用该桶的高准确率，
+    # 保守地回落到原始分数（并压到中档以下）。
+    if raw < min(float(b["lo"]) for b in table if b.get("n")):
+        return min(raw, _MID)
+    if raw <= points[0][0]:
+        return points[0][1]
+    if raw >= points[-1][0]:
+        return points[-1][1]
+    for (x0, y0), (x1, y1) in zip(points, points[1:], strict=False):
+        if x0 <= raw <= x1:
+            t = (raw - x0) / (x1 - x0) if x1 > x0 else 0.0
+            return _clamp(y0 + t * (y1 - y0))
+    return raw
 
 
 def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
@@ -42,62 +88,64 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     competing = result.get("competing_intents") or []
     ambiguity = result.get("ambiguity") or {}
     next_action = str(result.get("next_action") or "commit")
-    # 没有拒绝理由的备选说明模型只是「列出了可能性」，并没有真正排除它；
-    # 这类弱竞争不能靠一句 next_action=commit 就放行，否则多候选歧义会被静默执行。
-    weak_competing = [c for c in competing
-                      if not isinstance(c, dict)
-                      or not str(c.get("why_rejected") or "").strip()]
-    weak_candidates = [str(c.get("intent") or "") for c in weak_competing
-                       if isinstance(c, dict) and str(c.get("intent") or "").strip()]
+
+    try:
+        raw = float(result.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        raw = 0.0
+        reasons.append("confidence_unparsable")
 
     if source == "vector":
-        # 向量层：相似度本身即可信，不采信模型自报
-        score = float(result.get("confidence") or 0.0)
-        reasons.append(f"vector_similarity={score:.3f}")
+        # 向量标尺：相似度不是正确概率，走独立的实测分桶表。
+        reasons.append(f"vector_similarity={raw:.3f}")
+        adjusted = raw
         margin = result.get("route_margin")
         if margin is not None and float(margin) < 0.06:
-            score = min(score, _MID)
+            adjusted = min(adjusted, _MID)
             reasons.append("margin_too_small")
+        score = calibrated_score(adjusted, "vector")
+        reasons.append(f"scale=vector calibrated={score:.3f}")
+    elif source in ("rule-fallback", "rate-limit"):
+        # 规则兜底标尺：规则置信度本身来自 Laplace 平滑实测，不再额外手调上限。
+        score = calibrated_score(raw, "rule")
+        reasons.append(f"scale=rule calibrated={score:.3f}")
     else:
-        try:
-            score = float(result.get("confidence") or 0.0)
-        except (TypeError, ValueError):
-            score = 0.0
-            reasons.append("confidence_unparsable")
+        # LLM 标尺：信号只做「硬上限」，不再做 +0.05 / -0.1×n 的手调加减分；
+        # 最终分数由分桶实测正确率决定。
+        adjusted = raw
         if not evidence:
-            score = min(score, 0.5)
+            adjusted = min(adjusted, 0.5)
             reasons.append("no_verifiable_evidence")
         else:
             reasons.append(f"evidence={len(evidence)}")
         if competing:
-            # competing_intents 是模型「已经排除」的备选并附了拒绝理由，
-            # 只给理由空泛的备选扣分；有明确区分依据的不该反过来惩罚判断。
-            penalty = min(0.2, 0.1 * len(weak_competing))
-            if penalty:
-                score -= penalty
-                reasons.append(f"weak_competing={len(weak_competing)} (-{penalty:.2f})")
+            weak = [c for c in competing
+                    if not isinstance(c, dict) or not str(c.get("why_rejected") or "").strip()]
+            if weak:
+                reasons.append(f"weak_competing={len(weak)} (不加分)")
             else:
-                reasons.append(f"competing={len(competing)} (理由明确，不扣分)")
+                reasons.append(f"competing={len(competing)} (理由明确，不加分)")
         amb_type = str(ambiguity.get("type") or "none")
         if amb_type not in ("none", ""):
-            score = min(score, 0.7)
+            adjusted = min(adjusted, 0.7)
             reasons.append(f"ambiguity={amb_type}")
-        if source in ("rule-fallback", "rate-limit"):
-            score = min(score, 0.75)
-            reasons.append(f"source={source}")
-
-    if route_agreement == "disagree":
-        score = min(score, _MID)
-        reasons.append("route_disagree")
-    elif route_agreement == "agree":
-        score = _clamp(score + 0.05)
-        reasons.append("route_agree (+0.05)")
+        if route_agreement == "disagree":
+            adjusted = min(adjusted, _MID)
+            reasons.append("route_disagree")
+        elif route_agreement == "agree":
+            reasons.append("route_agree (不加分)")
+        # LLM 自报置信度没有带模型输出的标注集，不能假装「实测校准过」：
+        # 保留原始数值并施加上面的硬上限，与向量/规则两条实测标尺分开。
+        score = _clamp(adjusted)
+        reasons.append(f"scale=llm self_report={score:.3f}")
 
     score = _clamp(score)
     band = BAND_HIGH if score >= _HIGH else BAND_MID if score >= _MID else BAND_LOW
 
     candidates = [str(c.get("intent") or "") for c in competing
                   if isinstance(c, dict) and c.get("intent")]
+    weak_count = len([c for c in competing
+                      if not isinstance(c, dict) or not str(c.get("why_rejected") or "").strip()])
     # 可执行性优先于形式标签：模型给出执行 plan 与「动作/领域」槽位时，说明它
     # 确实知道怎么做，形式上的 ask_clarify / missing_slot 不应触发卡片。
     # 但 person/target 只是指代对象，不代表知道做什么——「吐槽一下某人」也会
@@ -126,9 +174,10 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
         or (next_action == "ask_clarify" and not actionable)
         or (len(candidates) >= 2 and score < _HIGH
             and next_action != "commit" and not actionable)
-        # 两个及以上候选没有任何拒绝理由时，commit 只是「模型说了算」，
-        # 不足以证明它真的排除了歧义；可执行方案才是放行依据。
-        or (len(weak_candidates) >= 2 and score < _HIGH and not actionable)
+        # 两个以上「连排除理由都写不出来」的竞争意图：模型并没有真的做决定，
+        # 即使标了 commit 也不能直接执行。有可执行 plan 时仍优先执行，
+        # 避免重新引入「先挂卡再出答案」的双回复。
+        or (weak_count >= 2 and score < _HIGH and not actionable)
     )
     if should_clarify:
         reasons.append(f"clarify(next={next_action},band={band})")

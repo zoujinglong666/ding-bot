@@ -141,6 +141,7 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
     """单聊问答：优先复用 reply_bot 的规划+工具链（能查通讯录/文档/日程等），失败回退普通问答"""
     try:
         import reply_bot as rb
+        from agent_core.intent_layer import resolve_intent_decision
         if rb.requested_build_branches(question):
             if not rb.is_admin(sender_id, sender):
                 return "构建需要管理员权限。"
@@ -148,7 +149,7 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
         intent = await rb.classify_intent_llm(
             question, sender, sender_id,
             context=rb._recent_context(chat_id, sender))
-        decision = rb.resolve_intent_decision(question, intent, {"chat_id": chat_id})
+        decision = resolve_intent_decision(question, intent, {"chat_id": chat_id})
         if decision.intent != decision.raw_intent or decision.conflicts:
             print(f"[DM][INTENT-LAYER] {decision.as_log_dict()}")
         if decision.intent != decision.raw_intent or decision.route == "legacy":
