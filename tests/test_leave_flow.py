@@ -18,7 +18,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -291,7 +291,9 @@ class TestSubmitLeaveFlow(unittest.TestCase):
         # 补入职日期时，那个日期不能被当成请假开始时间
         self.ctx["question"] = "入职日期2020-03-01，代理人王五"
         preview = self._run({"hire_date": "2020-03-01", "agent": "王五"})
-        self.assertIn("2026-12-09 09:00 → 2026-12-09 18:30", preview)
+        # 日期必须按运行当天算：写死 2026-12-09 的用例过一天就变成假失败
+        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        self.assertIn(f"{tomorrow} 09:00 → {tomorrow} 18:30", preview)
         self.assertNotIn("2020-03-01 09:00", preview)
         self.assertNotIn("事由：入职日期", preview)
 
@@ -309,7 +311,8 @@ class TestSubmitLeaveFlow(unittest.TestCase):
         self.assertIn("09:00 → ", done)
         self.assertIn("18:30", done)
         self.assertNotIn("事由：确认", done)
-        self.assertNotIn("09:00 → 2026-12-09 09:00", done)
+        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        self.assertNotIn(f"{tomorrow} 09:00 → {tomorrow} 09:00", done)
 
     def test_cancel_drops_draft(self) -> None:
         self._run({"leave_type": "病假", "start": "2026-12-09",
