@@ -1608,6 +1608,35 @@ def _golden_real_list_still_missing() -> str:
     return f"missing={len(agent_intent.verify_task_completion(answer, subs))}"
 
 
+def _golden_coverage_silent_with_answer() -> str:
+    """P0 黄金：有实质答案但仍有缺口时，只记可观测日志，不追加免责声明。"""
+    answer = "产品经理：黄尚勇（后端组）"
+    subs = [{"text": "产品经理都有谁", "answer_type": "list"},
+            {"text": "他们的汇报线", "answer_type": "text"}]
+    gaps: list[list] = []
+
+    def on_gap(remaining, _answer):
+        gaps.append(remaining)
+
+    out = _run(agent_core_render.ensure_answer_complete(
+        "cid", "邹京龙", "产品经理都有谁，他们的汇报线", answer,
+        {"intent": "role_members", "sub_questions": subs},
+        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions, {},
+        on_gap=on_gap))
+    return (f"notice={'没拿到可靠信息' in out} logged={bool(gaps)} "
+            f"kept={answer in out}")
+
+
+def _golden_coverage_notice_without_answer() -> str:
+    """反向保护：完全没有答案时仍必须对用户明说，不能静默。"""
+    subs = [{"text": "产品经理都有谁", "answer_type": "list"}]
+    out = _run(agent_core_render.ensure_answer_complete(
+        "cid", "邹京龙", "产品经理都有谁", "",
+        {"intent": "role_members", "sub_questions": subs},
+        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions, {}))
+    return f"notice={'没拿到可靠信息' in out}"
+
+
 def _plan_ref_matrix() -> str:
     """P0 黄金：上一步结构化字段必须能被 $1.字段 引用；引用不到必须留痕，不能静默丢弃。"""
     with_fields = {"ok": True, "tool": "user_detail",
@@ -1931,6 +1960,10 @@ def build_cases() -> list[Case]:
           "missing=0 notice=False", _golden_single_person_coverage, match="eq"),
         C("real_list_still_missing", "真正要名单的问题单人回答仍判漏答",
           "missing=1", _golden_real_list_still_missing, match="eq"),
+        C("coverage_silent_with_answer", "有实质答案时缺口只记可观测日志，不追加免责声明",
+          "notice=False logged=True kept=True", _golden_coverage_silent_with_answer, match="eq"),
+        C("coverage_notice_without_answer", "没有答案时必须对用户明说",
+          "notice=True", _golden_coverage_notice_without_answer, match="eq"),
         C("run_plan_intent_decision", "回归：_run_plan 必须能拿到 intent_decision",
           "obs=1 ctx_intent=speaker_stats", _run_plan_with_intent_decision, match="eq",
           repro="曾因 _run_plan 缺 intent_decision 参数导致 NameError"),

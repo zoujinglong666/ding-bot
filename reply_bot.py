@@ -5916,6 +5916,12 @@ async def ensure_answer_complete(chat_id: str, sender: str, question: str,
     async def _asker():
         return await _asker_dept(ctx, budget)
 
+    def _record_gap(remaining: list, current_answer: str) -> None:
+        journal_emit("coverage.gap",
+                     gaps=[str(sq.get("text") or "")[:60] for sq in remaining],
+                     answer_len=len(str(current_answer or "")),
+                     intent=str(normalized.get("intent") or ""))
+
     normalized["slots"] = await normalize_slots(
         strip_mentions(question), normalized.get("slots"), _asker,
         str(normalized.get("intent") or ""))
@@ -5923,7 +5929,7 @@ async def ensure_answer_complete(chat_id: str, sender: str, question: str,
         chat_id, sender, question, answer, normalized,
         verify_task_completion, _fallback_sub_questions,
         {name: INTENT_ROUTES[name][1] for name in ANSWER_COMPLETE_INTENTS},
-        sender_id, deadline)
+        sender_id, deadline, on_gap=_record_gap)
 
 
 PROXY_CMD_RE = re.compile(

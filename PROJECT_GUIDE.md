@@ -233,7 +233,7 @@ TaskSpec {
 | 查不到 | 如实说；权限不足说权限，不说成没功能 |
 | 统计类 | 先取全量再下结论；只有样本必须标范围 |
 
-**完成度校验**：`verify_task_completion()` 按子问题检查回答是否覆盖；未覆盖时先尝试补答，仍缺才追加如实说明。最近修复的 badcase——"找到了利益申报文件并发到群里"却被追加"没拿到可靠信息"——根因是 `boolean` 不认"找到 4 份"、`link` 不认 `dingtalk://` 深链，现已扩展完成态识别（详见 `tests/test_task_completion.py`）。另一个 badcase——"公司老板是谁"已给出 Kevin（窦凯）/董事长，却被判 `list` 未覆盖并追加"没拿到可靠信息"——根因是单人问句也被推断成名单；`list` 分支现在对「老板/负责人/主管/群主是谁」这类单数问句，只要回答含人名+「是/职位」就算覆盖，真正要名单（哪些/分别/都有/列出）仍不放宽。
+**完成度校验**：`verify_task_completion()` 按子问题检查回答是否覆盖；缺口只写 `coverage.gap` journal 与 `[COVERAGE]` 日志，不再往用户回答里追加免责声明（除非整个回答为空或明显失败才如实说明）。这样既保住 I2 的可观测性，又不会把已经正确的答案污染成"没拿到可靠信息"。历史 badcase——"找到了利益申报文件并发到群里"被追加"没拿到可靠信息"（`boolean`/`link` 完成态识别不全）、"公司老板是谁"已给出 Kevin（窦凯）/董事长却被 `list` 判定误伤——现已分别修正（详见 `tests/test_task_completion.py` 与 `run_verified.py` 的 `single_person_coverage` / `coverage_silent_with_answer`）。
 
 **出站清理**：`sanitize_outbound()` 拦截 `<tool_call>` / `[TOOL]` 标记与内部 XML 标签，整条污染时用固定兜底话术。
 

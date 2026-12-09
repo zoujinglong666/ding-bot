@@ -118,6 +118,7 @@ async def ensure_answer_complete(
     chat_id: str, sender: str, question: str, answer: str, intent: dict,
     verify_task_completion: Callable, fallback_sub_questions: Callable,
     handler_map: dict, sender_id: str = "", deadline: float | None = None,
+    on_gap: Callable | None = None,
 ) -> str:
     enforceable = {"dept_members", "role_members", "executives",
                    "document_qa", "contact_info"}
@@ -150,6 +151,16 @@ async def ensure_answer_complete(
     remaining = verify_task_completion(answer, subs)
     if remaining:
         notices = "、".join(f"「{sq.get('text', '')[:24]}」" for sq in remaining)
-        answer = (str(answer).rstrip()
-                  + f"\n\n（你问的{notices}我暂时没拿到可靠信息，先如实说明，不编造。）")
+        # I2 的可观测性必须保留，但「已给出实质答案」时不再往用户回答里塞免责声明：
+        # 那会污染本来正确的答案（「公司老板是谁」给出人名后又被说没拿到信息）。
+        if on_gap is not None:
+            try:
+                on_gap(remaining, answer)
+            except Exception as e:
+                print(f"[COVERAGE] 缺口记录失败: {e}")
+        print(f"[COVERAGE] 未覆盖 {notices}")
+        substantive = len(str(answer or "").strip()) >= 8
+        if not substantive:
+            answer = (str(answer).rstrip()
+                      + f"\n\n（你问的{notices}我暂时没拿到可靠信息，先如实说明，不编造。）")
     return answer
