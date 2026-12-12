@@ -26,6 +26,10 @@ import subprocess
 import tempfile
 
 DEFAULT_CMD = 'trae-cli run --file "{prompt_file}" --working-dir "{workdir}" --must-patch --patch-path "{patch_file}"'
+# Trae Agent 预设：用 --file 传中文 prompt，--patch-path 拿 diff，--working-dir 指向隔离工作区
+TRAE_ARGV = ["{bin}", "run", "--file", "{prompt_file}",
+             "--working-dir", "{workdir}", "--must-patch",
+             "--patch-path", "{patch_file}"]
 
 
 def build_prompt(bug: dict, repo: str, extra: str = "") -> str:
@@ -53,6 +57,9 @@ def _argv(cmd_template: str, values: dict) -> list[str]:
         if not isinstance(items, list) or not items:
             raise ValueError("CODING_AGENT_CMD_JSON 必须是非空 JSON 数组")
         return [str(x).format(**values) for x in items]
+    preset = os.getenv("CODING_AGENT", "").strip().lower()
+    if preset in ("trae", "trae-agent", "trae_agent"):
+        return [x.format(**values) for x in TRAE_ARGV]
     filled = cmd_template.format(**values)
     # Windows 路径含反斜杠，posix=False 更接近 cmd 的引号语义
     return shlex.split(filled, posix=(os.name != "nt"))
@@ -115,9 +122,12 @@ async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
         "question": question, "repo": repo, "workdir": workdir,
         "url": str(bug.get("url") or ""), "bug_id": str(bug.get("id") or ""),
         "prompt_file": "", "patch_file": patch_path,
+        "bin": os.getenv("CODING_AGENT_BIN", "").strip() or "trae-cli",
     }
-    if "{prompt_file}" in cmd_template or "{prompt_file}" in (
-            os.getenv("CODING_AGENT_CMD_JSON", "") + os.getenv("CODEBUDDY_CMD_JSON", "")):
+    preset = os.getenv("CODING_AGENT", "").strip().lower()
+    if (preset in ("trae", "trae-agent", "trae_agent")
+            or "{prompt_file}" in cmd_template or "{prompt_file}" in (
+                os.getenv("CODING_AGENT_CMD_JSON", "") + os.getenv("CODEBUDDY_CMD_JSON", ""))):
         fd, values["prompt_file"] = tempfile.mkstemp(
             prefix="coding_agent_prompt_", suffix=".txt")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -133,8 +143,9 @@ async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except FileNotFoundError:
-            return ("未执行：本机找不到编码智能体 CLI。请安装 trae-cli，"
-                    "或在 .env 设置 CODING_AGENT_CMD_JSON 为可执行命令。")
+            return ("未执行：找不到编码智能体 CLI。请在 .env 设置 "
+                    "CODING_AGENT=trae 与 CODING_AGENT_BIN=<trae-cli 绝对路径>，"
+                    "或设置 CODING_AGENT_CMD_JSON 为可执行命令。")
         except asyncio.TimeoutError:
             return f"未执行：编码智能体超过 {timeout}s 未完成。"
         if proc.returncode != 0:

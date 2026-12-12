@@ -86,6 +86,22 @@ class TestCodeBuddyAdapter(unittest.TestCase):
                 "repo": "D:\\repo", "url": BUG["url"], "bug_id": "7734"})
         self.assertEqual(argv, ["codebuddy", "-p", "D:\\tmp\\p.txt"])
 
+    def test_preset_trae_cmd(self) -> None:
+        with patch.dict("os.environ", {
+                "CODING_AGENT": "trae",
+                "CODING_AGENT_BIN": "D:\\venv\\Scripts\\trae-cli.exe"}, clear=False):
+            # 清掉高级覆盖，确保走预设
+            with patch.dict("os.environ", {
+                    "CODING_AGENT_CMD_JSON": "", "CODEBUDDY_CMD_JSON": ""}):
+                argv = codebuddy_tools._argv("ignored", {
+                    "bin": "D:\\venv\\Scripts\\trae-cli.exe",
+                    "prompt_file": "D:\\tmp\\p.txt", "workdir": "D:\\tmp\\repo",
+                    "patch_file": "D:\\tmp\\patch.diff", "question": "q",
+                    "repo": "D:\\repo", "url": BUG["url"], "bug_id": "7734"})
+        self.assertEqual(argv[:2], ["D:\\venv\\Scripts\\trae-cli.exe", "run"])
+        self.assertIn("--must-patch", argv)
+        self.assertIn("D:\\tmp\\patch.diff", argv)
+
     def test_isolated_workspace_keeps_original_untouched(self) -> None:
         """Trae 这类 CLI 会改工作区，必须在 worktree 隔离里跑。"""
         with tempfile.TemporaryDirectory() as td:

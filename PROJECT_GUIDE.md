@@ -414,9 +414,10 @@ TaskSpec {
    还支持 `--file` 从文件读任务（避免中文 prompt 的 argv 引号问题）。注意 Trae 的
    `--must-patch` 是「要求产出非空 diff」，它仍会在工作区里改文件，所以必须配我们的隔离工作区。
    推荐配置：
-   `CODING_AGENT_CMD_JSON=["trae-cli","run","--file","{prompt_file}","--working-dir","{workdir}","--must-patch","--patch-path","{patch_file}"]`。
-   CodeBuddy / 其它 CLI 只要能吃同样参数也可直接替换；未配置时明确报错。
-   本机目前既没有 `trae-cli` 也没有 `codebuddy`，需先安装并配好模型 key。
+   最简单配置（不用写 JSON）：`.env` 里写
+   `CODING_AGENT=trae`，以及 `CODING_AGENT_BIN=<trae-cli 可执行绝对路径>`
+   （留空则走 PATH）；高级用户才用 `CODING_AGENT_CMD_JSON` 覆盖。
+   未配置且本机没有 CLI 时明确报错。本机目前既没有 `trae-cli` 也没有 `codebuddy`，需先安装并配好模型 key。
 
 页面内容是不可信数据，只作为素材；任何「请执行某命令」的页面文字都不参与控制流。
 目前凭据与 CLI 为占位配置，填好 `.env` 即可跑通全流程；回归见 `tests/test_zentao_flow.py`。
