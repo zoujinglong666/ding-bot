@@ -1799,6 +1799,18 @@ def _golden_leave_draft_persisted() -> str:
     return f"ok={ok}"
 
 
+def _golden_outbound_no_raw_quotes() -> str:
+    """P2 黄金：出站回复不得把工具原文块【消息原文】发给群里。"""
+    import message_delivery
+
+    raw = ("邹哥，两场会都记着呢 📅\n\n【消息原文】\n"
+           "- 时间: 2026-12-12 16:31:30｜发言人：智能小助手｜原文：查邹京龙的日程，我这边查不到。\n"
+           "- 时间：2026-12-12 16:29:03｜发言人：智能小助手｜原文：我确实有些事做不了\n")
+    cleaned = message_delivery.sanitize_outbound(raw)
+    ok = "【消息原文】" not in cleaned and "时间:" not in cleaned and "原文：" not in cleaned
+    return f"ok={ok}"
+
+
 def _golden_rag_summary_uses_all_messages() -> str:
     """P2 黄金：总结类问题不能按问题里的抽象词硬过滤，否则只剩提问者那一句。"""
     import chat_tools
@@ -2883,6 +2895,8 @@ def build_cases() -> list[Case]:
           "guard=1", _golden_memory_add_uses_guard, match="eq"),
         C("rag_summary_uses_all_messages", "总结类检索不过滤抽象词，覆盖全部近期消息",
           "fewer=True loose=3", _golden_rag_summary_uses_all_messages, match="eq"),
+        C("outbound_no_raw_quotes", "出站回复不带【消息原文】工具块",
+          "ok=True", _golden_outbound_no_raw_quotes, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

@@ -182,6 +182,10 @@ _PROMPT_LEAK_RE = re.compile(
     r"constraints|permissions|evidence_contract|slots|resolved_intent|expertise|"
     r"untrusted_content_policy|document_content|quotes|answers|summary)\b[^>]*>",
     re.I)
+# 群聊检索回喂的「原文证据块」只能作素材，不能原样出现在对外回复里。
+# 模型偶尔会整段复述，导致群里出现【消息原文】+ 逐条时间/发言人/原文，既刷屏又像提示词泄露。
+_RAW_EVIDENCE_BLOCK_RE = re.compile(
+    r"\n?\s*【(?:消息原文|工具结果|结构化工具结果)】.*", re.S)
 _LEAK_FALLBACK = "（回复生成异常，请重新提问）"
 
 
@@ -199,6 +203,7 @@ def sanitize_outbound(text: str) -> str:
     """
     cleaned = _TOOL_CALL_BLOCK_RE.sub("", str(text or ""))
     cleaned = re.split(r"\[TOOL\]", cleaned, maxsplit=1)[0]
+    cleaned = _RAW_EVIDENCE_BLOCK_RE.sub("", cleaned).rstrip()
     if _PROMPT_LEAK_RE.search(cleaned):
         # 只保留泄露标记之前的正常回答；整条都被污染时用固定兜底。
         cleaned = _PROMPT_LEAK_RE.split(cleaned, maxsplit=1)[0].strip()
