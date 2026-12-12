@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -644,8 +643,10 @@ def drop_draft(key: str) -> None:
 
 # ==================== 用户默认值（入职日期 / 代理人） ====================
 
-_DEFAULTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "leave_defaults.json")
+from agent_core.state_paths import state_path
+
+# 状态文件唯一路径来源：测试进程自动落临时目录，避免读写生产根目录
+_DEFAULTS_FILE = state_path("leave_defaults.json", "LEAVE_DEFAULTS_FILE")
 _DEFAULTS: dict[str, dict] | None = None
 
 

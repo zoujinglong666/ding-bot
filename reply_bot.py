@@ -4143,8 +4143,10 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
         results.append(one)
     final = f"✅ 已按原顺序回答完 {total} 个子问题。"
     sent = await send_reply(chat_id, final)
-    record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                   f"（已按 {total} 个子任务逐条发送答案）", sender)
+    # I1：历史只在最终答复真正投递成功后写入，发送失败不污染上下文
+    if sent:
+        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
+                       f"（已按 {total} 个子任务逐条发送答案）", sender)
     print(f"[REPLY][MULTI-TASK] {total} 条 -> {'成功' if sent else '失败'}")
     return True
 
@@ -5979,10 +5981,8 @@ INTENT_ROUTES = {
     "group_members": ("GROUP-MEMBERS", maybe_answer_group_members_intent),
 }
 
-# 覆盖补答只对「槽位驱动的事实型意图」重新取数；闲聊/画像类不重查。
-ANSWER_COMPLETE_INTENTS = (
-    "dept_members", "role_members", "executives", "contact_info", "document_qa",
-)
+# 覆盖补答只对「槽位驱动的事实型意图」重新取数；白名单唯一归属在 coverage.py。
+from agent_core.delivery.coverage import ENFORCEABLE_INTENTS as ANSWER_COMPLETE_INTENTS
 
 
 def has_deterministic_handler(intent_name: str) -> bool:

@@ -6,6 +6,8 @@ import re
 from typing import Any
 from collections.abc import Callable
 
+from agent_core.delivery import coverage
+
 IMAGE_TAG = "[IMAGE]"
 
 
@@ -120,23 +122,19 @@ async def ensure_answer_complete(
     handler_map: dict, sender_id: str = "", deadline: float | None = None,
     on_gap: Callable | None = None,
 ) -> str:
-    enforceable = {"dept_members", "role_members", "executives",
-                   "document_qa", "contact_info"}
-    it = (intent or {}).get("intent", "")
-    subs = (intent or {}).get("sub_questions") or fallback_sub_questions(question)
-    if not subs:
-        return answer
-    missing = verify_task_completion(answer, subs)
+    # 缺口判定唯一入口：coverage.resolve_gap_items（分句 + sub_questions 同源）
+    missing = coverage.resolve_gap_items(question, intent, answer, verify_task_completion)
     if not missing:
         return answer
-    multi = bool(re.search(r"(以及|还有|并且|同时|顺便|另外|；|;)", question or ""))
-    if it not in enforceable and not (len(subs) >= 2 and multi):
+    it = (intent or {}).get("intent", "")
+    if it not in coverage.ENFORCEABLE_INTENTS:
         return answer
     if it == "contact_info" and re.search(r"私聊|私信|单独发你", answer or ""):
         return answer
     handler = handler_map.get(it)
     if handler:
-        need_shape = "list" if any(sq.get("answer_type") == "list" for sq in missing) else "text"
+        need_shape = "list" if any(
+            sq.get("answer_type") == "list" for sq in missing) else "text"
         slots = dict((intent or {}).get("slots") or {})
         slots["answer_shape"] = need_shape
         try:
@@ -145,10 +143,10 @@ async def ensure_answer_complete(
             print(f"[VERIFY] 补答失败: {e}")
             extra = None
         if (extra and str(extra).strip()
-                and len(verify_task_completion(extra, subs))
-                < len(verify_task_completion(answer, subs))):
+                and len(verify_task_completion(extra, missing))
+                < len(verify_task_completion(answer, missing))):
             answer = extra
-    remaining = verify_task_completion(answer, subs)
+    remaining = coverage.resolve_gap_items(question, intent, answer, verify_task_completion)
     if remaining:
         notices = "、".join(f"「{sq.get('text', '')[:24]}」" for sq in remaining)
         # I2 的可观测性必须保留，但「已给出实质答案」时不再往用户回答里塞免责声明：

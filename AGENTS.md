@@ -170,10 +170,14 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                         → 结构化字段优先（$1.部门 可引用），ID 抽取降为兜底
   chat_tools._COUNTING_QUERY_RE 独立判定 + reply_bot._activity_subject 补步分支
                                         → tool_evidence.chat_evidence_need 统一裁决计数/原文
+  render.ensure_answer_complete 自带覆盖判定/enforceable
+                                        → coverage.resolve_gap_items + ENFORCEABLE_INTENTS 唯一裁决
+  leave_flow 自拼 leave_defaults.json 路径
+                                        → state_paths.state_path
 
 待清理（只减不增）：
   reply_bot._with_model_error_notice（保留语义，迁入 compose）
-  agent_core/delivery/render.ensure_answer_complete（与 coverage 合并）
+  多任务/图片等分支直接 send_reply + record_history（P1 统一 Turn/compose 时收敛）
 ```
 
 迁移顺序（**不可跳步**）：

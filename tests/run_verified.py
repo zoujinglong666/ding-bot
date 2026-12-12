@@ -2008,6 +2008,65 @@ def _golden_coverage_notice_without_answer() -> str:
     return f"notice={'没拿到可靠信息' in out}"
 
 
+def _golden_multi_task_history_only_on_send() -> str:
+    """P0 黄金：多任务汇总发送失败时不得写历史（不能污染对话上下文）。"""
+    intent = {"intent": "multi_task", "source": "llm",
+              "slots": {"subtasks": ["查一下 A", "再写一首歌"]},
+              "sub_intents": [{"intent": "general", "order": 1},
+                              {"intent": "general", "order": 2}]}
+    history: list[tuple] = []
+
+    async def fake_send(*args, **kwargs):
+        return False
+
+    async def fake_answer(*args, **kwargs):
+        return "答案", False
+
+    async def fake_dispatch(*args, **kwargs):
+        return None, None
+
+    with patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "answer_with_tools", fake_answer), \
+            patch.object(reply_bot, "dispatch_intent", fake_dispatch), \
+            patch.object(reply_bot, "record_history",
+                         lambda *a, **k: history.append(a)):
+        ok = _run(reply_bot.maybe_answer_multi_task(
+            "cid", "邹京龙", "oid", "q", intent, time.monotonic() + 60, True))
+    return f"ok={ok} history={len(history)}"
+
+
+def _golden_leave_defaults_path() -> str:
+    """P0 黄金：请假默认值文件必须走 state_paths，测试不得写生产根目录。"""
+    from pathlib import Path as _Path
+    import leave_flow
+    from agent_core.state_paths import state_dir
+
+    ok = _Path(leave_flow._DEFAULTS_FILE).parent == state_dir()
+    return f"ok={ok}"
+
+
+def _golden_coverage_unified_entry() -> str:
+    """P0 黄金：render 的补答判定必须与 coverage.resolve_gaps 同源。"""
+    from agent_core.delivery import render
+    from agent_core.delivery import coverage
+
+    question = "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌"
+    intent = {"intent": "role_members", "slots": {"role": "产品经理"},
+              "sub_questions": []}
+    answer = "查到 4 位产品经理：\n- 黄尚勇\n- 付家华"
+    gaps = coverage.resolve_gaps(question, intent, answer)
+    seen: list[list] = []
+
+    def on_gap(remaining, _answer):
+        seen.append(remaining)
+
+    _run(render.ensure_answer_complete(
+        "cid", "邹京龙", question, answer, intent,
+        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions,
+        {}, on_gap=on_gap))
+    return f"gaps={len(gaps)} logged={bool(seen)}"
+
+
 def _plan_ref_matrix() -> str:
     """P0 黄金：上一步结构化字段必须能被 $1.字段 引用；引用不到必须留痕，不能静默丢弃。"""
     with_fields = {"ok": True, "tool": "user_detail",
@@ -2403,6 +2462,12 @@ def build_cases() -> list[Case]:
           "intent=person_profile", _golden_handoff_skips_profile, match="eq"),
         C("single_person_coverage", "单人问句给出人名后不得追加没拿到信息的免责声明",
           "missing=0 notice=False", _golden_single_person_coverage, match="eq"),
+        C("coverage_unified_entry", "补答判定与 coverage.resolve_gaps 同源，空格分隔的第二诉求不丢",
+          "gaps=1 logged=True", _golden_coverage_unified_entry, match="eq"),
+        C("leave_defaults_state_path", "请假默认值文件归 state_paths，测试不写生产根目录",
+          "ok=True", _golden_leave_defaults_path, match="eq"),
+        C("multi_task_history_only_on_send", "多任务发送失败不得写历史",
+          "ok=True history=0", _golden_multi_task_history_only_on_send, match="eq"),
         C("real_list_still_missing", "真正要名单的问题单人回答仍判漏答",
           "missing=1", _golden_real_list_still_missing, match="eq"),
         C("coverage_silent_with_answer", "有实质答案时缺口只记可观测日志，不追加免责声明",

@@ -65,7 +65,7 @@ def missing_sub_questions(
     verify: Callable[[str, list], list] | None = None,
 ) -> list[str]:
     """返回子问题清单里仍未被答复的条目文本。"""
-    if not isinstance(sub_questions, list) or len(sub_questions) < 2:
+    if not isinstance(sub_questions, list):
         return []
     checker = verify
     if checker is None:
@@ -82,18 +82,31 @@ def missing_sub_questions(
     return out
 
 
+# 覆盖补答只对「槽位驱动的事实型意图」重新取数；其余意图不重查。
+# 唯一归属在 coverage.py，render 与 reply_bot 都只读它，避免两处白名单漂移。
+ENFORCEABLE_INTENTS = frozenset(
+    {"dept_members", "role_members", "executives", "contact_info", "document_qa"})
+
+
+def resolve_gap_items(
+    question: str, intent: dict | None, answer: str,
+    verify: Callable[[str, list], list] | None = None,
+) -> list[dict]:
+    """统一缺口判定：返回原始 sub_question 字典，供补答阶段决定 answer_shape。"""
+    intent = intent or {}
+    rest = remaining_clauses(question, intent.get("slots"))
+    if rest:
+        return [{"text": rest, "answer_type": "text"}]
+    subs = intent.get("sub_questions") or []
+    pending = set(missing_sub_questions(answer, subs, verify))
+    return [dict(sq) for sq in subs
+            if isinstance(sq, dict) and str(sq.get("text") or "") in pending]
+
+
 def resolve_gaps(
     question: str, intent: dict | None, answer: str,
     verify: Callable[[str, list], list] | None = None,
 ) -> list[str]:
-    """确定性答复之后还欠哪些诉求（统一入口）。
-
-    优先分句判定（按实体剔除已答部分，避免把第一问再答一遍），
-    分句判不出时再用 sub_questions 覆盖校验兜底。
-    """
-    intent = intent or {}
-    slots = intent.get("slots") if isinstance(intent.get("slots"), dict) else {}
-    rest = remaining_clauses(question, slots)
-    if rest:
-        return [rest]
-    return missing_sub_questions(answer, intent.get("sub_questions"), verify)
+    """文本形态的缺口列表（兼容旧调用方）。"""
+    return [str(item.get("text") or "")
+            for item in resolve_gap_items(question, intent, answer, verify)]
