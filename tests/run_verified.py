@@ -1786,6 +1786,44 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_leave_draft_persisted() -> str:
+    """P2 黄金：请假草稿落跨轮状态库，另一实例可见（重启不丢）。"""
+    import leave_flow
+    from agent_core.turn_state import StateDict
+
+    key = "cid-golden|oid-golden"
+    leave_flow.save_draft(key, {"leave_type": "病假"})
+    other = StateDict("leave_draft")
+    ok = (other.get(key) or {}).get("leave_type") == "病假"
+    leave_flow.drop_draft(key)
+    return f"ok={ok}"
+
+
+def _golden_turn_state_store() -> str:
+    """P2 黄金：跨轮状态落 sqlite，多实例共享、TTL、clear 都可见。"""
+    import os
+    import tempfile
+    from agent_core.turn_state import StateDict
+
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "turn_state.sqlite")
+        old = os.environ.get("TURN_STATE_DB", "")
+        os.environ["TURN_STATE_DB"] = path
+        try:
+            a = StateDict("probe")
+            b = StateDict("probe")
+            a["k"] = {"v": 1}
+            visible = b.get("k") == {"v": 1}
+            a.clear()
+            cleared = b.get("k") is None
+        finally:
+            if old:
+                os.environ["TURN_STATE_DB"] = old
+            else:
+                os.environ.pop("TURN_STATE_DB", None)
+    return f"visible={visible} cleared={cleared}"
+
+
 def _golden_plan_typed_artifact() -> str:
     """P2 黄金：工具结果输出 typed artifact，后续步骤通过字段引用而非文本正则。"""
     from agent_core.planning.plan import artifact_from
@@ -2746,6 +2784,10 @@ def build_cases() -> list[Case]:
         C("plan_bounded_replan", "失败回灌重规划有硬上限",
           "attempts=['bad', 'retry1', 'retry2'] success=1",
           _golden_plan_bounded_replan, match="eq"),
+        C("turn_state_store", "跨轮状态 sqlite 多实例共享且可清理",
+          "visible=True cleared=True", _golden_turn_state_store, match="eq"),
+        C("leave_draft_persisted", "请假草稿落 sqlite 跨轮状态库",
+          "ok=True", _golden_leave_draft_persisted, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

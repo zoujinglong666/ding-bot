@@ -2333,7 +2333,11 @@ TOOL_REGISTRY["set_reminder"] = {
 # LLM 生成选项 → A2UI 互动卡片（渲染失败降级纯文本 1/2/3）→ 点选/文本回复 → 拼合问题重走管线。
 # 安全：仅原提问者点选有效；event_id 去重防重放；挂起 5 分钟超时；已澄清 1 次仍模糊则如实回答。
 
-pending_clarifies: dict[str, dict] = {}  # conversation_id -> 挂起澄清状态
+# 跨轮状态统一到 sqlite：重启/多 worker 共享，带 TTL
+from agent_core.turn_state import StateDict
+
+# conversation_id -> 挂起澄清状态
+pending_clarifies = StateDict("clarify")
 _card_expired_notice: dict[str, float] = {}  # 卡片失效提示的 60 秒节流表
 
 async def route_intent(chat_id: str, question: str, sender: str = "") -> tuple[str, float] | None:

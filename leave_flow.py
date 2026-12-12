@@ -594,7 +594,10 @@ def detect_cancel(text: str) -> bool:
 # ==================== 草稿（预览 ↔ 确认 复用） ====================
 
 DRAFT_TTL = 900  # 15 分钟：和澄清挂起保持一致
-_DRAFTS: dict[str, dict] = {}
+from agent_core.turn_state import StateDict
+
+# 跨轮状态唯一入口：sqlite + TTL + 锁；重启/多 worker 共享
+_DRAFTS = StateDict("leave_draft")
 
 _DRAFT_FIELDS = ("leave_type", "start", "end", "period", "half_day", "reason",
                  "agent", "hire_date", "images")

@@ -16,7 +16,10 @@ import time
 import zentao_tools
 import codebuddy_tools
 
-_PENDING: dict[str, dict] = {}
+# 跨轮状态统一到 sqlite，重启不丢、多 worker 共享
+from agent_core.turn_state import StateDict
+
+_PENDING = StateDict("zentao")
 TTL = 900
 _CONFIRM_RE = re.compile(r"^\s*确认\b", re.I)
 _CANCEL_RE = re.compile(r"^\s*(取消|算了|不修了)\b")
