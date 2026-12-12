@@ -71,7 +71,8 @@ def _rag_llm_fn():
 
 async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
                             limit: int = 30, keyword: str = "",
-                            want_self: bool = False) -> tuple[list[RankedMessage], bool]:
+                            want_self: bool = False,
+                            strict: bool = True) -> tuple[list[RankedMessage], bool]:
     """群消息 RAG-lite 检索：dws 实时拉取 → 关键词/2-gram 融合 → LLM 重排。
 
     只检索当前群、只在内存排序、不写任何存储（F8 / §19 隐私口径）。
@@ -103,7 +104,10 @@ async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
         sender = str(_pick(m, "senderName", "senderNick", "sender", "senderId") or "未知")
         haystack = f"{sender} {text}".lower()
         is_self = ROBOT_NAME in sender
-        if tokens and not any(t.lower() in haystack for t in tokens) and not (want_self and is_self):
+        # 总结/画像类问题的问题词（「总结群发言」）不是消息主题词，
+        # 硬过滤只会留下提问者自己那句；交给打分与 LLM 重排选相关消息。
+        if strict and tokens and not any(t.lower() in haystack for t in tokens) \
+                and not (want_self and is_self):
             continue
         ts = str(_pick(m, "createdAt", "createTime", "sendTime", "time") or "")[:19]
         # 历史消息里的 @机器人 若被模型复述进回答，钉钉事件流会当成新一轮 @ 触发机器人，
@@ -238,7 +242,9 @@ async def _tool_search_chat(args: dict, ctx: dict) -> str:
     want_self = _asks_about_self(question)
     ranked, all_failed = await rag_lite_retrieve(
         query=kw or question, chat_id=cid, days=days, limit=40,
-        keyword=kw, want_self=want_self)
+        keyword=kw, want_self=want_self,
+        # 显式关键词才硬过滤；总结/画像类用全量近期消息交给重排
+        strict=bool(kw) and need.mode != "transcript")
     if all_failed:
         return "群消息检索失败（接口异常或权限不足），请稍后再试"
     label = f"关键词「{kw}」近{days}天" if kw else "最近消息"

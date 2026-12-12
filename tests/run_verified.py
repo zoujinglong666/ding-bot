@@ -1799,6 +1799,37 @@ def _golden_leave_draft_persisted() -> str:
     return f"ok={ok}"
 
 
+def _golden_rag_summary_uses_all_messages() -> str:
+    """P2 黄金：总结类问题不能按问题里的抽象词硬过滤，否则只剩提问者那一句。"""
+    import chat_tools
+
+    msgs = [
+        {"messageId": "m1", "text": "今天讨论了排期和接口'", "sender": "赖福彬", "createdAt": "2026-12-12 10:00:00"},
+        {"messageId": "m2", "text": "总结群发言", "sender": "邹京龙", "createdAt": "2026-12-12 16:08:00"},
+        {"messageId": "m3", "text": "构建失败了，明天再修", "sender": "叶智强", "createdAt": "2026-12-12 11:00:00"},
+    ]
+
+    async def fake_fetch(*args, **kwargs):
+        return list(msgs), False
+
+    rows_seen: list[int] = []
+    original_score = chat_tools.score_messages
+
+    def fake_score(query, tokens, rows):
+        rows_seen.append(len(rows))
+        return original_score(query, tokens, rows)
+
+    with __import__("unittest.mock", fromlist=["patch"]).patch.object(
+            chat_tools, "_fetch_chat_msgs", fake_fetch), \
+            __import__("unittest.mock", fromlist=["patch"]).patch.object(
+                chat_tools, "score_messages", fake_score):
+        _run(chat_tools.rag_lite_retrieve(
+            "总结群发言", "cid", days=7, limit=10))
+        _run(chat_tools.rag_lite_retrieve(
+            "总结群发言", "cid", days=7, limit=10, strict=False))
+    return f"fewer={rows_seen[0] < rows_seen[1]} loose={rows_seen[1]}"
+
+
 def _golden_memory_recall_scores_all() -> str:
     """P2 黄金：记忆召回先全量打分再截断，老的高相关条目不能被 LIMIT 200 漏掉。"""
     import os
@@ -2850,6 +2881,8 @@ def build_cases() -> list[Case]:
           "hit=True", _golden_memory_recall_scores_all, match="eq"),
         C("memory_add_uses_guard", "memory_cli add 必经写入门禁",
           "guard=1", _golden_memory_add_uses_guard, match="eq"),
+        C("rag_summary_uses_all_messages", "总结类检索不过滤抽象词，覆盖全部近期消息",
+          "fewer=True loose=3", _golden_rag_summary_uses_all_messages, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",
