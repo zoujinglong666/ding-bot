@@ -1786,6 +1786,19 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_handoff_in_intent_layer() -> str:
+    """P1 黄金：自指岗位 handoff 必须归属 intent_layer，不在归一化层打补丁。"""
+    from agent_core.intent_layer import resolve_intent_decision
+
+    raw = {"intent": "dept_members", "source": "llm", "confidence": 0.9,
+           "slots": {"role": "产品经理", "dept": "我们部门"}}
+    question = "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌"
+    decision = resolve_intent_decision(question, raw)
+    subs = getattr(decision, "sub_intents", ())
+    return (f"intent={decision.intent} "
+            f"first={subs[0].get('intent') if subs else ''}")
+
+
 def _golden_intent_tools_single_source() -> str:
     """P1 黄金：意图→工具映射只有一份，intent_layer 为主，agent_intent 复用。"""
     from agent_core import intent_layer
@@ -1939,26 +1952,34 @@ def _golden_plan_routes_self_role_step() -> str:
 
 
 def _golden_handoff_self_role_single() -> str:
-    """P0 黄金：自指部门 + 岗位由应用层 handoff，不再让模型在两条路径间摇摆。"""
+    """P0 黄金：自指部门 + 岗位由 intent_layer 的 handoff 收敛到 role_members。"""
+    from agent_core.intent_layer import resolve_intent_decision
+
     obj = {"intent": "dept_members", "goal": "查本部门产品经理",
-           "slots": {"role": "产品经理", "dept": "我们部门"}}
-    out = agent_intent._normalize_intent_result(
-        obj, {"intent": "general"}, "我们部门有哪些产品经理")
-    slots = out.get("slots") or {}
-    return (f"intent={out.get('intent')} role={slots.get('role')} "
-            f"dept={slots.get('dept')} source={out.get('source')}")
+           "slots": {"role": "产品经理", "dept": "我们部门"}, "source": "llm"}
+    question = "我们部门有哪些产品经理"
+    normalized = agent_intent._normalize_intent_result(
+        obj, {"intent": "general"}, question)
+    decision = resolve_intent_decision(question, normalized)
+    slots = dict(normalized.get("slots") or {})
+    slots.update(decision.repaired_slots)
+    return (f"intent={decision.intent} role={slots.get('role')} "
+            f"dept={slots.get('dept')} source={normalized.get('source')}")
 
 
 def _golden_handoff_self_role_multi() -> str:
     """P0 黄金：同一条消息里「查名单 + 按姓氏写歌」必须拆成两子任务并 handoff。"""
+    from agent_core.intent_layer import resolve_intent_decision
+
     obj = {"intent": "role_members", "goal": "查名单并写歌",
-           "slots": {"role": "产品经理", "dept": "我们部门"}}
-    out = agent_intent._normalize_intent_result(
-        obj, {"intent": "general"},
-        "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌")
-    slots = out.get("slots") or {}
-    subs = out.get("sub_intents") or []
-    return (f"intent={out.get('intent')} tasks={len(slots.get('subtasks') or [])} "
+           "slots": {"role": "产品经理", "dept": "我们部门"}, "source": "llm"}
+    question = "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌"
+    normalized = agent_intent._normalize_intent_result(
+        obj, {"intent": "general"}, question)
+    decision = resolve_intent_decision(question, normalized)
+    slots = decision.repaired_slots
+    subs = decision.sub_intents
+    return (f"intent={decision.intent} tasks={len(slots.get('subtasks') or [])} "
             f"first={subs[0].get('intent') if subs else ''}")
 
 
@@ -2450,6 +2471,8 @@ def build_cases() -> list[Case]:
           "ok=True steps=1", _golden_make_plan_receives_intent, match="eq"),
         C("intent_tools_single_source", "意图→工具映射合一，不再两份漂移",
           "same=True merged=True", _golden_intent_tools_single_source, match="eq"),
+        C("handoff_in_intent_layer", "自指岗位 handoff 归属 intent_layer 裁决",
+          "intent=multi_task first=role_members", _golden_handoff_in_intent_layer, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

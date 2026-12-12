@@ -128,6 +128,7 @@ class IntentDecision:
     need_clarify: bool
     clarify_question: str
     repaired_slots: dict = field(default_factory=dict)
+    sub_intents: tuple[dict, ...] = ()
 
     def apply_to(self, intent: dict) -> dict:
         """把裁决结果写回旧 intent dict（唯一的回写点）。"""
@@ -143,6 +144,8 @@ class IntentDecision:
             for key, value in self.repaired_slots.items():
                 slots.setdefault(key, value)
             updated["slots"] = slots
+        if self.sub_intents:
+            updated["sub_intents"] = [dict(s) for s in self.sub_intents]
         return updated
 
     def as_log_dict(self) -> dict:
@@ -238,6 +241,37 @@ def role_count_repair(question: str, intent: dict | None) -> dict | None:
     return {"intent": "role_members", "slots": slots}
 
 
+def self_role_handoff(question: str, intent: str, slots: dict) -> tuple[str, dict, tuple[dict, ...]]:
+    """「我们部门 + 明确岗位」的窄口径 handoff：控制流由代码决定。
+
+    只有 role_members handler 会把自指部门解析成本人真实部门并沿组织层级上溯，
+    通用 search_contact 会停在叶子部门，所以这类问题必须强制交给确定性路由。
+    """
+    role = str((slots or {}).get("role") or "").strip()
+    if not role:
+        return intent, {}, ()
+    try:
+        from agent_core.planning.plan import mentions_self_dept
+        from agent_intent import _fallback_multi_tasks
+    except Exception:
+        return intent, {}, ()
+    if (not mentions_self_dept(question)
+            or re.search(r"(性格|画像|风格|评价|人设|脾气)", question)):
+        return intent, {}, ()
+    tasks = _fallback_multi_tasks(question)
+    original = intent
+    if len(tasks) >= 2:
+        sub_intents = (
+            {"intent": "role_members", "order": 1, "depends_on": None},
+            {"intent": original if original not in ("multi_task", "dept_members")
+             else "general", "order": 2, "depends_on": 1},
+        )
+        print(f"[HANDOFF] {original} -> multi_task: role={role}")
+        return "multi_task", {"subtasks": tasks[:2]}, sub_intents
+    print(f"[HANDOFF] {original} -> role_members: role={role}")
+    return "role_members", {}, ()
+
+
 def resolve_intent_decision(
     question: str,
     intent_decision: dict | None,
@@ -291,9 +325,17 @@ def resolve_intent_decision(
         conflicts.append("问题指向本群，但 intent=dept_members")
         final_intent = "group_members"
 
+    # 应用层 handoff：自指岗位查询不能让模型在两条能力不同的路径间随机选
+    handoff_slots: dict = {}
+    handoff_subs: tuple[dict, ...] = ()
+    if not need_clarify:
+        final_intent, handoff_slots, handoff_subs = self_role_handoff(
+            question, final_intent, slots)
+
     repair = role_count_repair(question, {"intent": final_intent})
-    repaired_slots: dict = repair["slots"] if repair else {}
+    repaired_slots: dict = dict(handoff_slots)
     if repair:
+        repaired_slots.update(repair["slots"])
         conflicts.append(f"数量+岗位诉求覆盖 {final_intent}")
         final_intent = repair["intent"]
 
@@ -338,6 +380,7 @@ def resolve_intent_decision(
             need_clarify=need_clarify,
             clarify_question=clarify_question,
             repaired_slots=repaired_slots,
+            sub_intents=handoff_subs,
         )
 
     rationale = (
@@ -360,4 +403,5 @@ def resolve_intent_decision(
         need_clarify=need_clarify,
         clarify_question=clarify_question,
         repaired_slots=repaired_slots,
+        sub_intents=handoff_subs,
     )

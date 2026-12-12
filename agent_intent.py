@@ -1253,32 +1253,8 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         if not clarify_question:
             clarify_question = "能补充一下具体对象或范围吗？"
     sub_intents = _normalize_sub_intents(obj.get("sub_intents"))
-    # 应用层 handoff（窄口径）：「我们部门 + 明确岗位」的控制流由代码决定，
-    # 不交给模型在 role_members / dept_members / 通用 search_contact 之间随机选。
-    # 这正是「有时对有时错」的根因：只有 role_members handler 会沿组织层级上溯。
-    if not need_clarify:
-        try:
-            from agent_core.planning.plan import mentions_self_dept
-            original_intent = intent
-            role_hint = str(slots.get("role") or "").strip()
-            if (role_hint and mentions_self_dept(question)
-                    and not re.search(r"(性格|画像|风格|评价|人设|脾气)", question)):
-                tasks = _fallback_multi_tasks(question)
-                if len(tasks) >= 2:
-                    intent = "multi_task"
-                    slots["subtasks"] = tasks[:2]
-                    # 第一个子问题必须落到 role_members；第二个保留模型原意图，用来写歌/创作。
-                    sub_intents = [
-                        {"intent": "role_members", "order": 1, "depends_on": None},
-                        {"intent": original_intent if original_intent not in
-                         ("multi_task", "dept_members") else "general",
-                         "order": 2, "depends_on": 1},
-                    ]
-                else:
-                    intent = "role_members"
-                print(f"[HANDOFF] {original_intent} -> {intent}: role={role_hint}")
-        except Exception as e:
-            print(f"[HANDOFF] 跳过: {type(e).__name__}: {e}")
+    # 自指岗位 handoff 已上移到 agent_core.intent_layer.self_role_handoff；
+    # 这里只做意图 JSON 的字段归一，不再按问题文本改写意图。
     shape = str(obj.get("answer_shape") or "").strip()
     if shape not in ("list", "count", "yes_no", "profile", "relationship",
                      "advice", "action", "text"):
