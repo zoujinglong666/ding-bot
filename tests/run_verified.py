@@ -1816,6 +1816,26 @@ def _golden_promise_reply_to_lookup() -> str:
     return f"promise={is_promise} lookup={len(called)} sent={sent}"
 
 
+def _golden_proactive_lookup_uses_raw() -> str:
+    """P1 黄金：委派检索把用户原话交给规划器，会话上下文只作 prior_context。"""
+    captured: dict = {}
+
+    async def fake_answer(*args, **kwargs):
+        captured["question"] = args[2]
+        captured["prior"] = kwargs.get("prior_context") or ""
+        return "深圳今天晴 28℃", True
+
+    with patch.object(reply_bot, "answer_with_tools", fake_answer), \
+            patch.object(reply_bot, "send_reply", AsyncMock(return_value=True)), \
+            patch.object(reply_bot.session_mod, "render_context",
+                         return_value="上一轮：问过天气"), \
+            patch.object(reply_bot, "_record_bot_turn", lambda *a, **k: None):
+        ok = _run(reply_bot._handle_proactive_lookup(
+            "cid", "小助手，查询下今天深圳天气。", "邹京龙", "oid"))
+    return (f"ok={ok} raw={captured.get('question')} "
+            f"ctx={'上一轮' in captured.get('prior', '')}")
+
+
 def _golden_proactive_query_uses_raw() -> str:
     """P1 黄金：联网检索词必须来自用户原话，不能把主动接话 meta prompt 当搜索词。"""
     meta = ("群里有人谈到了你，但没 @ 你。你要像真人一样自然接一句话，"
@@ -2681,6 +2701,9 @@ def build_cases() -> list[Case]:
         C("proactive_query_uses_raw", "联网检索词取用户原话而非 meta prompt",
           "raw=小助手，查询下今天深圳天气。 query_has_weather=True",
           _golden_proactive_query_uses_raw, match="eq"),
+        C("proactive_lookup_uses_raw", "委派检索规划器只收用户原话，上下文走 prior_context",
+          "ok=True raw=小助手，查询下今天深圳天气。 ctx=True",
+          _golden_proactive_lookup_uses_raw, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

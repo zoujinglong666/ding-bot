@@ -8271,14 +8271,13 @@ async def _handle_proactive_lookup(chat_id: str, message: str, sender: str,
         deadline = time.monotonic() + 90
         allowed = {n for n in TOOL_REGISTRY if n not in PRIVACY_TOOLS}
         is_admin_user = is_admin(str(sender_id or ""), str(sender or ""))
-        # 会话上下文拼进 question：让规划器知道「进行中的任务/上一轮问过什么」，
-        # 否则用户回答上一轮提问（如「正好要仓储的」）会被规划成无关闲聊。
+        # 原话原样交给规划器；会话上下文走 prior_context，避免 meta prompt 被当搜索词。
         session_ctx = session_mod.render_context(chat_id, str(sender or ""), limit=6)
-        planner_question = (
-            f"{message}\n\n【会话上下文】\n{session_ctx}" if session_ctx else message)
+        prior_context = (f"会话上下文（不是本次请求）：\n{session_ctx}" if session_ctx else "")
         answer, tool_used = await answer_with_tools(
-            chat_id, str(sender or "群友"), planner_question, str(sender_id or ""), deadline,
+            chat_id, str(sender or "群友"), message, str(sender_id or ""), deadline,
             admin=is_admin_user, allowed_tools=allowed,
+            prior_context=prior_context,
             intent_hint=("用户没 @ 你但明确委派你去查证。这是委派检索任务，不是闲聊。"
                          "按对象选对工具：用户说「文档/绩效文档/报表/链接/发我」= 要找钉盘文件，"
                          "必须先用 search_drive{query} 搜钉盘/文档空间拿真实文件名和链接，"
@@ -8302,7 +8301,7 @@ async def _handle_proactive_lookup(chat_id: str, message: str, sender: str,
 
         sent = await compose_turn(
             Turn(chat_id, str(sender or ""), str(sender_id or ""),
-                 planner_question, answer, "PROACTIVE-LOOKUP"),
+                 message, answer, "PROACTIVE-LOOKUP"),
             send=send_reply, record=_record_lookup,
             notice=lambda x: x, safe_log=_safe_log_text, display_name=display_name)
         journal_emit("proactive.lookup", chat_id=chat_id, sender=str(sender or ""),
