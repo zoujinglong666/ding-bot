@@ -1786,6 +1786,42 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_build_history_only_on_send() -> str:
+    """P1 黄金：构建答复发送失败时不写历史。"""
+    history: list[tuple] = []
+
+    async def fake_send(*args, **kwargs):
+        return False
+
+    with patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "maybe_answer_pipeline_status",
+                         AsyncMock(return_value="构建成功")), \
+            patch.object(reply_bot, "record_history",
+                         lambda *a, **k: history.append(a)):
+        ok = _run(reply_bot.maybe_answer_build_intent(
+            "cid", "邹京龙", "oid", "构建状态",
+            {"intent": "build", "slots": {"action": "status"}}, True))
+    return f"ok={ok} history={len(history)}"
+
+
+def _golden_batch_image_history_only_on_send() -> str:
+    """P1 黄金：批量头像发送失败时不写历史。"""
+    history: list[tuple] = []
+
+    async def fake_send(*args, **kwargs):
+        return False
+
+    with patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "generate_image",
+                         AsyncMock(return_value="https://x/a.png")), \
+            patch.object(reply_bot, "record_history",
+                         lambda *a, **k: history.append(a)):
+        handled, answer = _run(reply_bot.handle_batch_image_answer(
+            "cid", "邹京龙", "画头像",
+            reply_bot.IMAGE_BATCH_TAG + "a cat||a dog", time.monotonic() + 60))
+    return f"handled={handled} history={len(history)}"
+
+
 def _golden_image_history_only_on_send() -> str:
     """P1 黄金：图片答复发送失败时不写历史，进度消息也不写。"""
     history: list[tuple] = []
@@ -2559,6 +2595,10 @@ def build_cases() -> list[Case]:
           "ok=True sends=1 records=0", _golden_turn_compose_progress_skip_history, match="eq"),
         C("image_history_only_on_send", "图片分支发送失败不得写历史",
           "ok=True history=0", _golden_image_history_only_on_send, match="eq"),
+        C("build_history_only_on_send", "构建答复发送失败不得写历史",
+          "ok=True history=0", _golden_build_history_only_on_send, match="eq"),
+        C("batch_image_history_only_on_send", "批量头像发送失败不得写历史",
+          "handled=True history=0", _golden_batch_image_history_only_on_send, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

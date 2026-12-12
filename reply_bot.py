@@ -1570,14 +1570,20 @@ async def maybe_answer_build_intent(chat_id: str, sender: str, sender_id: str,
         answer = (await maybe_answer_pipeline_status(question) if action == "status"
                   else await maybe_answer_pipeline_log(question))
         if answer:
-            await send_reply(chat_id, answer)
-            record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", answer, sender)
+            await compose_turn(
+                Turn(chat_id, sender, sender_id, question, answer, "BUILD-STATUS"),
+                send=send_reply, record=record_history,
+                notice=_with_model_error_notice,
+                safe_log=_safe_log_text, display_name=display_name)
             return True
         return False
     if action != "trigger":
         return False
     if not admin:
-        await send_reply(chat_id, "构建需要管理员权限。")
+        await compose_turn(
+            Turn(chat_id, sender, sender_id, question, "构建需要管理员权限。", "BUILD-DENY"),
+            send=send_reply, record=None, notice=lambda text: text,
+            safe_log=_safe_log_text, display_name=display_name)
         return True
     source = str(slots.get("source") or "").strip()
     target = str(slots.get("target") or "").strip()
@@ -1586,8 +1592,11 @@ async def maybe_answer_build_intent(chat_id: str, sender: str, sender_id: str,
     else:
         branch = str(slots.get("branch") or "").strip() or None
         _, msg = await trigger_jenkins_build(branch=branch)
-    await send_reply(chat_id, msg)
-    record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", msg, sender)
+    await compose_turn(
+        Turn(chat_id, sender, sender_id, question, msg, "BUILD"),
+        send=send_reply, record=record_history,
+        notice=_with_model_error_notice,
+        safe_log=_safe_log_text, display_name=display_name)
     print(f"[REPLY][BUILD] action={action} source={source} target={target} branch={slots.get('branch')}")
     return True
 
@@ -3957,24 +3966,43 @@ async def _wait_and_send_video(chat_id: str, sender: str, video_id: str,
                             f.write(blob)
                 except Exception as e:
                     print(f"[VIDEO] 视频下载失败: {e}")
-                    await send_reply(chat_id, "视频生成好了但下载失败，稍后再试一次 🙏")
+                    await compose_turn(
+                        Turn(chat_id, sender, "", prompt,
+                             "视频生成好了但下载失败，稍后再试一次 🙏", "VIDEO-FAIL"),
+                        send=send_reply, record=None, notice=lambda text: text,
+                        safe_log=_safe_log_text, display_name=display_name)
                     return
                 print(f"[VIDEO] 视频已下载 {os.path.getsize(tmp) // 1024}KB，发送中")
                 ok = await send_video_file(chat_id, tmp)
                 with contextlib.suppress(OSError):
                     os.remove(tmp)
                 if ok:
-                    record_history(chat_id, f"{display_name(sender)} 问：（生成视频）{prompt[:60]}",
-                                   "（已生成并发送一段视频）", sender)
-                    await send_reply(chat_id, f"🎬 视频来啦～{seconds} 秒「{prompt[:40]}」")
+                    await compose_turn(
+                        Turn(chat_id, sender, "", prompt,
+                             f"🎬 视频来啦～{seconds} 秒「{prompt[:40]}」", "VIDEO"),
+                        send=send_reply, record=record_history,
+                        notice=_with_model_error_notice,
+                        safe_log=_safe_log_text, display_name=display_name)
                 else:
-                    await send_reply(chat_id, f"视频生成好了但发送失败：{url}")
+                    await compose_turn(
+                        Turn(chat_id, sender, "", prompt,
+                             f"视频生成好了但发送失败：{url}", "VIDEO-FAIL"),
+                        send=send_reply, record=None, notice=lambda text: text,
+                        safe_log=_safe_log_text, display_name=display_name)
                 return
             if st.get("status") == "failed":
                 print(f"[VIDEO] 任务失败: {str(st)[:200]}")
-                await send_reply(chat_id, "视频生成失败了，换个描述再试一次 🙏")
+                await compose_turn(
+                    Turn(chat_id, sender, "", prompt,
+                         "视频生成失败了，换个描述再试一次 🙏", "VIDEO-FAIL"),
+                    send=send_reply, record=None, notice=lambda text: text,
+                    safe_log=_safe_log_text, display_name=display_name)
                 return
-    await send_reply(chat_id, "视频生成超时了，稍后再 @ 我试试 🙏")
+    await compose_turn(
+        Turn(chat_id, sender, "", prompt,
+             "视频生成超时了，稍后再 @ 我试试 🙏", "VIDEO-TIMEOUT"),
+        send=send_reply, record=None, notice=lambda text: text,
+        safe_log=_safe_log_text, display_name=display_name)
 
 
 async def _video_queue_watchdog(chat_id: str, sender: str, prompt: str,
@@ -3989,10 +4017,18 @@ async def _video_queue_watchdog(chat_id: str, sender: str, prompt: str,
         vid, err, _ = await _create_video_task(body, _agnes_headers(), attempts=1, base_delay=1)
         print(f"[VIDEO] 排队重试#{tries}: {vid or err}")
         if vid:
-            await send_reply(chat_id, f"🎬 排到队了，视频开始生成「{prompt[:30]}」，稍等～")
+            await compose_turn(
+                Turn(chat_id, sender, "", prompt,
+                     f"🎬 排到队了，视频开始生成「{prompt[:30]}」，稍等～", "VIDEO-QUEUE"),
+                send=send_reply, record=None, notice=lambda text: text,
+                safe_log=_safe_log_text, display_name=display_name)
             await _wait_and_send_video(chat_id, sender, vid, prompt, seconds)
             return
-    await send_reply(chat_id, "视频通道一直排队，本次没生成成功；过段时间再 @ 我试试 🙏")
+    await compose_turn(
+        Turn(chat_id, sender, "", prompt,
+             "视频通道一直排队，本次没生成成功；过段时间再 @ 我试试 🙏", "VIDEO-QUEUE-FAIL"),
+        send=send_reply, record=None, notice=lambda text: text,
+        safe_log=_safe_log_text, display_name=display_name)
 
 
 async def generate_and_send_video(chat_id: str, sender: str, prompt: str):
@@ -4014,10 +4050,19 @@ async def generate_and_send_video(chat_id: str, sender: str, prompt: str):
         if queue_full:
             # 不再让用户反复 @：转后台排队，排到自动生成并发群
             spawn(_video_queue_watchdog(chat_id, sender, prompt, body, seconds))
-            await send_reply(chat_id, "视频通道当前排队已满，我已加入自动排队："
-                                      "排到后直接生成并发群里，不用再 @ 我～")
+            await compose_turn(
+                Turn(chat_id, sender, "", prompt,
+                     "视频通道当前排队已满，我已加入自动排队：排到后直接生成并发群里，不用再 @ 我～",
+                     "VIDEO-QUEUE"),
+                send=send_reply, record=None, notice=lambda text: text,
+                safe_log=_safe_log_text, display_name=display_name)
         else:
-            await send_reply(chat_id, f"视频服务暂时不可用（{last_err or '未知错误'}），稍后再 @ 我试试 🙏")
+            await compose_turn(
+                Turn(chat_id, sender, "", prompt,
+                     f"视频服务暂时不可用（{last_err or '未知错误'}），稍后再 @ 我试试 🙏",
+                     "VIDEO-FAIL"),
+                send=send_reply, record=None, notice=lambda text: text,
+                safe_log=_safe_log_text, display_name=display_name)
         return
     print(f"[VIDEO] 任务已创建 {video_id}")
     await _wait_and_send_video(chat_id, sender, video_id, prompt, seconds)
@@ -6430,7 +6475,11 @@ async def handle_batch_image_answer(chat_id: str, sender: str, question: str,
     prompts = [p.strip() for p in payload.split("||") if p.strip()][:4]
     if not prompts:
         return False, "图片生成失败了，换个描述再 @ 我试试。"
-    await send_reply(chat_id, f"收到，正在为 {len(prompts)} 位成员分别作画，请稍等。")
+    await compose_turn(
+        Turn(chat_id, sender, "", question,
+             f"收到，正在为 {len(prompts)} 位成员分别作画，请稍等。", "IMG-BATCH-PROGRESS"),
+        send=send_reply, record=None, notice=lambda text: text,
+        safe_log=_safe_log_text, display_name=display_name)
     urls: list[str] = []
     for prompt in prompts:
         if _remaining(deadline) <= 15:
@@ -6445,9 +6494,11 @@ async def handle_batch_image_answer(chat_id: str, sender: str, question: str,
     if urls:
         lines = [f"- 成员{i + 1}：![头像]({url})" for i, url in enumerate(urls)]
         final = "画好啦（按成员顺序）：\n" + "\n".join(lines)
-        sent = await send_reply(chat_id, final)
-        record_history(chat_id, f"{display_name(sender)} 问：{question}",
-                       f"（已生成并发送 {len(urls)} 张成员头像）", sender)
+        sent = await compose_turn(
+            Turn(chat_id, sender, "", question, final, "IMG-BATCH"),
+            send=send_reply, record=record_history,
+            notice=_with_model_error_notice,
+            safe_log=_safe_log_text, display_name=display_name)
         print(f"[REPLY][IMG-BATCH] {len(urls)} 张 -> {'成功' if sent else '失败'}")
         return True, final
     return False, "图片生成失败了，换个描述再 @ 我试试。"
