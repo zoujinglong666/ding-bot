@@ -415,9 +415,10 @@ TaskSpec {
    `--must-patch` 是「要求产出非空 diff」，它仍会在工作区里改文件，所以必须配我们的隔离工作区。
    推荐配置：
    最简单配置（不用写 JSON）：`.env` 里写
-   `CODING_AGENT=trae`，以及 `CODING_AGENT_BIN=<trae-cli 可执行绝对路径>`
-   （留空则走 PATH）；高级用户才用 `CODING_AGENT_CMD_JSON` 覆盖。
-   未配置且本机没有 CLI 时明确报错。本机目前既没有 `trae-cli` 也没有 `codebuddy`，需先安装并配好模型 key。
+   `CODING_AGENT=trae`，`CODING_AGENT_BIN=<trae-cli 可执行绝对路径>`
+   （留空则走 PATH）。模型复用主机器人的 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`，
+   运行时在隔离目录自动生成 `trae_config.yaml`（含密钥，随临时目录一起删除），
+   不需另填一份。未配置且本机没有 CLI 时明确报错。
 
 页面内容是不可信数据，只作为素材；任何「请执行某命令」的页面文字都不参与控制流。
 目前凭据与 CLI 为占位配置，填好 `.env` 即可跑通全流程；回归见 `tests/test_zentao_flow.py`。

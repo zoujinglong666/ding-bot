@@ -28,8 +28,9 @@ import tempfile
 DEFAULT_CMD = 'trae-cli run --file "{prompt_file}" --working-dir "{workdir}" --must-patch --patch-path "{patch_file}"'
 # Trae Agent 预设：用 --file 传中文 prompt，--patch-path 拿 diff，--working-dir 指向隔离工作区
 TRAE_ARGV = ["{bin}", "run", "--file", "{prompt_file}",
-             "--working-dir", "{workdir}", "--must-patch",
-             "--patch-path", "{patch_file}"]
+             "--working-dir", "{workdir}", "--provider", "{provider}",
+             "--model", "{model}", "--config-file", "{config_file}",
+             "--must-patch", "--patch-path", "{patch_file}"]
 
 
 def build_prompt(bug: dict, repo: str, extra: str = "") -> str:
@@ -63,6 +64,38 @@ def _argv(cmd_template: str, values: dict) -> list[str]:
     filled = cmd_template.format(**values)
     # Windows 路径含反斜杠，posix=False 更接近 cmd 的引号语义
     return shlex.split(filled, posix=(os.name != "nt"))
+
+
+def _write_trae_config(path: str) -> None:
+    """在隔离工作区里生成 trae_config.yaml；密钥只落临时目录，随工作区一起删。"""
+    import json as _json
+    key = os.getenv("OPENAI_API_KEY", "") or os.getenv("LLM_API_KEY", "")
+    base_url = os.getenv("OPENAI_BASE_URL", "") or os.getenv("LLM_BASE_URL", "")
+    model = os.getenv("CODING_AGENT_MODEL", "") or os.getenv("LLM_MODEL", "")
+    text = f"""agents:
+  trae_agent:
+    enable_lakeview: false
+    model: trae_agent_model
+    max_steps: 30
+    tools: [bash, str_replace_based_edit_tool, sequentialthinking, task_done]
+model_providers:
+  openai:
+    api_key: {_json.dumps(key)}
+    provider: openai
+    base_url: {_json.dumps(base_url)}
+models:
+  trae_agent_model:
+    model_provider: openai
+    model: {_json.dumps(model)}
+    max_tokens: 4096
+    temperature: 0.3
+    top_p: 1
+    top_k: 0
+    max_retries: 3
+    parallel_tool_calls: true
+"""
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
 
 
 def _git(args: list[str], cwd: str) -> None:
@@ -118,13 +151,19 @@ async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
     cmd_template = (os.getenv("CODING_AGENT_CMD", "").strip()
                     or os.getenv("CODEBUDDY_CMD", "").strip() or DEFAULT_CMD)
     question = build_prompt(bug, repo, extra)
+    preset = os.getenv("CODING_AGENT", "").strip().lower()
     values = {
         "question": question, "repo": repo, "workdir": workdir,
         "url": str(bug.get("url") or ""), "bug_id": str(bug.get("id") or ""),
         "prompt_file": "", "patch_file": patch_path,
         "bin": os.getenv("CODING_AGENT_BIN", "").strip() or "trae-cli",
+        "provider": os.getenv("CODING_AGENT_PROVIDER", "").strip() or "openai",
+        "model": os.getenv("CODING_AGENT_MODEL", "").strip()
+                 or os.getenv("LLM_MODEL", "").strip(),
+        "config_file": os.path.join(os.path.dirname(patch_path), "trae_config.yaml"),
     }
-    preset = os.getenv("CODING_AGENT", "").strip().lower()
+    if preset in ("trae", "trae-agent", "trae_agent"):
+        _write_trae_config(values["config_file"])
     if (preset in ("trae", "trae-agent", "trae_agent")
             or "{prompt_file}" in cmd_template or "{prompt_file}" in (
                 os.getenv("CODING_AGENT_CMD_JSON", "") + os.getenv("CODEBUDDY_CMD_JSON", ""))):
@@ -137,9 +176,17 @@ async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
         if not argv:
             return "未执行：编码智能体命令为空。"
         timeout = int(os.getenv("CODING_AGENT_TIMEOUT", os.getenv("CODEBUDDY_TIMEOUT", "300")))
+        child_env = os.environ.copy()
+        # 复用主机器人已配好的模型（OpenAI 兼容端点），不要求用户另填一份密钥
+        if child_env.get("LLM_API_KEY") and not child_env.get("OPENAI_API_KEY"):
+            child_env["OPENAI_API_KEY"] = child_env["LLM_API_KEY"]
+        if child_env.get("LLM_BASE_URL") and not child_env.get("OPENAI_BASE_URL"):
+            child_env["OPENAI_BASE_URL"] = child_env["LLM_BASE_URL"]
+        # trae-cli 内部用 Path.read_text() 读 prompt 文件；Windows 默认 GBK 会解不了 UTF-8 中文
+        child_env["PYTHONUTF8"] = "1"
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv, cwd=workdir,
+                *argv, cwd=workdir, env=child_env,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except FileNotFoundError:

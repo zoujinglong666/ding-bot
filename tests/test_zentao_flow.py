@@ -109,10 +109,24 @@ class TestCodeBuddyAdapter(unittest.TestCase):
                     "bin": "D:\\venv\\Scripts\\trae-cli.exe",
                     "prompt_file": "D:\\tmp\\p.txt", "workdir": "D:\\tmp\\repo",
                     "patch_file": "D:\\tmp\\patch.diff", "question": "q",
-                    "repo": "D:\\repo", "url": BUG["url"], "bug_id": "7734"})
+                    "repo": "D:\\repo", "url": BUG["url"], "bug_id": "7734",
+                    "provider": "openai", "model": "m", "config_file": "D:\\tmp\\trae_config.yaml"})
         self.assertEqual(argv[:2], ["D:\\venv\\Scripts\\trae-cli.exe", "run"])
         self.assertIn("--must-patch", argv)
         self.assertIn("D:\\tmp\\patch.diff", argv)
+        self.assertIn("D:\\tmp\\trae_config.yaml", argv)
+
+    def test_trae_config_written_with_model(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "trae_config.yaml")
+            with patch.dict("os.environ", {
+                    "CODING_AGENT_MODEL": "test-model",
+                    "LLM_API_KEY": "sk-secret", "LLM_BASE_URL": "https://x/v1"}):
+                codebuddy_tools._write_trae_config(path)
+            text = Path(path).read_text(encoding="utf-8")
+            self.assertIn("test-model", text)
+            self.assertIn("https://x/v1", text)
+            self.assertIn("parallel_tool_calls: true", text)
 
     def test_isolated_workspace_keeps_original_untouched(self) -> None:
         """Trae 这类 CLI 会改工作区，必须在 worktree 隔离里跑。"""
