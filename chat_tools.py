@@ -22,7 +22,7 @@ from office_tools import (
     _dws_error_text,
 )
 from tool_evidence import (
-    _DM_ROLE_RE,
+    _DM_ROLE_RE, COUNTING_QUERY_RE, chat_evidence_need,
 )
 
 
@@ -127,10 +127,8 @@ async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
     return (ranked + tail)[:max(1, min(int(limit or 30), 60))], False
 
 
-_COUNTING_QUERY_RE = re.compile(
-    r"(谁.{0,12}(最多|最少|几条|多少次|几次|没发言|都没发言)|"
-    r"发言.{0,10}(最多|最少|统计|数量|次数|排名|排行)|"
-    r"统计.{0,10}(发言|消息|条数)|发言量|谁没发言|都没发言|全员发言)", re.I)
+# 计数口径唯一来源在 tool_evidence.chat_evidence_need；这里只保留旧名兼容引用。
+_COUNTING_QUERY_RE = COUNTING_QUERY_RE
 # 机器人识别统一走 agent_core.bot_identity：从 DWS 群成员分桶 + 消息元数据
 # 自动识别，不再在代码里写死 bot 名字。
 
@@ -224,20 +222,19 @@ async def _tool_search_chat(args: dict, ctx: dict) -> str:
     cid = str(ctx.get("chat_id") or "")
     if not cid:
         return "无法获取当前群 ID，群消息检索暂不可用"
-    # 语义优先：意图模型判成 speaker_stats 就走全量统计；正则只在模型结果缺失时兜底。
+    # 取证模式由 tool_evidence.chat_evidence_need 一处裁决：
+    # 纯计数才走全量统计；总结/画像/按发言创作一律返回可引用原文。
     decision = ctx.get("intent_decision") or {}
-    intent_name = str(decision.get("intent") or "").strip()
-    if intent_name == "speaker_stats":
+    question = str(ctx.get("question") or "")
+    need = chat_evidence_need(question, decision)
+    if need.mode == "count":
         return await _tool_count_speakers(ctx)
-    if not intent_name and _COUNTING_QUERY_RE.search(str(ctx.get("question") or "")):
-        return await _tool_count_speakers(ctx)
-    days = max(1, min(int(args.get("days") or 7), 30))
-    kw = (args.get("keyword") or "").strip()
+    days = max(1, min(int(args.get("days") or (30 if need.mode == "transcript" else 7)), 30))
+    kw = (args.get("keyword") or need.target or "").strip()
     tokens = _search_tokens(kw)
     if kw and not tokens:
         # 关键词全是泛词：交给 RAG-lite 用问题原文做 2-gram 与重排，避免把「谁没发言」判错
         kw = ""
-    question = str(ctx.get("question") or "")
     want_self = _asks_about_self(question)
     ranked, all_failed = await rag_lite_retrieve(
         query=kw or question, chat_id=cid, days=days, limit=40,
@@ -271,10 +268,17 @@ async def _tool_search_chat(args: dict, ctx: dict) -> str:
         f"｜messageId：{r.mid or '无'}" + (f"｜链接：{r.link}" if r.link else "")
         for r in shown
     ]
+    if need.mode == "transcript":
+        guidance = ("本轮是基于群发言的内容型问题：必须依据下面的原文概括/创作，"
+                    "不能只给条数；用户没逐条要原文时不要复述整段工具数据，"
+                    "但要让答复能看出发言内容。")
+    else:
+        guidance = ("默认只给简洁结论，不要复述消息原文；"
+                    "用户明确要原文/原话/逐条时才逐条引用。")
     return (f"{label}共 {len(ranked)} 条（发言人分布：{dist}）。"
             f"以下按相关性排序，含前 {len(top)} 条 + 其他发言人代表消息，共 {len(shown)} 条；"
-            f"默认只给简洁结论，不要复述消息原文；用户明确要原文/原话/逐条时才逐条引用；"
-            f"画像/总结类问题必须覆盖分布里出现的发言人，不能因为列表里没展示就说对方没发言：\n"
+            f"{guidance}画像/总结类问题必须覆盖分布里出现的发言人，"
+            f"不能因为列表里没展示就说对方没发言：\n"
             + "\n".join(out))
 
 

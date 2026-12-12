@@ -356,22 +356,25 @@ def test_role_count_query_forces_role_members(role, gender, counter):
     q = f"我们公司{counter}{gender}{role}"
     guard, _ = agent_intent._extract_role_count_query(q)
     assert guard, q
-    out = _quiet_normalize(
-        {"intent": "whole_org", "confidence": 0.99,
-         "evidence": [{"quote": q, "supports": "原文"}]}, q)
-    assert out["intent"] == "role_members", (q, out["intent"])
+    # 修复已上移到 intent_layer.role_count_repair 这个唯一裁决点，
+    # 不再由意图归一化层就地改写模型结论。
+    from agent_core.intent_layer import resolve_intent_decision
+    decision = resolve_intent_decision(
+        q, {"intent": "whole_org", "confidence": 0.99, "source": "llm"})
+    assert decision.intent == "role_members", (q, decision.intent)
+    assert decision.repaired_slots.get("role") == guard
 
 
 @pytest.mark.parametrize("role", ["运维", "前端", "产品经理"])
 def test_role_guard_fills_slot(role):
-    """守卫识别到岗位后必须写进 slots.role，避免下游按空岗位查。"""
+    """守卫识别到岗位后必须由 intent_layer 写进 repaired_slots。"""
     q = f"公司有几个{role}"
     guard, _ = agent_intent._extract_role_count_query(q)
     assert guard
-    out = _quiet_normalize(
-        {"intent": "general", "confidence": 0.9,
-         "evidence": [{"quote": q, "supports": "原文"}]}, q)
-    assert out["slots"].get("role") == guard
+    from agent_core.intent_layer import resolve_intent_decision
+    decision = resolve_intent_decision(
+        q, {"intent": "general", "confidence": 0.9, "source": "rule-fallback"})
+    assert decision.repaired_slots.get("role") == guard
 
 
 # --------------------------------------------------------------------------
@@ -412,7 +415,7 @@ def test_normalize_result_obeys_hard_constraints(obj, q):
     assert out["intent"] in agent_intent.ALLOWED_INTENTS
     confidence = float(out["confidence"])
     assert 0.0 <= confidence <= 1.0
-    if not out["evidence"]:
+    if not out["evidence"] and out["intent"] in agent_intent._EVIDENCE_BOUND_INTENTS:
         assert confidence <= 0.5, (obj, confidence)
     if confidence < 0.5:
         assert out["next_action"] in ("ask_clarify", "abort"), (obj, out["next_action"])

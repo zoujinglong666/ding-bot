@@ -82,6 +82,7 @@ from agent_core.triggers import (
 from agent_core.web_fetch import fetch_url
 from agent_core.verifier import redact_unsupported, verify_answer_evidence
 from agent_core.confidence import calibrate as calibrate_intent
+from agent_core import intent_admission
 from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS, agreement_eligible
 from agent_core.semantic_router import route as semantic_route
 from agent_core.semantic_router import warmup as semantic_router_warmup
@@ -256,7 +257,7 @@ from agent_intent import (
     INTENT_TOOL_MIN_CONF, is_robot_mention, LEADER_BLOCK_WORDS, MENTION_RE,
     OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_LEADER_RE,
     _ACTION_TOOL_HINTS, _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES,
-    _activity_subject, _ask_text, _asks_about_self, _clause_is_doc,
+    _ask_text, _asks_about_self, _clause_is_doc,
     _clause_is_image, _clauses_after, _detect_compound_actions,
     _extract_doc_query, _extract_image_prompt, _extract_role_query,
     _fallback_sub_questions, _is_doc_link_request, _is_person_fact_question,
@@ -345,6 +346,7 @@ from tool_evidence import (
     _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
     _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line, _unresolved_refs,
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
+    chat_evidence_need,
     _render_leader_answer, _render_structured_obs, _resolve_args,
     _strip_guard, _strip_uid, _structured_obs, _tool_failed,
     validate_write_action, verify_grounding,
@@ -576,8 +578,8 @@ def _with_model_error_notice(answer: str) -> str:
     if "模型服务这次异常" in text or "429 限流" in text:
         return text
     return (text.rstrip()
-            + f"\n\n（说明：本轮模型服务异常（{reason}），以上是固定命令查到的结果，"
-              "没经过模型理解与改写，可能答不全。）")
+            + f"\n\n（说明：本轮模型服务异常（{reason}），以上答复没有经过模型理解与改写，"
+              "可能答不全。）")
 
 
 def _rate_limit_wait_seconds(exc: Exception) -> int:
@@ -2525,17 +2527,43 @@ def _safe_log_text(chat_id: str, text: str) -> str:
     return str(text or "")
 
 
-def _intent_actionable(intent: dict) -> bool:
+async def _send_turn_answer(chat_id: str, answer: str, question: str,
+                            sender: str, sender_id: str, tag: str) -> bool:
+    """一轮对话的唯一文本出口：异常说明 → 发送 → 成功后才写历史。
+
+    2026-12-12 修复（I1）：澄清与闲聊分支此前各自直接 send_reply，绕过
+    _with_model_error_notice，模型超时被伪装成裸澄清「请补充具体对象」。
+    发送策略只有一个归属点；新增分支必须走这里，不得再自建发送路径。
+    澄清卡片是有意的显式旁路（卡片不是文本答复，见 route_clarify_flow）。
+    """
+    text = _with_model_error_notice(answer)
+    sent = await send_reply(chat_id, text)
+    if sent:
+        safe_q = _safe_log_text(chat_id, question)
+        safe_a = _safe_log_text(chat_id, text)
+        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{safe_q}",
+                       safe_a, sender)
+    print(f"[REPLY][{tag}] -> {sender}: {'成功' if sent else '失败'}")
+    return bool(sent)
+
+
+def _intent_actionable(intent: dict, question: str = "") -> bool:
     """字面意思已经可执行：有 plan 且有动作/领域槽位，无需任何澄清。
 
     person/target 只是指代对象，不算可执行——「吐槽一下某人」也会填人名和
-    查资料的 plan，不能因此绕过澄清层。与 confidence.calibrate 口径一致。
+    查资料的 plan，不能因此绕过澄清层。唯一的例外是群发言取证：问题已明确
+    「根据某人发言写诗/总结某人发言」，目标已解析时就该执行而不是反问
+    「写群里哪位成员」（2026-12-09 trace:t431438d3）。
     """
     slots = (intent or {}).get("slots") or {}
     plan = (intent or {}).get("plan") or []
     keys = ("action", "role", "dept", "doc")
-    return bool(plan) and isinstance(slots, dict) and any(
+    actionable = bool(plan) and isinstance(slots, dict) and any(
         str(slots.get(k) or "").strip() for k in keys)
+    if actionable:
+        return True
+    need = chat_evidence_need(question, intent)
+    return need.mode == "transcript" and bool(need.target)
 
 
 async def route_clarify_flow(evt: dict, question: str, candidates: list[str],
@@ -2557,12 +2585,13 @@ async def route_clarify_flow(evt: dict, question: str, candidates: list[str],
         return False
     q = "你的意思更接近哪一个？"
     number_line = "\n".join(f"{i + 1}. {o}" for i, o in enumerate(opts))
-    biz = await send_clarify_card(chat_id, q, opts)
-    if biz:
-        await send_reply(chat_id, f"我不太确定你要问什么～\n{number_line}\n"
-                                  f"（点上方卡片按钮，或回复数字都可以）")
-    else:
-        await send_reply(chat_id, f"{q}\n{number_line}\n（回复数字即可）")
+    biz = await send_clarify_card(chat_id, q, opts)  # 显式旁路：卡片不是文本答复
+    text = (f"我不太确定你要问什么～\n{number_line}\n（点上方卡片按钮，或回复数字都可以）"
+            if biz else f"{q}\n{number_line}\n（回复数字即可）")
+    await _send_turn_answer(chat_id, text, question,
+                            str(evt.get("sender") or ""),
+                            str(evt.get("sender_open_dingtalk_id") or ""),
+                            "ROUTE-CLARIFY")
     pending_clarifies[chat_id] = {
         "options": opts,
         "original": question,
@@ -2845,28 +2874,39 @@ def _fmt_event_time(ts) -> str:
         return str(ts or "")
 
 
-async def _fetch_message_text(message_id: str) -> str:
-    """撤回后尽力回查原消息内容；拿不到就返回空（只发元信息）"""
+_RECALL_PLACEHOLDER_RE = re.compile(
+    r"^(?:消息)?已撤回$|^(?:该)?消息已撤回$|^(?:message\s+)?recalled$", re.I)
+
+
+async def _fetch_message_text(message_id: str, *, sender: str = "",
+                              conversation_id: str = "", recall_time="") -> str:
+    """撤回后回查原消息；远端拿不到或被占位文本覆盖时，退回本地 [EVT] 日志。"""
     if not message_id:
         return ""
+    remote = ""
     data = await run_dws_json(
         ["chat", "+messages-mget", "--msg-ids", message_id,
          "--no-reactions", "--no-threads", "-f", "json"], timeout=15)
-    if not data:
-        return ""
-    for lst in _find_lists(data):
-        for it in lst:
-            if not isinstance(it, dict):
-                continue
-            mid = str(_pick(it, "messageId", "openMessageId", "msgId", "id") or "")
-            if mid and mid != message_id:
-                continue
-            text = _pick(it, "text", "content", "msgContent", "plainText")
-            if isinstance(text, dict):
-                text = _pick(text, "content", "text", "plainText")
-            if text:
-                return str(text).strip()
-    return ""
+    if data:
+        for lst in _find_lists(data):
+            for it in lst:
+                if not isinstance(it, dict):
+                    continue
+                mid = str(_pick(it, "messageId", "openMessageId", "msgId", "id") or "")
+                if mid and mid != message_id:
+                    continue
+                text = _pick(it, "text", "content", "msgContent", "plainText")
+                if isinstance(text, dict):
+                    text = _pick(text, "content", "text", "plainText")
+                if text:
+                    remote = str(text).strip()
+                    break
+            if remote:
+                break
+    if remote and not _RECALL_PLACEHOLDER_RE.match(remote):
+        return remote
+    return log_store.recent_chat_message(
+        message_id, display_name(sender), str(conversation_id or "")[-8:], recall_time)
 
 
 def _format_recall_notice(body: dict, content: str) -> str:
@@ -3012,7 +3052,10 @@ async def run_recall_listener(group: str | None = None):
                 mid = str(body.get("message_id") or body.get("messageId") or "")
                 content = ""
                 if RECALL_SHOW_CONTENT:
-                    content = await _fetch_message_text(mid)
+                    recall_at = (body.get("recall_time") or body.get("recallTime")
+                                 or body.get("event_time") or body.get("timestamp") or "")
+                    content = await _fetch_message_text(
+                        mid, sender=sender, conversation_id=conv, recall_time=recall_at)
                 notice = _format_recall_notice(body, content)
                 sent = await send_owner_dm(notice)
                 if not sent and os.getenv("RECALL_FALLBACK_GROUP", "0") == "1":
@@ -3288,13 +3331,14 @@ async def _make_plan(chat_id: str, sender: str, question: str,
         clean.extend(fallback_plan["steps"])
         plan["need_tools"] = True
         _log("[PLAN] 自身历史问题：补充 search_chat 召回小助手消息")
-    elif _activity_subject(question) and not any(s["tool"] == "search_chat" for s in clean):
-        subject = _activity_subject(question)
-        clean.append({"tool": "search_chat",
-                      "args": {"keyword": subject[:40], "days": 7},
-                      "purpose": "查最近群消息判断动态"})
-        plan["need_tools"] = True
-        _log(f"[PLAN] 动态类问题：补充 search_chat（主体={subject[:20]}）")
+    elif not any(s["tool"] == "search_chat" for s in clean):
+        need = chat_evidence_need(question, intent_decision)
+        if need.mode == "transcript":
+            clean.append({"tool": "search_chat",
+                          "args": {"keyword": need.target[:40], "days": 30},
+                          "purpose": f"按群发言原文回答（{need.reason}）"})
+            plan["need_tools"] = True
+            _log(f"[PLAN] 群发言取证：补充 search_chat（模式={need.reason} 主体={need.target[:20]}）")
     plan["steps"] = clean
     _trace_set("plan_tools", [s["tool"] for s in clean])
     _log(f"[PLAN] need_tools={bool(plan.get('need_tools'))} goal={str(plan.get('goal') or '')[:50]} "
@@ -4318,7 +4362,9 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
     if _model_blocked(chat_id):
         fallback["source"] = "rate-limit"
         print("[MODEL] 限流冷却中，意图识别走规则兜底 -> 显式弃权")
-        return mark_abstain(fallback)
+        fallback = mark_abstain(fallback, model_error="接口限流(429)")
+        _trace_set("abstain_kind", fallback.get("abstain_kind") or "")
+        return fallback
     try:
         budget = min(INTENT_CHAIN_TIMEOUT, _remaining(deadline))
         hint = json.dumps({"intent": fallback["intent"], "slots": fallback["slots"],
@@ -4428,7 +4474,8 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         # 规则兜底也要走同一契约（mode/missingSlots/gate）；远端新增的弃权约束叠加其上：
         # 没认出来就显式标 abstain，不能伪装成 general 继续走工具链。
         fallback = _normalize_intent_result({}, fallback, q, context)
-        fallback = mark_abstain(fallback)
+        fallback = mark_abstain(fallback, model_error=_model_error_brief(e))
+        _trace_set("abstain_kind", fallback.get("abstain_kind") or "")
         _trace_set("intent_mode", fallback.get("mode"))
         _trace_set("intent_missing_slots", fallback.get("missingSlots") or [])
         _trace_set("intent_gate", fallback.get("gate"))
@@ -5394,6 +5441,30 @@ def _sender_matches_aliases(who: str, aliases: list[str]) -> bool:
         _norm_text(a) in w or w in _norm_text(a)) for a in aliases)
 
 
+def _collect_target_chat_rows(msgs, aliases: list[str],
+                              limit: int = 40) -> list[tuple[str, str, str]]:
+    """从真实群消息里抽某个人的原话；画像与群发言创作共用这一份取证逻辑。"""
+    seen: set[str] = set()
+    rows: list[tuple[str, str, str]] = []
+    for m in msgs or []:
+        if not isinstance(m, dict):
+            continue
+        who = str(_pick(m, "senderName", "senderNick", "sender", "senderId") or "")
+        if not _sender_matches_aliases(who, aliases):
+            continue
+        text = clean_text(str(_pick(m, "text", "content", "contentText", "body") or ""))[:200]
+        if len(text) < 4:
+            continue
+        key = _norm_text(text)
+        if key in seen:
+            continue
+        seen.add(key)
+        ts = str(_pick(m, "createdAt", "createTime", "sendTime", "time") or "")[:19]
+        rows.append((ts, who, text))
+    rows.sort(key=lambda r: r[0] or "")
+    return rows[-limit:]
+
+
 async def _answer_chat_profile(chat_id: str, sender: str, question: str,
                                target: str, deadline: float | None,
                                sender_id: str, admin: bool,
@@ -5427,25 +5498,7 @@ async def _answer_chat_profile(chat_id: str, sender: str, question: str,
         return "群消息检索失败（接口异常或权限不足），性格画像暂不可用"
     if all_failed:
         return "群消息检索失败（接口异常或权限不足），性格画像暂不可用"
-    seen: set[str] = set()
-    rows: list[tuple[str, str, str]] = []
-    for m in msgs or []:
-        if not isinstance(m, dict):
-            continue
-        who = str(_pick(m, "senderName", "senderNick", "sender", "senderId") or "")
-        if not _sender_matches_aliases(who, aliases):
-            continue
-        text = clean_text(str(_pick(m, "text", "content", "contentText", "body") or ""))[:200]
-        if len(text) < 4:
-            continue
-        key = _norm_text(text)
-        if key in seen:
-            continue
-        seen.add(key)
-        ts = str(_pick(m, "createdAt", "createTime", "sendTime", "time") or "")[:19]
-        rows.append((ts, who, text))
-    rows.sort(key=lambda r: r[0] or "")
-    rows = rows[-40:]
+    rows = _collect_target_chat_rows(msgs, aliases, limit=40)
     prefix = f"{display_name(sender, sender_id)}，"
     if not rows:
         return prefix + "本群近 30 天聊天记录里没抽到这个人的发言，没有依据做性格画像，就不编了。"
@@ -5491,6 +5544,74 @@ async def _answer_chat_profile(chat_id: str, sender: str, question: str,
             + "\n\n（只按群聊文字做行为观察，不是性格测评；样本有限。）")
 
 
+async def _answer_chat_grounded_creative(chat_id: str, sender: str, question: str,
+                                         target: str, deadline: float | None,
+                                         sender_id: str, admin: bool) -> str | None:
+    """按某人真实群发言创作（诗/歌/段子）；取不到原话就交回普通闲聊，不编造。"""
+    budget = min(45.0, _remaining(deadline))
+    ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
+    obs = ""
+    try:
+        if admin:
+            obs = await asyncio.wait_for(
+                _tool_user_detail({"name": target}, ctx), timeout=budget)
+        else:
+            obs = await asyncio.wait_for(
+                _tool_search_contact({"name": target}, ctx), timeout=budget)
+    except TimeoutError:
+        return "通讯录查询超时了，稍后再 @ 我试试 🙏"
+    except Exception as e:
+        print(f"[CHAT-CREATIVE] 别名解析降级: {type(e).__name__}: {e}")
+    if "匹配到多人" in str(obs or ""):
+        return f"通讯录里有多个同名的人，请补充完整姓名或部门：\n{obs}"
+    aliases = _profile_aliases(target, obs)
+    try:
+        full = await resolve_full_cid(chat_id)
+        msgs, all_failed = await asyncio.wait_for(
+            _fetch_chat_msgs(full, target, 30, sender=aliases[0]), timeout=budget)
+    except TimeoutError:
+        return "群消息检索超时了，稍后再 @ 我试试 🙏"
+    except Exception as e:
+        print(f"[CHAT-CREATIVE] 群消息检索失败: {type(e).__name__}: {e}")
+        return "群消息检索失败（接口异常或权限不足），这次没法按群发言创作"
+    if all_failed:
+        return "群消息检索失败（接口异常或权限不足），这次没法按群发言创作"
+    rows = _collect_target_chat_rows(msgs, aliases, limit=20)
+    if not rows:
+        return None
+    flat = re.sub(r"\s+", "", "\n".join(r[2] for r in rows))
+    messages = "\n".join(f"[{ts}] {who}: {text}" for ts, who, text in rows)
+    system = ("你是群里的老朋友，按用户的创作要求写一段短作品。"
+              "只能使用下面群消息里可观察的言行、措辞和关注点；"
+              "不得编造未出现的经历、身份、关系或事件。"
+              "最后单独一行必须写：证据：「逐字引用的一句原文」。")
+    user = (f"<request>{question}</request>\n<target>{target}</target>\n"
+            f"<messages>\n{messages}\n</messages>")
+    try:
+        resp = await asyncio.wait_for(
+            ai_client.chat.completions.create(
+                model=AGNES_MODEL,
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                temperature=0.7, max_tokens=500,
+            ), timeout=min(budget, 35.0))
+        text = str(resp.choices[0].message.content or "").strip()
+    except Exception as e:
+        print(f"[CHAT-CREATIVE] 生成失败: {type(e).__name__}: {e}")
+        _note_model_error(e, chat_id)
+        return (f"⚠️ 按群发言创作时模型异常（{_model_error_brief(e)}），"
+                "这次没有生成，稍后再 @ 我一次试试 🙏")
+    if not text:
+        return None
+    match = re.search(r"证据\s*[:：]\s*「([^」]{2,120})」", text)
+    quote = match.group(1) if match else ""
+    if not quote or re.sub(r"\s+", "", quote) not in flat:
+        text = re.sub(r"\n?证据\s*[:：].*$", "", text).rstrip()
+        text += f"\n证据：「{rows[-1][2][:80]}」"
+    return (f"{display_name(sender, sender_id)}，{text}\n"
+            f"（基于本群近 30 天抽到的 {len(rows)} 条 {target} 发言）")
+
+
 async def maybe_answer_casual_chat(chat_id: str, sender: str, question: str,
                                    deadline: float | None,
                                    sender_id: str, admin: bool,
@@ -5506,6 +5627,13 @@ async def maybe_answer_casual_chat(chat_id: str, sender: str, question: str,
     data["casual_mode"] = mode
     _trace_set("casual_mode", mode)
     _log(f"[CASUAL] mode={mode} target={persona_target(question, data) or '-'}")
+    need = chat_evidence_need(question, data)
+    if need.mode == "transcript" and need.reason == "creative_target" and need.target:
+        _trace_set("chat_evidence", f"{need.mode}:{need.reason}")
+        grounded = await _answer_chat_grounded_creative(
+            chat_id, sender, question, need.target, deadline, sender_id, admin)
+        if grounded:
+            return grounded
     if mode != CASUAL_MODE_PERSONA:
         return None
     target = persona_target(question, data)
@@ -6756,18 +6884,10 @@ async def _handle_event_impl(evt: dict, question: str):
     raw_text = question.strip()
     deadline = time.monotonic() + max(30, HANDLE_TIMEOUT - 15)
 
-    async def reply_with_history(answer: str, tag: str):
-        answer = _with_model_error_notice(answer)
-        sent = await send_reply(chat_id, answer)
-        # 2026-12-08 修复：只有投递成功才写历史；私聊只记脱敏摘要。
-        # 原因：用户没收到答案却被记为“已回答”，下一轮会带着错误上下文续答；
-        # 私聊原文写入 histories.json 则会长期保存请假等敏感信息。
-        if sent:
-            safe_q = _safe_log_text(chat_id, question)
-            safe_a = _safe_log_text(chat_id, answer)
-            record_history(chat_id, f"{display_name(sender, sender_id)} 问：{safe_q}",
-                           safe_a, sender)
-        print(f"[REPLY][{tag}] -> {sender}: {'成功' if sent else '失败'}")
+    async def reply_with_history(answer: str, tag: str) -> bool:
+        # 唯一出口在 _send_turn_answer：异常说明、投递、成功后写历史只实现一次。
+        return await _send_turn_answer(
+            chat_id, answer, question, sender, sender_id, tag)
 
     # 私聊控制台的自检和空命令先走确定性回复，不依赖模型，也不写群历史语义。
     if is_dm:
@@ -6905,19 +7025,30 @@ async def _handle_event_impl(evt: dict, question: str):
     # 否则会阻塞整个事件循环，连心跳与其它群的消息一起卡住。
     vr = await asyncio.to_thread(semantic_route, question)
     route_agreement = None
-    if vr.get("accepted"):
+    admission = intent_admission.check(question, vr)
+    _trace_set("route_validation", {"action": admission.action,
+                                    "reason": admission.reason,
+                                    "evidence": admission.evidence})
+    if vr.get("accepted") and admission.action == intent_admission.ALLOW:
         intent = _intent_from_route(question, vr)
         print(f"[ROUTE] 向量层命中 intent={intent['intent']} score={vr['score']} "
               f"margin={vr['margin']} backend={vr.get('backend')} "
               f"例句={vr.get('matched_example')!r}")
     else:
         # 模型意图优先：语义判断全部在 classify_intent_llm 完成。
+        # 向量 accepted 但准入层拦下时同样交回模型，并让向量 top 意图参与
+        # 一致性校准（与弃权路径共用同一判定，不新增分支逻辑）。
+        if vr.get("accepted"):
+            print(f"[ROUTE] 向量准入拦截({admission.reason}) intent={vr.get('intent')} "
+                  f"score={vr.get('score')} evidence={admission.evidence}")
         intent = await classify_intent_llm(
             question, sender, sender_id, deadline,
             context=_recent_context(chat_id, sender), chat_id=chat_id)
         # 只有「分数够但被阈值/负例拦下」的弃权才参与一致性校准；
         # 门禁弃权与低分弃权的判定统一在 agreement_eligible。
-        if vr.get("intent") and agreement_eligible(vr):
+        if vr.get("intent") and (not vr.get("accepted") or
+                                 admission.action == intent_admission.DEFER) \
+                and agreement_eligible(vr):
             route_agreement = ("agree" if vr["intent"] == intent.get("intent")
                                else "disagree")
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 顶层={vr.get('intent')} "
@@ -6947,11 +7078,7 @@ async def _handle_event_impl(evt: dict, question: str):
     # 必须早于 _skip_clarify、contract 门禁与所有快路径，否则卡片回灌会绕过澄清继续查工具。
     if str(intent.get("intent") or "") == ABSTAIN_INTENT:
         note = str(intent.get("clarify_question") or ABSTAIN_CLARIFY)
-        abstain_reply = f"{display_name(sender, sender_id)}，{note}"
-        sent = await send_reply(chat_id, abstain_reply)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                       abstain_reply, sender)
-        print(f"[REPLY][ABSTAIN] -> {sender}: {'成功' if sent else '失败'}")
+        await reply_with_history(f"{display_name(sender, sender_id)}，{note}", "ABSTAIN")
         return
 
     # 2026-12-08 新增：优先意图接统一 mode/missingSlots 门禁，其余意图仅影子观察。
@@ -6999,16 +7126,12 @@ async def _handle_event_impl(evt: dict, question: str):
         casual = await maybe_answer_casual_chat(
             chat_id, sender, question, deadline, sender_id, admin, intent.get("slots"))
         if casual:
-            sent = await send_reply(chat_id, casual)
-            if sent:
-                record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                               casual, sender)
-            print(f"[REPLY][CASUAL] -> {sender}: {'成功' if sent else '失败'}")
+            await reply_with_history(casual, "CASUAL")
             return
     # 点选卡片回灌的消息已经回答过一次澄清，任何层都不能再挂同一张卡，
     # 否则「收到你的选择…我继续处理～」之后立刻又问一遍，形成死循环。
     # 字面已可执行（有 plan+关键槽位）时同样跳过所有澄清层。
-    clarify_answered = bool(evt.get("_skip_clarify")) or _intent_actionable(intent)
+    clarify_answered = bool(evt.get("_skip_clarify")) or _intent_actionable(intent, question)
     if (not clarify_answered and calib["should_clarify"]
             and len(calib["candidates"]) >= 2
             and await route_clarify_flow(evt, question, calib["candidates"],
@@ -7018,9 +7141,7 @@ async def _handle_event_impl(evt: dict, question: str):
         clarify_question = decision.clarify_question or str(intent.get("clarify_question") or "")
         if clarify_question:
             clarify = f"{display_name(sender, sender_id)}，{clarify_question}"
-            sent = await send_reply(chat_id, clarify)
-            record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", clarify, sender)
-            print(f"[REPLY][CLARIFY] -> {sender}: {'成功' if sent else '失败'}")
+            await reply_with_history(clarify, "CLARIFY")
             return
     # 多问题：Plan-and-Solve，拆成子任务逐个处理，最后按原顺序汇总。
     if intent.get("intent") == "multi_task" and await maybe_answer_multi_task(
@@ -7202,7 +7323,7 @@ async def _handle_event_impl(evt: dict, question: str):
         print(f"[REPLY][CACHE] -> {sender}: {'成功' if sent else '失败'}")
         return
     # 意图路由（F19）：仅在意图分类已怀疑「需要澄清」时才二次确认，省一次模型调用
-    if (not evt.get("_skip_clarify") and not _intent_actionable(intent)
+    if (not evt.get("_skip_clarify") and not _intent_actionable(intent, question)
             and intent.get("need_clarify")):
         route = await route_intent(chat_id, question, sender)
         if (route and route[0] == "clarify" and route[1] >= CLARIFY_CONFIDENCE_MIN
@@ -7476,6 +7597,15 @@ def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
             print(f"[SKIP] 非目标群 {cid[-8:]} 的消息已忽略")
         return
     print(f"[EVT] {evt.get('sender', '')}@{cid[-8:]}: {evt.get('content', '')!r:.120}")
+    # 入站消息结构化落库（chat_messages）：撤回取原话等回查场景按 id/发送人精确命中，
+    # 不再依赖解析 console_logs 的 [EVT] 文本行。
+    log_store.append_chat_message({
+        "conversation_id": cid,
+        "sender": str(evt.get("sender") or ""),
+        "sender_id": str(evt.get("sender_open_dingtalk_id") or ""),
+        "message_id": str(evt.get("message_id") or "").strip(),
+        "content": str(evt.get("content") or ""),
+    })
     stream_mid = str(evt.get("message_id") or "").strip()
     if stream_mid and not mark_message_seen(stream_mid):
         # 补偿任务已先处理过这条（事件流晚到），不能重复入队。
@@ -8234,6 +8364,16 @@ async def missed_message_catchup_loop(queue: asyncio.Queue) -> None:
                     continue
                 mid = str(msg.get("messageId") or "").strip()
                 text = str(msg.get("text") or "").strip()
+                # 补偿拉到的群消息在过滤前先结构化落库：撤回取原话按 message_id
+                # 精确命中，不能只覆盖 @机器人 的消息。
+                if mid and text:
+                    log_store.append_chat_message({
+                        "conversation_id": cid,
+                        "sender": str(msg.get("sender") or ""),
+                        "sender_id": str(msg.get("senderId") or ""),
+                        "message_id": mid,
+                        "content": text,
+                    })
                 if not mid or not text or not is_robot_mention(text):
                     continue
                 if not mark_message_seen(mid):

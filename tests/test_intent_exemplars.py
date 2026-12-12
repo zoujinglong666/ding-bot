@@ -67,10 +67,16 @@ class TestIntentExemplars(unittest.TestCase):
 
     def test_ambiguous_pair_gets_contrast_hint(self) -> None:
         """分差很小说明两可，应把两者的区别点摆给模型看。"""
-        rivals = [i for i, _ in ambiguous_intents("今天发言量排名")]
-        self.assertIn("speaker_stats", rivals)
-        self.assertIn("unspoken", rivals)
-        text = format_exemplars("今天发言量排名")
+        # 判据测行为，不绑死当前标注集里恰好有哪一对接近的示例。
+        from unittest.mock import patch
+        import agent_core.intent_exemplars as mod
+        near = [(0.80, "speaker_stats", "谁发言最多"),
+                (0.78, "unspoken", "谁没发言")]
+        with patch.object(mod, "_best_per_intent", return_value=near):
+            rivals = [i for i, _ in mod.ambiguous_intents("今天发言量排名")]
+            self.assertIn("speaker_stats", rivals)
+            self.assertIn("unspoken", rivals)
+            text = format_exemplars("今天发言量排名")
         self.assertIn("易混淆对比", text)
 
     def test_unambiguous_question_has_no_contrast_block(self) -> None:

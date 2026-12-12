@@ -34,7 +34,8 @@ class TestIntentScope(unittest.TestCase):
         )
         self.assertEqual(d.scope, "dept")
         self.assertEqual(d.intent, "dept_members")
-        self.assertTrue(any("冲突" in c for c in d.conflicts))
+        # 原文明确范围后，模型自由文本 scope 只是噪声：纠偏但不再挂冲突。
+        self.assertFalse(any("scope" in c for c in d.conflicts))
 
     def test_self_attribute_still_self(self) -> None:
         d = resolve_intent_decision(

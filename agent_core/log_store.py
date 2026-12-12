@@ -7,15 +7,17 @@
 """
 from __future__ import annotations
 
+import ast
 import atexit
 import json
 import os
 import queue
+import re
 import sqlite3
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import contextlib
 
@@ -33,6 +35,124 @@ _WORKER_LOCK = threading.Lock()
 _QUEUE_MAX = int(os.getenv("AGENT_LOG_QUEUE_MAX", "20000") or 20000)
 _PENDING = 0
 _PENDING_LOCK = threading.Lock()
+
+_EVT_LINE_RE = re.compile(r"^\[EVT\]\s+(.+?)@([^:]+):\s+(.*)$")
+
+
+def _parse_log_time(value) -> datetime | None:
+    """解析日志时间：ISO 字符串、秒/毫秒时间戳都接受。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.isdigit():
+            number = int(raw)
+            return datetime.fromtimestamp(number / (1000 if number > 10_000_000_000 else 1))
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
+    except (ValueError, TypeError, OSError, OverflowError):
+        return None
+
+
+def _unquote_log_repr(raw: str) -> str:
+    """console_logs 里的 [EVT] 内容是 repr；截断导致 literal_eval 失败时退化为去引号。"""
+    text = str(raw or "").strip()
+    try:
+        value = ast.literal_eval(text)
+        if isinstance(value, str):
+            return value.strip()
+    except (ValueError, SyntaxError):
+        pass
+    return text.strip("'\"").strip()
+
+
+def recent_console_message(sender: str, group_suffix: str, before_ts,
+                           window_sec: int = 300) -> str:
+    """从本地 [EVT] 日志找回撤回前原话；只读，不写库。
+
+    撤回事件本身不带内容，远端 messages-mget 又常把已撤回消息替换成占位文本。
+    入站消息在 console_logs 有 `[EVT] 姓名@群尾8位: '原话'`，这里按
+    「发送人 + 群 + 撤回时间之前」取最近一条，作为可解释的兜底证据。
+    """
+    if not DB_PATH.exists():
+        return ""
+    end = _parse_log_time(before_ts) or datetime.now()
+    start = end - timedelta(seconds=max(1, int(window_sec)))
+    lo = start.isoformat(timespec="milliseconds")
+    hi = (end + timedelta(seconds=2)).isoformat(timespec="milliseconds")
+    candidates = {str(sender or "").strip()}
+    suffix = str(group_suffix or "").strip()
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        rows = conn.execute(
+            "select ts, line from console_logs where ts between ? and ? order by ts desc",
+            (lo, hi)).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return ""
+    for _, line in rows:
+        match = _EVT_LINE_RE.match(str(line or ""))
+        if not match:
+            continue
+        msg_sender, group, raw_content = match.groups()
+        msg_sender = msg_sender.strip()
+        if suffix and suffix not in group:
+            continue
+        if candidates and not any(
+                name and (name == msg_sender or name in msg_sender or msg_sender in name)
+                for name in candidates):
+            continue
+        text = _unquote_log_repr(raw_content)
+        if text:
+            return text
+    return ""
+
+
+def recent_chat_message(message_id: str, sender: str, group_suffix: str, before_ts,
+                        window_sec: int = 300) -> str:
+    """撤回取原话的唯一入口：chat_messages 结构化表优先，console 文本解析兜底。
+
+    ① 撤回事件带的 messageId 与入站消息流的 message_id 同空间时，按 id 精确命中；
+    ② id 对不上（不同 id 空间/流事件缺 id）时，退回「发送人 + 群 + 撤回时间窗」；
+    ③ chat_messages 建表前的历史消息只有 console_logs 的 [EVT] 文本行，最后兜底解析。
+    """
+    if not DB_PATH.exists():
+        return ""
+    end = _parse_log_time(before_ts) or datetime.now()
+    start = end - timedelta(seconds=max(1, int(window_sec)))
+    lo = start.isoformat(timespec="milliseconds")
+    hi = (end + timedelta(seconds=2)).isoformat(timespec="milliseconds")
+    suffix = str(group_suffix or "").strip()
+    candidates = {str(sender or "").strip()}
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        if str(message_id or "").strip():
+            row = conn.execute(
+                "select content from chat_messages "
+                "where message_id = ? and content <> '' and ts <= ? "
+                "order by ts desc limit 1",
+                (str(message_id).strip(), hi)).fetchone()
+            if row and str(row[0] or "").strip():
+                conn.close()
+                return str(row[0]).strip()
+        rows = conn.execute(
+            "select sender, content from chat_messages "
+            "where conv_suffix = ? and content <> '' and ts between ? and ? "
+            "order by ts desc limit 200",
+            (suffix, lo, hi)).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        rows = []
+    for msg_sender, content in rows:
+        msg_sender = str(msg_sender or "").strip()
+        if candidates and not any(
+                name and (name == msg_sender or name in msg_sender or msg_sender in name)
+                for name in candidates):
+            continue
+        text = str(content or "").strip()
+        if text:
+            return text
+    return recent_console_message(sender, group_suffix, before_ts, window_sec)
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS journal_events (
@@ -72,6 +192,19 @@ CREATE TABLE IF NOT EXISTS console_logs (
     ts TEXT NOT NULL,
     line TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    conversation_id TEXT NOT NULL DEFAULT '',
+    conv_suffix TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL DEFAULT '',
+    sender_id TEXT NOT NULL DEFAULT '',
+    message_id TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_chat_msg_mid ON chat_messages(message_id);
+CREATE INDEX IF NOT EXISTS idx_chat_msg_ts ON chat_messages(ts);
 
 CREATE TABLE IF NOT EXISTS write_audits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,6 +269,17 @@ def _write_console(conn: sqlite3.Connection, line: str) -> None:
     conn.execute("INSERT INTO console_logs(ts,line) VALUES(?,?)", (_ts(), str(line)[:8000]))
 
 
+def _write_chat_message(conn: sqlite3.Connection, record: dict) -> None:
+    conv = str(record.get("conversation_id") or "")
+    conn.execute(
+        "INSERT INTO chat_messages(ts,conversation_id,conv_suffix,sender,sender_id,"
+        "message_id,content) VALUES(?,?,?,?,?,?,?)",
+        (record.get("ts") or _ts(), conv, conv[-8:],
+         str(record.get("sender") or ""), str(record.get("sender_id") or ""),
+         str(record.get("message_id") or ""), str(record.get("content") or "")[:4000]),
+    )
+
+
 def _write_audit(conn: sqlite3.Connection, record: dict) -> None:
     payload = {k: v for k, v in record.items()
                if k not in ("ts", "tool", "sender", "sender_id", "chat_id", "ok", "reason")}
@@ -155,6 +299,7 @@ _WRITERS = {
     "trace": _write_trace,
     "console": _write_console,
     "audit": _write_audit,
+    "chat_msg": _write_chat_message,
 }
 
 
@@ -277,6 +422,10 @@ def append_trace(record: dict) -> None:
 
 def append_console(line: str) -> None:
     _enqueue("console", str(line))
+
+
+def append_chat_message(record: dict) -> None:
+    _enqueue("chat_msg", dict(record or {}))
 
 
 def append_write_audit(record: dict) -> None:

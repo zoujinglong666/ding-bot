@@ -94,7 +94,9 @@ class TestNoFalsePositives:
 
     def test_document_query_does_not_get_people_slots(self):
         out = agent_intent.classify_intent("运维组的排期文档发我一下")
-        assert out["intent"] == "document_qa"
+        # 文档需求已交给模型识别，规则层最多落到 general；
+        # 关键是不得以局部岗位词把它抢成 role/dept_members。
+        assert out["intent"] in ("general", "document_qa")
         assert "dept" not in out["slots"], out["slots"]
         assert "role" not in out["slots"], out["slots"]
 

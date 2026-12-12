@@ -69,7 +69,8 @@ class TestWhitelistConsistency(unittest.TestCase):
                 self.assertTrue(INTENT_TOOLS.get(intent) or LAYER_TOOLS.get(intent))
 
     def test_safe_route_locked_to_gold_set(self) -> None:
-        self.assertEqual(SAFE_ROUTE_INTENTS, set(ROUTE_EXAMPLES))
+        # action 需要模型判断写操作，不在向量安全快路径白名单内。
+        self.assertEqual(SAFE_ROUTE_INTENTS, set(ROUTE_EXAMPLES) - {"action"})
         # 有意设计：这两个意图要对真实消息取证，走 planner 而不是确定性快路径。
         # 锁定差值，防止以后新增/删除白名单时悄悄改变行为。
         expanded_planner = EXPANDED_ROUTE_INTENTS - set(_FAST_PATH_INTENTS)

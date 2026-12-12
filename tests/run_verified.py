@@ -29,7 +29,7 @@ import chat_tools  # noqa: E402
 import gitlab_merge_cli  # noqa: E402
 import gitlab_tools  # noqa: E402
 import reply_bot  # noqa: E402
-from agent_core import code_sandbox, confidence, embeddings, semantic_router  # noqa: E402
+from agent_core import code_sandbox, confidence, embeddings, log_store, semantic_router  # noqa: E402
 from agent_core.content_semantics import analyze_content  # noqa: E402
 from agent_core.delivery import render as agent_core_render  # noqa: E402
 from agent_core.state_paths import state_dir  # noqa: E402
@@ -687,6 +687,114 @@ def _route_clarify_registers() -> str:
             f"biz={pend.get('biz_id')} replied={send.called}")
 
 
+def _admission_gate_matrix() -> str:
+    """P0 黄金：准入层保留高置信正常命中，拦下动作模式冲突/范围冲突。"""
+    from agent_core.intent_admission import AdmissionVerdict, check
+    cases = (
+        # (问题, 向量结果, 期望 action)
+        ("谁发言最多", {"intent": "speaker_stats", "score": 1.0, "margin": 0.3,
+                        "neg_margin": 0.3, "matched_example": "谁发言最多",
+                        "accepted": True, "candidates": [], "reason": "accepted"}, "allow"),
+        ("上班了，快通知群里每个人艾特一遍",
+         {"intent": "group_members", "score": 0.6574, "margin": 0.1053,
+          "neg_margin": 0.12, "matched_example": "群里几个人",
+          "accepted": True, "candidates": [], "reason": "accepted"}, "defer"),
+        ("想看今天的新闻",
+         {"intent": "speaker_stats", "score": 0.6416, "margin": 0.1,
+          "neg_margin": 0.1, "matched_example": "今天谁发言最多",
+          "accepted": True, "candidates": [], "reason": "accepted"}, "defer"),
+    )
+    bad = []
+    for q, vr, want in cases:
+        got = check(q, vr, None).action
+        if got != want:
+            bad.append(f"{q[:8]}={got}!={want}")
+    return f"mismatch={len(bad)} {bad}"
+
+
+def _vector_defers_content_questions() -> str:
+    """D 类黄金：需要群发言内容的问句不得被向量层跳过意图模型。"""
+    from agent_core.intent_admission import check
+
+    def vr(intent: str, score: float, example: str) -> dict:
+        return {"intent": intent, "score": score, "margin": 0.07,
+                "neg_margin": 0.17, "matched_example": example,
+                "accepted": True, "candidates": [], "reason": "accepted"}
+
+    cases = (
+        ("总结一下群里的发言", vr("speaker_stats", 0.7864, "统计一下大家的发言数"),
+         "defer", "content_evidence_required"),
+        ("总结陈潘的发言", vr("speaker_stats", 0.633, "统计一下大家的发言数"),
+         "defer", "content_evidence_required"),
+        ("今天谁发言最多", vr("speaker_stats", 1.0, "今天谁发言最多"),
+         "allow", "accepted"),
+    )
+    bad = []
+    for question, result, action, reason in cases:
+        got = check(question, result, None)
+        if got.action != action or got.reason != reason:
+            bad.append(f"{question[:8]}={got.action}/{got.reason}!={action}/{reason}")
+    return f"mismatch={len(bad)} {bad[:2]}"
+
+
+def _notify_all_not_routed_to_group_members() -> str:
+    """P0 黄金：动作句「通知每个人艾特一遍」不得被向量路由当成查成员快路径。"""
+    from agent_core import semantic_router
+    q = "上班了，快通知几位牛马上班 群里每个人艾特一遍"
+    r = semantic_router.route(q)
+    wrong = bool(r.get("accepted")) and r.get("intent") == "group_members"
+    return f"intent={r.get('intent')} accepted={r.get('accepted')} wrong={wrong}"
+
+
+def _vector_low_sample_not_certain() -> str:
+    """P0 黄金：样本不足的向量分桶不能把 0.657 相似度校准成 1.0。"""
+    from agent_core import confidence
+    out = confidence.calibrate({
+        "source": "vector", "confidence": 0.6574, "route_margin": 0.1053,
+        "intent": "group_members", "evidence": [], "competing_intents": [],
+        "next_action": "commit"})
+    uncertain = float(out["score"]) < 0.9
+    return f"score={out['score']:.3f} uncertain={uncertain}"
+
+
+def _abstain_source_states() -> str:
+    """P0 黄金：模型失败与真没听懂必须是两个一等状态，且异常说明不重复。"""
+    from agent_intent import (ABSTAIN_CLARIFY, ABSTAIN_MODEL_ERROR,
+                              ABSTAIN_UNRECOGNIZED, mark_abstain)
+    model = mark_abstain(
+        {"intent": "general", "source": "rule-fallback", "confidence": 0.5},
+        model_error="模型响应超时")
+    plain = mark_abstain(
+        {"intent": "general", "source": "rule-fallback", "confidence": 0.5})
+    token = reply_bot.MODEL_TURN_ERROR.set("模型响应超时")
+    dedup = reply_bot._with_model_error_notice(str(model.get("clarify_question") or ""))
+    reply_bot.MODEL_TURN_ERROR.reset(token)
+    ok = (model.get("abstain_kind") == ABSTAIN_MODEL_ERROR
+          and "模型响应超时" in str(model.get("clarify_question") or "")
+          and plain.get("abstain_kind") == ABSTAIN_UNRECOGNIZED
+          and plain.get("clarify_question") == ABSTAIN_CLARIFY
+          and dedup == model.get("clarify_question"))
+    return (f"model={model.get('abstain_kind')} plain={plain.get('abstain_kind')} "
+            f"dedup={dedup == model.get('clarify_question')} ok={ok}")
+
+
+def _clarify_carries_model_error_notice() -> str:
+    """P0 黄金：模型超时后的澄清答复必须带异常说明，不能只发裸澄清。"""
+    evt = {"conversation_id": "cid-clarify-error", "sender": "张三",
+           "sender_open_dingtalk_id": "oid-1"}
+    token = reply_bot.MODEL_TURN_ERROR.set("模型响应超时")
+    try:
+        with patch.object(reply_bot, "send_clarify_card", AsyncMock(return_value="")), \
+                patch.object(reply_bot, "send_reply", AsyncMock(return_value=True)) as send:
+            _run(reply_bot.route_clarify_flow(
+                evt, "你好", ["问题范围不清楚", "换个说法重试"]))
+    finally:
+        reply_bot.pending_clarifies.pop("cid-clarify-error", None)
+        reply_bot.MODEL_TURN_ERROR.reset(token)
+    text = str(send.call_args[0][1] if send.call_args else "")
+    return f"sent={send.called} noticed={'模型响应超时' in text}"
+
+
 def _intent_from_route_shape() -> str:
     vr = semantic_router.route("今天谁发言最多")
     intent = reply_bot._intent_from_route("今天谁发言最多", vr)
@@ -1079,7 +1187,8 @@ def _route_external_topic_abstain() -> str:
 
 def _route_external_topic_reason() -> str:
     r = semantic_router.route("想看今天的新闻")
-    return (f"intent={r['intent']} accepted={r['accepted']} reason={r['reason']}")
+    # 核心不变量是门禁拦下；top intent 随示例表变化，不作为断言（避免过度绑定）。
+    return f"accepted={r['accepted']} reason={r['reason']}"
 
 
 def _intent_external_topic_decision() -> str:
@@ -1527,6 +1636,72 @@ def _golden_abstain_chat_profile() -> str:
     return f"ok={is_abstained(text)}"
 
 
+def _d_chat_evidence_need_matrix() -> str:
+    """D 类黄金：总结/按群发言创作必须走原文取证，纯计数仍走统计快路径。"""
+    from tool_evidence import chat_evidence_need
+
+    names = ["邹京龙", "赖福彬", "陈潘", "CharlesPan（陈潘）"]
+    cases = [
+        ("总结一下群里的发言", "transcript", ""),
+        ("总结陈潘的发言", "transcript", "陈潘"),
+        ("根据陈潘群发言 给他写一首骚体诗", "transcript", "陈潘"),
+        ("送一首打油诗给福彬 要有陶渊明的风范", "transcript", "赖福彬"),
+        ("今天谁发言最多", "count", ""),
+    ]
+    bad = []
+    for question, mode, target in cases:
+        need = chat_evidence_need(question, known_speakers=names)
+        if need.mode != mode or (target and target not in need.target):
+            bad.append(f"{question}:{need.mode}/{need.target}")
+    return f"mismatch={len(bad)} {bad[:2]}"
+
+
+def _d_search_chat_returns_transcript() -> str:
+    """D 类黄金：speaker_stats 的目标/总结问题不得被计数快路径吞掉原文。"""
+    from agent_core.rag_lite import RankedMessage
+
+    ranked = [RankedMessage(mid="m1", ts="2026-12-09 10:00:00",
+                            sender="陈潘", text="我今天在联调搜索接口")]
+    ctx = {"chat_id": "cid-test", "question": "总结陈潘的发言",
+           "intent_decision": {"intent": "speaker_stats", "slots": {}}}
+    with patch.object(chat_tools, "_tool_count_speakers",
+                      new=AsyncMock(return_value="【统计口径】只有条数")), \
+            patch.object(chat_tools, "_group_roster",
+                         new=AsyncMock(return_value=({}, [{"name": "陈潘"}], [], False))), \
+            patch.object(chat_tools, "rag_lite_retrieve",
+                         new=AsyncMock(return_value=(ranked, False))):
+        out = _run(chat_tools._tool_search_chat({"days": 7}, ctx))
+    return f"text={'联调搜索接口' in out} count_only={'【统计口径】' in out}"
+
+
+def _d_creative_uses_chat_evidence() -> str:
+    """D 类黄金：按群发言写诗必须拉到原话，并在答复里留下可核验的引用。"""
+    poem = ("陈潘联调夜未央，搜索接口写新章。\n"
+            "证据：「我今天在联调搜索接口」")
+    resp = MagicMock()
+    resp.choices = [MagicMock(message=MagicMock(content=poem))]
+    msgs = [{"senderName": "陈潘", "sender": "陈潘",
+             "text": "我今天在联调搜索接口，晚上想吃辣的",
+             "createdAt": "2026-12-09 10:00:00"}]
+
+    async def fake_fetch(*_args, **_kwargs):
+        return msgs, False
+
+    with patch.object(reply_bot, "_tool_user_detail",
+                      new=AsyncMock(return_value="姓名: 陈潘")), \
+            patch.object(reply_bot, "resolve_full_cid",
+                         new=AsyncMock(return_value="cid-test")), \
+            patch.object(reply_bot, "_fetch_chat_msgs",
+                         new=AsyncMock(side_effect=fake_fetch)), \
+            patch.object(reply_bot.ai_client.chat.completions, "create",
+                         new=AsyncMock(return_value=resp)):
+        out = _run(reply_bot._answer_chat_grounded_creative(
+            "cid-test", "邹京龙", "根据陈潘群发言 给他写一首骚体诗",
+            "陈潘", None, "sender-id", True)) or ""
+    return (f"quote={'联调搜索接口' in out} based={'基于本群' in out} "
+            f"empty={not bool(out)}")
+
+
 def _capture_match_matrix() -> str:
     """P0 黄金：真实答复抽取能按问题匹配用例，取最新一条，不串味。"""
     from evals.run_answer_evals import match_captured
@@ -1969,6 +2144,68 @@ def _trusted_source_matrix() -> str:
     return f"mismatch={len(bad)} {bad}"
 
 
+def _recall_content_from_console_log() -> str:
+    """撤回后远端只给占位文本时，必须从本地 console_logs 找回原话。"""
+    with log_store._connect() as conn:
+        conn.execute(
+            "INSERT INTO console_logs(ts, line) VALUES(?, ?)",
+            ("2026-12-10T14:21:31.486", "[EVT] 赖福彬@VbquOg==: '还没好'"))
+        conn.commit()
+
+    async def fake_mget(*_args, **_kwargs):
+        return {"data": [{"messageId": "m1", "text": "消息已撤回"}]}
+
+    with patch.object(reply_bot, "run_dws_json", new=AsyncMock(side_effect=fake_mget)):
+        return _run(reply_bot._fetch_message_text(
+            "m1", sender="赖福彬",
+            conversation_id="cidu7RMwjgoeAlSWVxxVbquOg==",
+            recall_time="2026-12-10 14:21:42")) or ""
+
+
+def _recall_content_from_chat_messages() -> str:
+    """入站消息已结构化落 chat_messages：撤回兜底必须优先按 message_id 精确回查。"""
+    log_store.append_chat_message({
+        "ts": "2026-12-10T14:21:31.486",
+        "conversation_id": "cidu7RMwjgoeAlSWVxxVbquOg==",
+        "sender": "赖福彬",
+        "sender_id": "ouVbquOg",
+        "message_id": "m2",
+        "content": "还没好",
+    })
+    log_store.flush()
+
+    async def fake_mget(*_args, **_kwargs):
+        return {"data": [{"messageId": "m2", "text": "消息已撤回"}]}
+
+    with patch.object(reply_bot, "run_dws_json", new=AsyncMock(side_effect=fake_mget)):
+        return _run(reply_bot._fetch_message_text(
+            "m2", sender="赖福彬",
+            conversation_id="cidu7RMwjgoeAlSWVxxVbquOg==",
+            recall_time="2026-12-10 14:21:42")) or ""
+
+
+def _recall_content_from_chat_messages_by_sender() -> str:
+    """撤回事件的 messageId 可能与消息流 id 不同空间：退回 发送人+群+时间窗。"""
+    log_store.append_chat_message({
+        "ts": "2026-12-10T14:21:31.486",
+        "conversation_id": "cidu7RMwjgoeAlSWVxxVbquOg==",
+        "sender": "赖福彬",
+        "sender_id": "ouVbquOg",
+        "message_id": "stream-m3",
+        "content": "还没好",
+    })
+    log_store.flush()
+
+    async def fake_mget(*_args, **_kwargs):
+        return {"data": []}
+
+    with patch.object(reply_bot, "run_dws_json", new=AsyncMock(side_effect=fake_mget)):
+        return _run(reply_bot._fetch_message_text(
+            "recall-m3", sender="赖福彬",
+            conversation_id="cidu7RMwjgoeAlSWVxxVbquOg==",
+            recall_time="2026-12-10 14:21:42")) or ""
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -1977,6 +2214,16 @@ def build_cases() -> list[Case]:
     embed_skip = ("" if EMBED_AVAILABLE else
                   "未配置可用的 embedding 后端（fastembed/API），该用例需要真实向量层")
     return [
+        C("golden_recall_content_from_console_log", "撤回回查只给占位文本时从本地日志找回原话",
+          "还没好", _recall_content_from_console_log, match="eq",
+          repro="远端 mget 返回「消息已撤回」，console_logs 有 [EVT] 赖福彬@VbquOg==: '还没好'"),
+        C("golden_recall_content_from_chat_messages", "撤回回查优先按 chat_messages 的 message_id 精确找回原话",
+          "还没好", _recall_content_from_chat_messages, match="eq",
+          repro="远端 mget 返回「消息已撤回」，chat_messages 有 message_id=m2 的结构化原话"),
+        C("golden_recall_content_from_chat_messages_by_sender",
+          "撤回 messageId 与消息流 id 不同空间时按发送人+群+时间窗找回原话",
+          "还没好", _recall_content_from_chat_messages_by_sender, match="eq",
+          repro="chat_messages 有该发送人 11 秒前的原话，但 recall messageId 对不上"),
         C("mr_cmd_standard", "标准合并命令识别",
           "gitlab:mr:develop:uat",
           lambda: analyze_content("合并 develop 到 uat").command,
@@ -2151,6 +2398,12 @@ def build_cases() -> list[Case]:
           "ok=True", _golden_turn_answer_accumulates, match="eq"),
         C("abstain_chat_profile", "画像抽样不足的弃权话术必须被判分器识别",
           "ok=True", _golden_abstain_chat_profile, match="eq"),
+        C("d_chat_evidence_need", "D 类黄金：内容型群发言问题必须走原文取证，计数仍走统计",
+          "mismatch=0 []", _d_chat_evidence_need_matrix, match="eq"),
+        C("d_search_chat_transcript", "D 类黄金：目标总结不得被 speaker_stats 计数快路径吞掉原文",
+          "text=True count_only=False", _d_search_chat_returns_transcript, match="eq"),
+        C("d_creative_uses_chat_evidence", "D 类黄金：按群发言写诗必须引用真实原话",
+          "quote=True based=True empty=False", _d_creative_uses_chat_evidence, match="eq"),
         C("run_plan_intent_decision", "回归：_run_plan 必须能拿到 intent_decision",
           "obs=1 ctx_intent=speaker_stats", _run_plan_with_intent_decision, match="eq",
           repro="曾因 _run_plan 缺 intent_decision 参数导致 NameError"),
@@ -2193,8 +2446,8 @@ def build_cases() -> list[Case]:
           "accepted=False", _route_unknown),
         C("golden_external_topic_no_vector_hijack", "P0 黄金：开放话题不得被向量层抢走",
           "accepted=0", _route_external_topic_abstain),
-        C("golden_external_topic_route_reason", "P0 黄金：新闻误命中 speaker_stats 必须被门禁拦下",
-          "intent=speaker_stats accepted=False reason=external_scope_conflict",
+        C("golden_external_topic_route_reason", "P0 黄金：新闻等开放话题必须被向量门禁拦下",
+          "accepted=False reason=external_scope_conflict",
           _route_external_topic_reason),
         C("golden_external_topic_web_search", "P0 黄金：外部范围落到 web_search，不弹人数澄清卡",
           "想看今天的新闻: intent=web_search scope=external route=planner clarify=False "
@@ -2244,8 +2497,8 @@ def build_cases() -> list[Case]:
           "problems=0", _eval_vector_gate),
         C("calib_llm_no_evidence_cap", "无依据时置信度必须被压到 ≤0.5",
           "score=0.5", _calib_llm_no_evidence),
-        C("calib_vector_uses_similarity", "向量层置信度走独立实测标尺",
-          "score=1.0 band=high", _calib_vector_uses_similarity, match="eq"),
+        C("calib_vector_uses_similarity", "向量层置信度走独立标尺，小样本区间不得给满分",
+          "score=0.6 band=mid", _calib_vector_uses_similarity, match="eq"),
         C("calib_route_disagree_cap", "向量层与模型不一致时必须压到 ≤0.6",
           "score=0.6", _calib_route_disagree),
         C("calib_two_candidates_clarify", "两个竞争意图且不够自信时必须澄清",
@@ -2258,6 +2511,30 @@ def build_cases() -> list[Case]:
           "False", _handoff_reset, match="eq"),
         C("question_repeat_cap", "同一问题反复路由必须被拦",
           "True", _question_repeat_cap, match="eq"),
+        C("admission_gate_matrix", "P0 黄金：向量准入层保留正常命中、拦下冲突召回",
+          "mismatch=0 []", _admission_gate_matrix, match="eq",
+          repro="高置信 speaker_stats 应放行；通知句误召回 group_members 与外部话题应 defer"),
+        C("vector_defers_content_questions", "D 类黄金：总结/按群发言创作必须交回意图模型",
+          "mismatch=0 []", _vector_defers_content_questions, match="eq",
+          repro="向量层把「总结一下群里的发言」「总结陈潘的发言」当成 speaker_stats 直接放行，跳过意图模型"),
+        C("notify_all_not_routed_to_group_members",
+          "P0 黄金：通知/艾特每个人不能被向量层当成查群成员快路径",
+          "intent=action accepted=False wrong=False",
+          _notify_all_not_routed_to_group_members,
+          repro="向量命中 group_members 例句「群里几个人」，score=0.657 被放行"),
+        C("vector_low_sample_not_certain",
+          "P0 黄金：低样本向量分桶不得把 0.657 相似度校准成满分",
+          "uncertain=True", _vector_low_sample_not_certain, match="contains",
+          repro="向量分桶 0.5-0.7 只有 n=6，却把相似度直接当 100% 正确率"),
+        C("abstain_source_states",
+          "P0 黄金：弃权区分模型失败/真没听懂两种一等状态",
+          "model=model_error plain=unrecognized dedup=True ok=True",
+          _abstain_source_states, match="eq",
+          repro="mark_abstain 对 rule-fallback 一律写 ABSTAIN_CLARIFY，模型超时原因丢失"),
+        C("clarify_carries_model_error_notice",
+          "P0 黄金：模型超时后澄清答复必须如实带异常说明（单一出口）",
+          "sent=True noticed=True", _clarify_carries_model_error_notice, match="eq",
+          repro="MODEL_TURN_ERROR=模型响应超时，route_clarify_flow 直接 send_reply 裸文本"),
         C("route_clarify_registers", "路由澄清必须挂起并带两个选项",
           "ok=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 replied=True",
           _route_clarify_registers, match="eq"),

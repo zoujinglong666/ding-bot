@@ -25,9 +25,18 @@ class TestCalibrationTable(unittest.TestCase):
         self.assertNotIn("llm", confidence._TABLE)
 
     def test_interpolation_and_bounds(self) -> None:
-        # 分桶中心 0.875/0.925 的实测准确率都是 1.0，边界之外按端点取值。
-        self.assertEqual(confidence.calibrated_score(0.92, "rule"), 1.0)
-        self.assertEqual(confidence.calibrated_score(0.6, "vector"), 1.0)
+        # 分桶由 evals/calibrate_confidence.py --write 生成，断言插值落在
+        # 相邻桶的实测准确率之间，而不是写死某次标定的具体数值。
+        for scale in ("rule", "vector"):
+            buckets = [b for b in confidence._TABLE[scale]
+                       if int(b.get("n") or 0) >= 1]
+            accs = [float(b["accuracy"]) for b in buckets]
+            got = confidence.calibrated_score(0.92, scale)
+            self.assertGreaterEqual(got, min(accs), scale)
+            self.assertLessEqual(got, max(accs), scale)
+            low_bound = min(float(b["lo"]) for b in buckets)
+            self.assertLessEqual(confidence.calibrated_score(
+                low_bound / 2, scale), confidence._MID)
         with patch.object(confidence, "_TABLE", {}):
             self.assertEqual(confidence.calibrated_score(0.7, "rule"), 0.7)
 
@@ -43,7 +52,10 @@ class TestCalibrateScales(unittest.TestCase):
     def test_vector_uses_calibrated_scale(self) -> None:
         out = confidence.calibrate(self._intent("vector", 0.82))
         self.assertIn("scale=vector", " ".join(out["reasons"]))
-        self.assertEqual(out["score"], confidence.calibrated_score(0.82, "vector"))
+        # 向量标尺有低样本门槛：calibrate 不采信 n<20 的桶，单调调用
+        # calibrated_score 必须传同一门槛才能对账（2026-12-12 事故修复）。
+        self.assertEqual(out["score"], confidence.calibrated_score(
+            0.82, "vector", min_n=confidence.VECTOR_BUCKET_MIN_N))
 
     def test_rule_fallback_uses_rule_scale(self) -> None:
         out = confidence.calibrate(self._intent("rule-fallback", 0.93))

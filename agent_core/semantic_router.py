@@ -81,9 +81,11 @@ ROUTE_EXAMPLES: dict[str, tuple[str, ...]] = {
         "DataSelect 怎么配置", "公共组件有哪些", "PlusPage 怎么用",
     ),
 }
-# 扩展意图的例句直接复用 intent_exemplars（单一数据源），避免两份示例漂移。
-for _expanded in sorted(EXPANDED_ROUTE_INTENTS):
-    ROUTE_EXAMPLES[_expanded] = tuple(INTENT_EXEMPLARS[_expanded][:8])
+# 所有可路由意图的例句都从 intent_exemplars 派生（单一数据源）：
+# 此前 base 意图在 ROUTE_EXAMPLES 另存一份，新增写法时只补一边就会漂移。
+for _routed in sorted(SAFE_ROUTE_INTENTS | {"action"}):
+    if _routed in INTENT_EXEMPLARS:
+        ROUTE_EXAMPLES[_routed] = tuple(INTENT_EXEMPLARS[_routed][:12])
 
 # 对抗负例：与正例语义相近但「绝不能放行」的句子。
 # 用于负例门禁：若问题与某意图负例的相似度逼近正例相似度，说明它更像负例。

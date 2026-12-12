@@ -1,0 +1,879 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>答复评分台</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f5f7;
+      --surface: rgba(255, 255, 255, 0.82);
+      --surface-solid: #ffffff;
+      --surface-raised: rgba(255, 255, 255, 0.96);
+      --surface-muted: rgba(118, 118, 128, 0.08);
+      --border: rgba(60, 60, 67, 0.12);
+      --border-strong: rgba(60, 60, 67, 0.22);
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --muted: #6b7280;
+      --blue: #0a84ff;
+      --green: #30a46c;
+      --orange: #f5a524;
+      --red: #ff453a;
+      --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+      --radius-lg: 18px;
+      --radius-md: 12px;
+      --radius-sm: 9px;
+      --spring: cubic-bezier(.2, .8, .2, 1);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101114;
+        --surface: rgba(28, 28, 30, 0.78);
+        --surface-solid: #1c1c1e;
+        --surface-raised: rgba(44, 44, 46, 0.94);
+        --surface-muted: rgba(118, 118, 128, 0.16);
+        --border: rgba(255, 255, 255, 0.10);
+        --border-strong: rgba(255, 255, 255, 0.20);
+        --text: #f5f5f7;
+        --text-secondary: #c7c7cc;
+        --muted: #8e8e93;
+        --blue: #0a84ff;
+        --green: #30d158;
+        --orange: #ffd60a;
+        --red: #ff453a;
+        --shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 100%/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      font-optical-sizing: auto;
+    }
+    button, input, select, textarea { font: inherit; }
+    button { color: inherit; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+      outline: 3px rgba(10, 132, 255, .28);
+      outline-offset: 2px;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--surface);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .brand { min-width: 250px; }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      font-weight: 680;
+    }
+    .sub { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
+    .top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+    .top-actions .mini { white-space: nowrap; }
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      border-radius: 999px;
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: transform 120ms var(--spring), background 160ms ease, border-color 160ms ease;
+    }
+    .btn:hover { background: var(--surface-muted); }
+    .btn:active { transform: scale(.96); }
+    .btn.primary {
+      border-color: transparent;
+      background: var(--blue);
+      color: #fff;
+      box-shadow: 0 5px 16px rgba(10, 132, 255, .26);
+    }
+    .btn.primary:hover { background: #0077ed; }
+    .btn.primary:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+    main {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+    .section-label {
+      margin: 0 0 8px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .metric {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 13px 15px;
+      box-shadow: 0 1px 2px rgba(0,0,0,.03);
+    }
+    .metric-label { color: var(--muted); font-size: 12px; font-weight: 600; }
+    .metric-value { margin-top: 3px; font-size: 25px; font-weight: 720; line-height: 1.1; letter-spacing: -.025em; }
+    .metric-hint { margin-top: 3px; color: var(--muted); font-size: 11.5px; }
+    .days {
+      display: flex;
+      gap: 7px;
+      overflow-x: auto;
+      padding: 2px 0 10px;
+      scrollbar-width: thin;
+    }
+    .day-chip, .filter-chip, .tag-chip, .star {
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      cursor: pointer;
+      transition: transform 110ms var(--spring), background 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+    .day-chip:active, .filter-chip:active, .tag-chip:active, .star:active, .answer-item:active { transform: scale(.97); }
+    .day-chip {
+      flex: 0 0 auto;
+      min-width: 126px;
+      border-radius: 12px;
+      padding: 8px 11px;
+      text-align: left;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 2px 8px;
+    }
+    .day-chip.active { border-color: var(--blue); background: rgba(10, 132, 255, .10); }
+    .day-chip strong { font-size: 13px; }
+    .day-chip span { color: var(--muted); font-size: 11px; }
+    .day-chip .day-score { font-size: 15px; font-weight: 700; }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 4px 0 12px;
+      flex-wrap: wrap;
+    }
+    .search {
+      position: relative;
+      flex: 1 1 260px;
+      max-width: 420px;
+    }
+    .search input {
+      width: 100%;
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      background: var(--surface-solid);
+      padding: 9px 12px 9px 34px;
+      color: var(--text);
+    }
+    .search::before {
+      content: "⌕";
+      position: absolute;
+      left: 12px;
+      top: 7px;
+      color: var(--muted);
+      font-size: 18px;
+      pointer-events: none;
+    }
+    .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+    .filter-chip { border-radius: 999px; padding: 6px 11px; font-size: 12.5px; font-weight: 600; }
+    .filter-chip.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .select {
+      border: 1px solid var(--border-strong);
+      background: var(--surface-solid);
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+    }
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(300px, 370px) minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    .panel {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .list-panel { position: sticky; top: 78px; }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-raised);
+    }
+    .panel-head strong { font-size: 13px; }
+    .panel-head span { color: var(--muted); font-size: 12px; }
+    .answer-list {
+      max-height: calc(100vh - 210px);
+      min-height: 380px;
+      overflow: auto;
+      padding: 8px;
+    }
+    .answer-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      border: 1px solid transparent;
+      border-left: 3px solid transparent;
+      background: transparent;
+      border-radius: 11px;
+      padding: 10px 11px;
+      margin-bottom: 4px;
+      cursor: pointer;
+      transition: transform 110ms var(--spring), background 150ms ease, border-color 150ms ease;
+    }
+    .answer-item:hover { background: var(--surface-muted); }
+    .answer-item.active {
+      background: rgba(10, 132, 255, .09);
+      border-color: rgba(10, 132, 255, .22);
+      border-left-color: var(--blue);
+    }
+    .item-top { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+    .item-time { color: var(--muted); font-size: 11px; }
+    .score-pill {
+      margin-left: auto;
+      min-width: 34px;
+      text-align: center;
+      border-radius: 999px;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 750;
+    }
+    .score-pill.good { color: var(--green); background: rgba(48, 163, 108, .13); }
+    .score-pill.warn { color: #a15c00; background: rgba(245, 165, 36, .16); }
+    .score-pill.bad { color: var(--red); background: rgba(255, 69, 58, .14); }
+    @media (prefers-color-scheme: dark) { .score-pill.warn { color: var(--orange); } }
+    .item-question {
+      font-size: 13.5px;
+      font-weight: 640;
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .item-meta { margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; }
+    .mini {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 999px;
+      background: var(--surface-muted);
+      color: var(--muted);
+      padding: 2px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .mini.rated { color: var(--blue); background: rgba(10, 132, 255, .12); }
+    .mini.issue { color: var(--red); background: rgba(255, 69, 58, .12); }
+    .detail-panel { min-height: 660px; }
+    .detail-empty {
+      display: grid;
+      place-items: center;
+      min-height: 620px;
+      color: var(--muted);
+      text-align: center;
+      padding: 30px;
+    }
+    .detail-empty strong { display: block; color: var(--text); font-size: 17px; margin-bottom: 5px; }
+    .detail-body { padding: 20px 22px 24px; animation: detailIn 260ms var(--spring) both; }
+    @keyframes detailIn {
+      from { opacity: 0; transform: translateY(8px) scale(.995); }
+      to { opacity: 1; transform: none; }
+    }
+    .eyebrow { color: var(--blue); font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+    .detail-question {
+      margin: 5px 0 10px;
+      font-size: clamp(19px, 2.2vw, 26px);
+      line-height: 1.22;
+      letter-spacing: -.025em;
+      font-weight: 720;
+      word-break: break-word;
+    }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 18px; }
+    .meta-chip {
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 9px;
+      background: var(--surface-raised);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .block { margin-top: 18px; }
+    .block-title { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; }
+    .block-title h3 { margin: 0; font-size: 14px; letter-spacing: -.01em; }
+    .block-title span { color: var(--muted); font-size: 11.5px; }
+    .answer-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface-raised);
+      padding: 14px 15px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.65;
+      font-size: 13.5px;
+      max-height: 300px;
+      overflow: auto;
+    }
+    .evidence-grid {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      background: var(--surface-raised);
+    }
+    .big-score { text-align: center; }
+    .big-score strong { display: block; font-size: 38px; line-height: 1; letter-spacing: -.04em; }
+    .big-score.good strong { color: var(--green); }
+    .big-score.warn strong { color: var(--orange); }
+    .big-score.bad strong { color: var(--red); }
+    .big-score span { color: var(--muted); font-size: 11px; }
+    .reasons { display: flex; flex-wrap: wrap; gap: 6px; }
+    .reason {
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--surface-muted);
+      color: var(--text-secondary);
+    }
+    .reason.bad { color: var(--red); background: rgba(255, 69, 58, .12); }
+    .reason.warn { color: #a15c00; background: rgba(245, 165, 36, .16); }
+    .reason.ok { color: var(--green); background: rgba(48, 163, 108, .13); }
+    @media (prefers-color-scheme: dark) { .reason.warn { color: var(--orange); } }
+    .feedback-card {
+      border: 1px solid rgba(10, 132, 255, .25);
+      border-radius: var(--radius-md);
+      padding: 15px;
+      background: linear-gradient(180deg, rgba(10, 132, 255, .07), transparent 70%), var(--surface-raised);
+    }
+    .feedback-lead { margin: 0 0 12px; color: var(--text-secondary); font-size: 12.5px; }
+    .stars { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+    .star {
+      border-radius: 10px;
+      padding: 9px 4px;
+      text-align: center;
+      font-weight: 700;
+      background: var(--surface-solid);
+    }
+    .star small { display: block; margin-top: 2px; color: var(--muted); font-size: 10.5px; font-weight: 600; }
+    .star.active { border-color: var(--blue); background: rgba(10, 132, 255, .13); color: var(--blue); }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+    .tag-chip { border-radius: 999px; padding: 5px 10px; font-size: 12px; font-weight: 600; }
+    .tag-chip.active { border-color: var(--blue); background: rgba(10, 132, 255, .13); color: var(--blue); }
+    .note-input {
+      width: 100%;
+      min-height: 82px;
+      margin-top: 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 11px;
+      background: var(--surface-solid);
+      color: var(--text);
+      resize: vertical;
+    }
+    .feedback-actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+    .status { color: var(--muted); font-size: 11.5px; flex: 1 1 160px; }
+    .status.error { color: var(--red); }
+    .status.saved { color: var(--green); }
+    .empty-list { padding: 40px 18px; text-align: center; color: var(--muted); font-size: 13px; }
+    .legend {
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.7;
+    }
+    .legend code { color: var(--text-secondary); }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translate(-50%, 18px);
+      opacity: 0;
+      pointer-events: none;
+      border-radius: 999px;
+      padding: 9px 16px;
+      background: rgba(28, 28, 30, .88);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 10px 30px rgba(0,0,0,.22);
+      backdrop-filter: blur(16px);
+      transition: opacity 200ms ease, transform 260ms var(--spring);
+      z-index: 50;
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+    @media (max-width: 980px) {
+      .summary { grid-template-columns: repeat(2, 1fr); }
+      .workspace { grid-template-columns: 1fr; }
+      .list-panel, .detail-panel { position: static; }
+      .answer-list { max-height: 430px; min-height: 0; }
+      .detail-panel { min-height: 0; }
+      .detail-empty { min-height: 260px; }
+    }
+    @media (max-width: 620px) {
+      .topbar-inner { padding: 12px 14px; flex-wrap: wrap; }
+      .brand { min-width: 0; flex-basis: 100%; }
+      .top-actions { width: 100%; margin-left: 0; justify-content: flex-start; gap: 6px; }
+      main { padding: 14px 12px 32px; }
+      .summary { grid-template-columns: 1fr 1fr; gap: 8px; }
+      .toolbar { align-items: stretch; }
+      .search { max-width: none; flex-basis: 100%; }
+      .stars { grid-template-columns: repeat(5, 1fr); }
+      .star small { display: none; }
+      .evidence-grid { grid-template-columns: 1fr; }
+      .big-score { text-align: left; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+      .detail-body { animation: none; }
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      .topbar { background: var(--surface-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
+      .toast { background: #1c1c1e; backdrop-filter: none; }
+    }
+    @media (prefers-contrast: more) {
+      .panel, .metric, .answer-box, .evidence-grid, .feedback-card { border-color: var(--text-secondary); }
+      :root { --surface-solid: #fff; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>答复评分台</h1>
+        <p class="sub">先看问题，再看证据，最后给每条答复一个明确的改进意见。</p>
+      </div>
+      <div class="top-actions">
+        <button class="btn" id="refresh">刷新数据</button>
+        <span class="mini" id="updated">读取中</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="summary" id="summary" aria-label="当前视图概览"></section>
+
+    <p class="section-label">按日期查看</p>
+    <div class="days" id="days"></div>
+
+    <div class="toolbar">
+      <div class="search">
+        <input id="search" type="search" placeholder="搜索问题、答复、意图或工具" autocomplete="off">
+      </div>
+      <div class="filters" id="filters" role="group" aria-label="快速筛选"></div>
+      <select class="select" id="limit" aria-label="显示条数">
+        <option value="50">最近 50 条</option>
+        <option value="100" selected>最近 100 条</option>
+        <option value="200">最近 200 条</option>
+        <option value="0">全部</option>
+      </select>
+    </div>
+
+    <div class="workspace">
+      <section class="panel list-panel" aria-label="答复列表">
+        <div class="panel-head">
+          <strong>答复列表</strong>
+          <span id="listCount">0 条</span>
+        </div>
+        <div class="answer-list" id="answerList" role="listbox" aria-label="选择一条答复"></div>
+      </section>
+
+      <section class="panel detail-panel" aria-label="答复详情">
+        <div id="detail"></div>
+      </section>
+    </div>
+
+    <p class="legend">
+      机器分只反映可观测信号，不等于答案质量；人工评分与标签会保存到
+      <code>answer_feedback.sqlite</code>，可作为后续评测用例和提示词优化的真实样本。
+      未命中评测用例的答复不会自动做语义判断。
+    </p>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const TAGS = ["跑题", "编造", "事实错", "缺证据", "太长", "太短", "语气差", "其他"];
+    const RATING_LABELS = { 1: "很差", 2: "偏差", 3: "一般", 4: "不错", 5: "很好" };
+    const FILTERS = [
+      { id: "all", label: "全部" },
+      { id: "unrated", label: "待人工评分" },
+      { id: "needs", label: "需要改进" },
+      { id: "issues", label: "运行异常" },
+      { id: "rated", label: "已评分" }
+    ];
+    const state = {
+      data: { days: [], answers: [] },
+      date: "",
+      filter: "all",
+      query: "",
+      limit: 100,
+      selectedKey: "",
+      rating: 0,
+      tags: new Set(),
+      saving: false
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[c]);
+    const pad = (n) => String(n).padStart(2, "0");
+    const scoreClass = (n) => n >= 85 ? "good" : n >= 60 ? "warn" : "bad";
+    const humanLabel = (fb) => fb?.rating ? `${fb.rating} 分 · ${RATING_LABELS[fb.rating] || ""}` : "未评分";
+    const shortTime = (ts) => {
+      const s = String(ts || "");
+      return s.length >= 16 ? `${s.slice(5, 10)} ${s.slice(11, 16)}` : s;
+    };
+    const isIssue = (a) => Boolean(a.model_error || a.error || a.tool_failures);
+    const needsWork = (a) => a.score < 85 || isIssue(a) || (a.feedback?.rating > 0 && a.feedback.rating <= 2);
+
+    function filteredAnswers() {
+      const q = state.query.trim().toLowerCase();
+      let list = state.data.answers.filter(a => {
+        if (state.date && a.date !== state.date) return false;
+        if (state.filter === "unrated" && a.feedback?.rating) return false;
+        if (state.filter === "rated" && !a.feedback?.rating) return false;
+        if (state.filter === "needs" && !needsWork(a)) return false;
+        if (state.filter === "issues" && !isIssue(a)) return false;
+        if (!q) return true;
+        return [a.question, a.answer, a.intent, (a.tools || []).join(" "), a.model_error, a.error]
+          .some(x => String(x || "").toLowerCase().includes(q));
+      });
+      if (state.limit > 0) list = list.slice(0, state.limit);
+      return list;
+    }
+
+    function selectedAnswer() {
+      return state.data.answers.find(a => a.key === state.selectedKey) || null;
+    }
+
+    function renderSummary(list) {
+      const total = list.length;
+      const avg = total ? Math.round(list.reduce((s, a) => s + a.score, 0) / total) : 0;
+      const unrated = list.filter(a => !a.feedback?.rating).length;
+      const issues = list.filter(isIssue).length;
+      const lowHuman = list.filter(a => a.feedback?.rating > 0 && a.feedback.rating <= 2).length;
+      const cards = [
+        { label: "当前答复", value: total, hint: state.date || "全部日期" },
+        { label: "机器均分", value: avg, hint: "运行证据与评测用例" },
+        { label: "待人工评分", value: unrated, hint: "点右侧列表逐条处理" },
+        { label: "需要关注", value: issues + lowHuman, hint: `${issues} 条异常 · ${lowHuman} 条低人工分` }
+      ];
+      $("summary").innerHTML = cards.map(c => `
+        <div class="metric">
+          <div class="metric-label">${esc(c.label)}</div>
+          <div class="metric-value">${esc(c.value)}</div>
+          <div class="metric-hint">${esc(c.hint)}</div>
+        </div>
+      `).join("");
+    }
+
+    function renderDays() {
+      const days = $("days");
+      const all = state.data.answers;
+      const allAvg = all.length ? Math.round(all.reduce((s, a) => s + a.score, 0) / all.length) : 0;
+      const html = [`<button class="day-chip ${state.date === "" ? "active" : ""}" data-date="">
+        <strong>全部日期</strong><span>${all.length} 条答复</span>
+        <span>机器均分</span><span class="day-score">${allAvg}</span>
+      </button>`];
+      state.data.days.forEach(d => {
+        html.push(`<button class="day-chip ${state.date === d.date ? "active" : ""}" data-date="${esc(d.date)}">
+          <strong>${esc(d.date)}</strong><span>${d.total} 条答复</span>
+          <span>人工 ${d.feedback_count} 条</span><span class="day-score">${d.avg_human_score ?? d.avg_score}</span>
+        </button>`);
+      });
+      days.innerHTML = html.join("");
+      days.querySelectorAll(".day-chip").forEach(btn => {
+        btn.onclick = () => { state.date = btn.dataset.date; state.selectedKey = ""; render(); };
+      });
+    }
+
+    function renderFilters() {
+      $("filters").innerHTML = FILTERS.map(f => `
+        <button class="filter-chip ${state.filter === f.id ? "active" : ""}" data-filter="${f.id}" aria-pressed="${state.filter === f.id}">
+          ${esc(f.label)}
+        </button>
+      `).join("");
+      $("filters").querySelectorAll(".filter-chip").forEach(btn => {
+        btn.onclick = () => { state.filter = btn.dataset.filter; state.selectedKey = ""; render(); };
+      });
+    }
+
+    function renderList(list) {
+      const root = $("answerList");
+      $("listCount").textContent = `${list.length} 条`;
+      if (!list.length) {
+        root.innerHTML = `<div class="empty-list">没有符合条件的答复。<br>换个日期或筛选条件试试。</div>`;
+        return;
+      }
+      root.innerHTML = list.map(a => {
+        const fb = a.feedback || {};
+        const issue = isIssue(a);
+        return `<button class="answer-item ${a.key === state.selectedKey ? "active" : ""}" data-key="${esc(a.key)}" role="option" aria-selected="${a.key === state.selectedKey}">
+          <div class="item-top">
+            <span class="item-time">${esc(shortTime(a.ts))}</span>
+            <span class="score-pill ${scoreClass(a.score)}">${a.score}</span>
+          </div>
+          <div class="item-question">${esc(a.question || "（无问题文本）")}</div>
+          <div class="item-meta">
+            <span class="mini">${esc(a.intent || "未知意图")}</span>
+            ${fb.rating ? `<span class="mini rated">人工 ${fb.rating} 分</span>` : `<span class="mini">未评分</span>`}
+            ${issue ? `<span class="mini issue">异常</span>` : ""}
+          </div>
+        </button>`;
+      }).join("");
+      root.querySelectorAll(".answer-item").forEach(btn => {
+        btn.onclick = () => selectAnswer(btn.dataset.key);
+      });
+    }
+
+    function renderReasons(a) {
+      const reasons = (a.reasons || []).map(r => {
+        const cls = r.startsWith("模型异常") || r.startsWith("链路错误") || r.startsWith("命中禁止项") ? "bad"
+          : r.startsWith("无运行异常") || r.startsWith("命中评测用例且通过") ? "ok" : "warn";
+        return `<span class="reason ${cls}">${esc(r)}</span>`;
+      });
+      if (a.case_id) reasons.unshift(`<span class="reason">评测用例 ${esc(a.case_id)}</span>`);
+      return reasons.join("") || `<span class="reason ok">无扣分原因</span>`;
+    }
+
+    function renderDetail() {
+      const root = $("detail");
+      const a = selectedAnswer();
+      if (!a) {
+        root.innerHTML = `<div class="detail-empty"><div><strong>选择一条答复</strong>从左侧列表开始；右侧会显示原文、扣分原因和人工评分。</div></div>`;
+        return;
+      }
+      const fb = a.feedback || { rating: 0, tags: [], note: "" };
+      state.rating = fb.rating || 0;
+      state.tags = new Set(fb.tags || []);
+      const stars = Array.from({ length: 5 }, (_, i) => {
+        const n = i + 1;
+        return `<button class="star ${state.rating === n ? "active" : ""}" data-rating="${n}" aria-pressed="${state.rating === n}" aria-label="${n} 分 ${RATING_LABELS[n]}"><span>${n}</span><small>${RATING_LABELS[n]}</small></button>`;
+      }).join("");
+      const tags = TAGS.map(tag => `<button class="tag-chip ${state.tags.has(tag) ? "active" : ""}" data-tag="${tag}" aria-pressed="${state.tags.has(tag)}">${tag}</button>`).join("");
+      const saved = fb.updated_at ? `已保存于 ${esc(fb.updated_at)}` : "尚未保存人工评分";
+      root.innerHTML = `<div class="detail-body" data-key="${esc(a.key)}">
+        <div class="eyebrow">当前答复</div>
+        <h2 class="detail-question">${esc(a.question || "（无问题文本）")}</h2>
+        <div class="meta-row">
+          <span class="meta-chip">${esc(shortTime(a.ts))}</span>
+          <span class="meta-chip">意图 ${esc(a.intent || "未知")}</span>
+          <span class="meta-chip">耗时 ${a.latency_ms ? (a.latency_ms / 1000).toFixed(1) + "s" : "未知"}</span>
+          <span class="meta-chip">工具 ${esc((a.tools || []).join(", ") || "无")}</span>
+          <span class="meta-chip">trace ${esc(a.trace_id || "-")}</span>
+        </div>
+
+        <section class="block">
+          <div class="block-title"><h3>机器人答复</h3><span>原文</span></div>
+          <div class="answer-box">${esc(a.answer || "（空答复）")}</div>
+        </section>
+
+        <section class="block">
+          <div class="block-title"><h3>机器评分</h3><span>可解释的运行证据</span></div>
+          <div class="evidence-grid">
+            <div class="big-score ${scoreClass(a.score)}"><strong>${a.score}</strong><span>/ 100</span></div>
+            <div class="reasons">${renderReasons(a)}</div>
+          </div>
+        </section>
+
+        <section class="block feedback-card">
+          <div class="block-title"><h3>人工评分</h3><span>给机器人一个明确的改进方向</span></div>
+          <p class="feedback-lead">先判断整体好坏，再选择问题类型；建议写得越具体，后续越容易变成评测用例。</p>
+          <div class="stars" id="starRow" role="radiogroup" aria-label="人工评分">${stars}</div>
+          <div class="tag-row" id="tagRow" role="group" aria-label="问题类型">${tags}</div>
+          <textarea class="note-input" id="feedbackNote" placeholder="例如：只答了人数，没有按姓氏写歌；或：事实正确但语气太生硬。">${esc(fb.note || "")}</textarea>
+          <div class="feedback-actions">
+            <span class="status ${fb.updated_at ? "saved" : ""}" id="feedbackStatus">${saved}</span>
+            <button class="btn" id="saveNext">保存并下一条</button>
+            <button class="btn primary" id="saveFeedback">保存评分</button>
+          </div>
+        </section>
+      </div>`;
+
+      const detail = root.querySelector(".detail-body");
+      detail.querySelectorAll(".star").forEach(btn => {
+        btn.onclick = () => {
+          state.rating = Number(btn.dataset.rating);
+          detail.querySelectorAll(".star").forEach(x => {
+            const on = Number(x.dataset.rating) === state.rating;
+            x.classList.toggle("active", on);
+            x.setAttribute("aria-pressed", String(on));
+          });
+          setStatus("评分已选，记得保存", "");
+        };
+      });
+      detail.querySelectorAll(".tag-chip").forEach(btn => {
+        btn.onclick = () => {
+          const tag = btn.dataset.tag;
+          if (state.tags.has(tag)) state.tags.delete(tag); else state.tags.add(tag);
+          const on = state.tags.has(tag);
+          btn.classList.toggle("active", on);
+          btn.setAttribute("aria-pressed", String(on));
+          setStatus("标签已调整，记得保存", "");
+        };
+      });
+      $("saveFeedback").onclick = () => saveFeedback(a);
+      $("saveNext").onclick = () => saveFeedback(a, true);
+    }
+
+    function setStatus(text, cls) {
+      const el = $("feedbackStatus");
+      if (!el) return;
+      el.textContent = text;
+      el.className = `status ${cls || ""}`;
+    }
+
+    function showToast(text) {
+      const el = $("toast");
+      el.textContent = text;
+      el.classList.add("show");
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    function nextAnswerKey(a) {
+      const list = filteredAnswers();
+      const idx = list.findIndex(x => x.key === a.key);
+      return idx >= 0 ? (list[idx + 1]?.key || "") : "";
+    }
+
+    async function saveFeedback(a, advance = false) {
+      if (state.saving) return;
+      if (!state.rating) {
+        setStatus("请先选择 1–5 分", "error");
+        showToast("请先选择评分");
+        return;
+      }
+      const saveBtn = $("saveFeedback");
+      const nextBtn = $("saveNext");
+      const buttons = [saveBtn, nextBtn].filter(Boolean);
+      const nextKey = advance ? nextAnswerKey(a) : "";
+      state.saving = true;
+      buttons.forEach(b => { b.disabled = true; });
+      saveBtn.textContent = "保存中…";
+      setStatus("正在保存评分…", "");
+      try {
+        const res = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            key: a.key,
+            rating: state.rating,
+            tags: Array.from(state.tags),
+            note: $("feedbackNote").value
+          })
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || "save_failed");
+        await loadData(true);
+        if (advance && nextKey) {
+          state.selectedKey = nextKey;
+          render();
+          showToast("已保存，切换到下一条");
+        } else if (advance) {
+          showToast("已保存，已是最后一条");
+        } else {
+          showToast("评分已保存");
+        }
+      } catch (err) {
+        setStatus(`保存失败：${err.message}`, "error");
+        showToast("保存失败，请重试");
+        buttons.forEach(b => { b.disabled = false; });
+        saveBtn.textContent = "保存评分";
+      } finally {
+        state.saving = false;
+      }
+    }
+
+    function selectAnswer(key) {
+      state.selectedKey = key;
+      renderList(filteredAnswers());
+      renderDetail();
+      const active = document.querySelector(".answer-item.active");
+      if (active) active.scrollIntoView({ block: "nearest" });
+    }
+
+    function render() {
+      const list = filteredAnswers();
+      if (!list.some(a => a.key === state.selectedKey)) state.selectedKey = list[0]?.key || "";
+      renderSummary(list);
+      renderDays();
+      renderFilters();
+      renderList(list);
+      renderDetail();
+    }
+
+    async function loadData(preserveSelection = false) {
+      const keep = preserveSelection ? state.selectedKey : "";
+      $("updated").textContent = "读取中";
+      const res = await fetch("/api/data");
+      state.data = await res.json();
+      state.selectedKey = keep || state.selectedKey;
+      $("updated").textContent = `已加载 ${state.data.answers.length} 条`;
+      render();
+    }
+
+    $("search").addEventListener("input", (e) => {
+      state.query = e.target.value;
+      state.selectedKey = "";
+      render();
+    });
+    $("limit").addEventListener("change", (e) => {
+      state.limit = Number(e.target.value);
+      state.selectedKey = "";
+      render();
+    });
+    $("refresh").addEventListener("click", () => loadData(true));
+    $("answerList").addEventListener("keydown", (e) => {
+      if (!["ArrowDown", "ArrowUp"].includes(e.key)) return;
+      const list = filteredAnswers();
+      const idx = list.findIndex(a => a.key === state.selectedKey);
+      const next = Math.max(0, Math.min(list.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)));
+      if (list[next]) {
+        e.preventDefault();
+        selectAnswer(list[next].key);
+        document.querySelector(".answer-item.active")?.focus();
+      }
+    });
+
+    loadData();
+  </script>
+</body>
+</html>

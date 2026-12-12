@@ -20,6 +20,9 @@ from pathlib import Path
 BAND_HIGH = "high"
 BAND_MID = "mid"
 BAND_LOW = "low"
+# 向量分桶的最低样本量：低于此值的桶（如 n=6/n=2）不参与校准，
+# 否则小样本 100% 命中会把低相似度误召回抬成满分（2026-12-12 事故）。
+VECTOR_BUCKET_MIN_N = 20
 
 _HIGH = 0.85
 _MID = 0.6
@@ -45,21 +48,26 @@ def _load_table() -> dict:
 _TABLE = _load_table()
 
 
-def calibrated_score(raw: float, scale: str) -> float:
+def calibrated_score(raw: float, scale: str, min_n: int = 0) -> float:
     """把原始分数映射到该标尺上的实测正确率（桶间线性插值）。
 
     没有校准表时退化为恒等映射，保证离线/缺文件时行为可预期。
+
+    min_n：样本量门槛。低于该样本量的桶是「小样本观测」，不能把 n=6 的
+    100% 命中当成确定结论（2026-12-12 向量误放行根因）。过滤小样本桶后
+    若 raw 落入未覆盖区间，按下面的「未覆盖保守回落」处理。
     """
     raw = _clamp(raw)
     table = _TABLE.get(scale) or []
     points = sorted(((float(b["lo"]) + float(b["hi"])) / 2,
                       _clamp(float(b["accuracy"]))) for b in table
-                     if b.get("n"))
+                     if int(b.get("n") or 0) >= max(1, int(min_n or 0)))
     if not points:
         return raw
     # 低于最低桶下界属于「标注集没覆盖到的区域」，不能套用该桶的高准确率，
     # 保守地回落到原始分数（并压到中档以下）。
-    if raw < min(float(b["lo"]) for b in table if b.get("n")):
+    if raw < min(float(b["lo"]) for b in table
+                 if int(b.get("n") or 0) >= max(1, int(min_n or 0))):
         return min(raw, _MID)
     if raw <= points[0][0]:
         return points[0][1]
@@ -103,8 +111,10 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
         if margin is not None and float(margin) < 0.06:
             adjusted = min(adjusted, _MID)
             reasons.append("margin_too_small")
-        score = calibrated_score(adjusted, "vector")
-        reasons.append(f"scale=vector calibrated={score:.3f}")
+        # 向量分桶由标注集生成：低分区间 n=6 时曾把相似度直接当 100% 正确率，
+        # 0.657 的误召回因此拿到满分、放行快路径。样本不足的桶一律不采信。
+        score = calibrated_score(adjusted, "vector", min_n=VECTOR_BUCKET_MIN_N)
+        reasons.append(f"scale=vector calibrated={score:.3f} min_n={VECTOR_BUCKET_MIN_N}")
     elif source in ("rule-fallback", "rate-limit"):
         # 规则兜底标尺：规则置信度本身来自 Laplace 平滑实测，不再额外手调上限。
         score = calibrated_score(raw, "rule")

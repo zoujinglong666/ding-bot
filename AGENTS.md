@@ -131,6 +131,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 主链路（一大段 if 链，**重构靶点**） | `reply_bot.py` `_handle_event_impl`（约 6487 行起），快路径链约 6799–6930 行 |
 | 请求包装/trace | `reply_bot.handle_event` |
 | 快路径门禁 | `agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny） |
+| 向量准入（唯一裁决点） | `agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
 | 宿槽归一 | `agent_core/query_fragments.py` |
 | 策略分发 | `agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
@@ -138,7 +139,9 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 覆盖兜底补答 | `agent_core/delivery/render.py` `ensure_answer_complete` |
 | 模型异常策略 | `reply_bot.py` `_note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
+| 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
 | 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
+| 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
 
 ### 已知陷阱
 
@@ -165,6 +168,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                         → INTENT_ROUTES 唯一注册表 + ANSWER_COMPLETE_INTENTS
   tool_evidence._extract_artifacts 只抠 nodeId/userId/id
                                         → 结构化字段优先（$1.部门 可引用），ID 抽取降为兜底
+  chat_tools._COUNTING_QUERY_RE 独立判定 + reply_bot._activity_subject 补步分支
+                                        → tool_evidence.chat_evidence_need 统一裁决计数/原文
 
 待清理（只减不增）：
   reply_bot._with_model_error_notice（保留语义，迁入 compose）
@@ -182,6 +187,22 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | **P4** | 分阶段预算 + 故障策略集中到单点 | 高延迟回合可解释、可截断 |
 
 **没有 P0 的黄金用例，禁止动 P1 的抽取**，否则无法证明等价。
+
+2026-12-12 局部收敛（仍属 P1 范畴，未整体抽取 Turn）：文本答复统一经
+`reply_bot._send_turn_answer`（异常说明 + 发送 + 成功写历史只在一处；澄清卡片为注释标注的显式旁路）；
+弃权状态在 `agent_intent.mark_abstain` 一处判定 `abstain_kind`（model_error / unrecognized），
+下游只读 `clarify_question`，不再各自判来源。黄金用例：`clarify_carries_model_error_notice` /
+`abstain_source_states`。
+
+2026-12-12 D 类收敛：`tool_evidence.chat_evidence_need` 统一裁决 `search_chat` 返回计数
+还是可引用原文；`chat_tools` 计数正则降为别名，`reply_bot` 动态补步与澄清豁免只读同一结果，
+「按某人发言写诗」走 `_answer_chat_grounded_creative` 的真实发言取证。
+同一原则继续上移到意图层：向量命中不再是最终意图，内容型问题即使被打成
+`speaker_stats` 也由 `intent_admission.check` 以 `content_evidence_required` defer 回
+`classify_intent_llm`；纯计数仍保留快路径（实测「总结一下群里的发言」0.7864 与
+「总结陈潘的发言」0.633 均被向量放行，正是 D 类根因）。
+黄金用例：`d_chat_evidence_need` / `d_search_chat_transcript` / `d_creative_uses_chat_evidence`
+/ `vector_defers_content_questions`（全量 unit 173 例全 PASS）。
 
 ---
 

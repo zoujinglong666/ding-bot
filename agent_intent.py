@@ -526,24 +526,25 @@ def _looks_like_contact_query(q: str) -> bool:
 # 意图被写成 1.0 而跳过范围冲突澄清。生成/校验见 evals/measure_rule_confidence.py
 # 与 evals/check_confidence.py（CI 会拦截「改了规则却没同步置信度」）。
 RULE_CONFIDENCE: dict[str, float] = {
-    # —— 有评测支撑（evals/run_evals.py --layer rule）——
-    "contact_info": 0.93,
+    # 由 evals/measure_rule_confidence.py 实测生成，勿手改
+    "contact_info": 0.91,
     "dept_members": 0.93,
-    "executives": 0.93,
     "group_members": 0.88,
-    "leader": 0.93,
-    "person_profile": 0.93,
-    "relationship": 0.93,
+    "leader": 0.64,
+    "person_profile": 0.87,
     "role_members": 0.94,
+    # 已交给模型/专用流程，规则集不再产出，保留默认值即可
+    "executives": 0.93,
+    "relationship": 0.93,
     "self_attribute": 0.92,
-    # —— 未纳入规则层评测集，沿用保守默认（新增评测后请改由实测生成）——
     "multi_task": 0.9,
     "web_search": 0.95,
     "document_qa": 0.9,
 }
-# 上面三个不在规则层评测集里（multi_task/web_search 依赖输入形态，
-# document_qa 依赖文档链接），保留人工设定的保守值；对账脚本会跳过它们。
-UNMEASURED_RULE_INTENTS = frozenset({"multi_task", "web_search", "document_qa"})
+# 不在规则层评测集里（依赖模型/专用流程），不参与「死配置」对账
+UNMEASURED_RULE_INTENTS = frozenset(
+    {"multi_task", "web_search", "document_qa",
+     "executives", "relationship", "self_attribute"})
 # 表里没有的意图一律按「未实测」处理，不冒充高置信。
 _DEFAULT_RULE_CONFIDENCE = 0.7
 
@@ -555,6 +556,18 @@ def _rule_conf(intent: str) -> float:
 
 ABSTAIN_INTENT = "abstain"
 ABSTAIN_CLARIFY = "这次我没太把握，能不能补充一下具体对象或范围？"
+# 弃权的两个一等状态：模型链路失败（不知道）与来源不可信且真没认出来（没听懂）。
+# 状态只在 mark_abstain 一处赋值，下游统一读 clarify_question，不再各自判来源。
+ABSTAIN_MODEL_ERROR = "model_error"
+ABSTAIN_UNRECOGNIZED = "unrecognized"
+
+
+def abstain_notice(kind: str, reason: str = "") -> str:
+    """弃权话术唯一生成点：模型失败如实说明原因；真没听懂才问范围。"""
+    if kind == ABSTAIN_MODEL_ERROR:
+        detail = str(reason or "模型服务异常")
+        return f"模型服务这次异常（{detail}），暂时无法理解你的问题，请稍后再试或换个说法。"
+    return ABSTAIN_CLARIFY
 
 # 只有「模型自报的事实依据」缺失时才压低置信度。开放问题/闲聊本身不需要
 # 逐字引用原文；旧逻辑一律压到 0.5，导致 knowledge/general 被误挂澄清卡。
@@ -565,25 +578,32 @@ _EVIDENCE_BOUND_INTENTS = frozenset({
 })
 
 
-def mark_abstain(result: dict) -> dict:
-    """把「不可信来源的 general 兜底」升级为显式弃权。
+def mark_abstain(result: dict, *, model_error: str = "") -> dict:
+    """把「不可信来源的 general 兜底」升级为带原因的显式弃权。
 
     规则层的 general 只是「没认出来」，不是用户真的想聊开放话题。以前它
     在 LLM 失败/限流时被当成有效意图送进工具链，模型会从全量只读工具里
     随便挑一个查，答非所问且用户看不出机器人其实没理解。这里把它变成
     一等状态：need_clarify + 最小澄清问句，下游统一不进工具链。
     可信来源（llm/vector）给出的 general 是模型主动选择，不改写。
+
+    2026-12-12：来源维度分离。model_error 非空表示「模型链路失败，我们不知道」，
+    标 abstain_kind=model_error 并如实说明原因；否则才是「真没听懂」
+    （abstain_kind=unrecognized）。两种状态都只在这里赋值，下游读同一字段。
     """
     out = dict(result or {})
     if str(out.get("intent") or "") != "general":
         return out
     if is_trusted_source(out.get("source")):
         return out
+    kind = ABSTAIN_MODEL_ERROR if str(model_error or "").strip() else ABSTAIN_UNRECOGNIZED
     out["intent"] = ABSTAIN_INTENT
     out["confidence"] = 0.0
     out["next_action"] = "ask_clarify"
     out["need_clarify"] = True
-    out["clarify_question"] = ABSTAIN_CLARIFY
+    out["abstain_kind"] = kind
+    out["abstain_reason"] = str(model_error or "")
+    out["clarify_question"] = abstain_notice(kind, str(model_error or ""))
     out["plan"] = []
     return out
 

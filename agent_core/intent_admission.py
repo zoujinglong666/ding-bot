@@ -1,0 +1,114 @@
+# -*- coding: utf-8 -*-
+"""向量召回准入校验层：决定「这次相似度能不能被采信」。
+
+设计边界（2026-12-12 事故教训）：
+- 向量层（semantic_router）只负责召回与打分，本层不重算相似度、不调模型；
+- 本层是 accepted 结果的唯一准入裁决点：allow 才保留跳过 LLM 的延迟收益，
+  defer 把决策交回 classify_intent_llm 并让 route_agreement 参与置信度校准；
+- 判断依据全部来自已有结构化事实（示例检索、范围判定、route 证据），
+  不新增关键词/正则补丁，不在任何 handler 里复制判断（AGENTS.md I5）。
+
+主链位置：route() 之后、_intent_from_route() 之前。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from agent_core.intent_exemplars import _best_per_intent
+from agent_core.intent_layer import has_external_scope, _question_explicit_scope
+from tool_evidence import chat_evidence_need
+
+ALLOW = "allow"
+DEFER = "defer"
+CLARIFY = "clarify"
+CONTENT_EVIDENCE_REASON = "content_evidence_required"
+
+
+@dataclass(frozen=True)
+class AdmissionVerdict:
+    action: str
+    reason: str
+    evidence: dict = field(default_factory=dict)
+
+
+def _mode_conflict(question: str, vr: dict) -> tuple[bool, dict]:
+    """动作模式一致性：最像的标注示例与向量 top 意图不同类 → 不可信。
+
+    复用 intent_exemplars 的标注示例（唯一数据源），不新建关键词表。
+    「群里每个人艾特一遍」最像 action，「群里几个人」最像 group_members，
+    两者动作模式不同；若向量拿后者回答前者，必须 defer 给模型复核。
+    """
+    intent = str(vr.get("intent") or "")
+    scored = _best_per_intent(question)
+    if not scored:
+        return False, {}
+    top_score, top_intent, top_example = scored[0]
+    if top_intent == intent:
+        return False, {"top_example": top_example, "top_intent": top_intent,
+                       "top_score": top_score}
+    # 标注示例是同一套规则算分：top 意图明显领先向量意图时，
+    # 说明向量召回与人工标注的语义归属冲突，交回模型复核。
+    vector_score = next((s for s, i, _ in scored if i == intent), 0.0)
+    detail = {"top_example": top_example, "top_intent": top_intent,
+              "top_score": top_score, "vector_intent": intent,
+              "vector_label_score": vector_score}
+    if top_score - vector_score >= 0.05:
+        return True, detail
+    return False, detail
+
+
+def _scope_conflict(question: str, vr: dict) -> tuple[bool, dict]:
+    """范围一致性：问题原文明确写的范围与向量意图的固有范围冲突 → 不可信。
+
+    semantic_router.guard_reason 已拦外部话题；本层作为 accepted 的唯一准入点
+    独立保留该校验，避免将来新增 backend 绕过 guard 时直接放行。
+    """
+    explicit = _question_explicit_scope(question)
+    if not explicit:
+        return False, {}
+    intent = str(vr.get("intent") or "")
+    vector_scope = ("org" if intent == "whole_org" else
+                    "group" if intent in ("speaker_stats", "unspoken",
+                                          "group_members", "redpacket") else "")
+    if has_external_scope(question) and vector_scope and vector_scope != "external":
+        return True, {"explicit_scope": explicit, "vector_scope": vector_scope}
+    if explicit in ("org", "dept") and vector_scope == "group":
+        return True, {"explicit_scope": explicit, "vector_scope": vector_scope}
+    return False, {"explicit_scope": explicit, "vector_scope": vector_scope}
+
+
+def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionVerdict:
+    """向量 accepted 结果的唯一准入裁决。
+
+    calibrated 预留给后续「band != high → defer」的联合判定；当前实现
+    不单靠校准分数 defer——低分命中（如 0.765「谁没发言」）本来就是合法的
+    快路径，不能因为分桶样本少就剥夺能力（I5：不关闭确定性快路径）。
+    """
+    if not vr or not vr.get("accepted"):
+        return AdmissionVerdict(DEFER, "vector_not_accepted")
+
+    q = str(question or "").strip()
+    evidence: dict = {"intent": vr.get("intent"), "score": vr.get("score"),
+                      "margin": vr.get("margin"),
+                      "matched_example": vr.get("matched_example")}
+
+    # 不能只靠向量相似度：内容型问题（总结/画像/按发言创作/查原话）需要模型
+    # 理解真实诉求，向量命中 speaker_stats 也不跳过 classify_intent_llm。
+    need = chat_evidence_need(q, vr)
+    if need.mode == "transcript":
+        evidence["content_evidence"] = {
+            "mode": need.mode, "target": need.target, "reason": need.reason,
+        }
+        return AdmissionVerdict(DEFER, CONTENT_EVIDENCE_REASON, evidence)
+
+    conflicts, detail = _scope_conflict(q, vr)
+    evidence["scope"] = detail
+    if conflicts:
+        return AdmissionVerdict(DEFER, "scope_conflict", evidence)
+
+    conflicts, detail = _mode_conflict(q, vr)
+    evidence["modes"] = detail
+    if conflicts:
+        return AdmissionVerdict(DEFER, "action_mode_conflict", evidence)
+
+    return AdmissionVerdict(ALLOW, "accepted", evidence)
