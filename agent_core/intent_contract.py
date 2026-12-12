@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from agent_core.casual_chat import (
@@ -155,11 +156,61 @@ def infer_missing_slots(intent: str, slots: dict[str, Any] | None,
     return missing
 
 
+@dataclass(frozen=True)
+class IntentContract:
+    """意图阶段的结构化输出契约（typed contract）。
+
+    只保存已校验的字段；下游只读，不再从原始问题文本用正则二次猜意图/范围/子问题。
+    """
+    intent: str
+    mode: str
+    sub_questions: tuple[dict, ...] = ()
+    scope: str = ""
+    plan: tuple[dict, ...] = ()
+    missing_slots: tuple[str, ...] = ()
+    source: str = ""
+    confidence: float = 0.0
+
+
+def parse_intent_contract(raw: dict[str, Any], question: str = "") -> IntentContract:
+    """把模型/规则输出的原始 JSON 解析成唯一的结构化契约。"""
+    data = dict(raw or {})
+    intent = str(data.get("intent") or "")
+    mode = normalize_mode(data)
+    try:
+        confidence = float(data.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    # 延迟导入：agent_intent 在模块加载时导入本模块，函数运行时再回引其归一化助手
+    from agent_intent import _normalize_plan, _normalize_sub_questions
+    from agent_core.intent_layer import _question_explicit_scope
+
+    scope = _question_explicit_scope(question) or str(data.get("scope") or "").strip()[:40]
+    missing = list(data.get("missingSlots") or []) or infer_missing_slots(
+        intent, data.get("slots"), question)
+    return IntentContract(
+        intent=intent,
+        mode=mode,
+        sub_questions=tuple(dict(s) for s in _normalize_sub_questions(
+            data.get("sub_questions"), question)),
+        scope=scope,
+        plan=tuple(dict(p) for p in _normalize_plan(data.get("plan"))),
+        missing_slots=tuple(str(s) for s in missing),
+        source=str(data.get("source") or ""),
+        confidence=max(0.0, min(1.0, confidence)),
+    )
+
+
 def apply_intent_contract(result: dict[str, Any], question: str = "") -> dict[str, Any]:
-    """给意图结果补 mode/missingSlots/契约版本，不改动原路由字段。"""
+    """给意图结果补 mode/missingSlots/契约字段，不改动原路由字段。"""
+    contract = parse_intent_contract(result, question)
     data = dict(result or {})
     intent = str(data.get("intent") or "")
-    data["mode"] = normalize_mode(data)
+    data["mode"] = contract.mode
+    data["sub_questions"] = [dict(s) for s in contract.sub_questions]
+    data["plan"] = [dict(p) for p in contract.plan]
+    if contract.scope and not str(data.get("scope") or "").strip():
+        data["scope"] = contract.scope
     if intent == "chitchat":
         # 反例修复：此前用 setdefault，模型给一个非空脏值（如 "闲聊" / ["social"]）
         # 时会原样透传，违反「casual_mode 只能是受控枚举」的不变量。
@@ -169,8 +220,7 @@ def apply_intent_contract(result: dict[str, Any], question: str = "") -> dict[st
         if not isinstance(current, str) or current not in CASUAL_MODES:
             slots["casual_mode"] = detect_casual_mode(question, slots)
         data["slots"] = slots
-    data["missingSlots"] = list(data.get("missingSlots") or []) or infer_missing_slots(
-        intent, data.get("slots"), question)
+    data["missingSlots"] = list(contract.missing_slots)
     data["contractVersion"] = INTENT_CONTRACT_VERSION
     data["intentDefinition"] = {
         "description": (INTENT_DEFINITIONS.get(intent) or {}).get("description", ""),

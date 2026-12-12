@@ -1786,6 +1786,22 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_typed_intent_contract() -> str:
+    """P1 黄金：意图输出必须从结构化契约解析，而不是散落的字段猜测。"""
+    from agent_core.intent_contract import parse_intent_contract
+
+    raw = {"intent": "chitchat", "source": "llm", "confidence": 0.9,
+           "slots": {"casual_mode": "social"},
+           "sub_questions": [{"text": "你好", "answer_type": "text"}],
+           "scope": "group",
+           "plan": [{"step": 1, "action": "probe_data",
+                     "input": {"tool": "search_chat"}}]}
+    contract = parse_intent_contract(raw, "你好")
+    return (f"intent={contract.intent} subs={len(contract.sub_questions)} "
+            f"scope={contract.scope} plan={len(contract.plan)} "
+            f"missing={len(contract.missing_slots)}")
+
+
 def _golden_handoff_in_intent_layer() -> str:
     """P1 黄金：自指岗位 handoff 必须归属 intent_layer，不在归一化层打补丁。"""
     from agent_core.intent_layer import resolve_intent_decision
@@ -2473,6 +2489,9 @@ def build_cases() -> list[Case]:
           "same=True merged=True", _golden_intent_tools_single_source, match="eq"),
         C("handoff_in_intent_layer", "自指岗位 handoff 归属 intent_layer 裁决",
           "intent=multi_task first=role_members", _golden_handoff_in_intent_layer, match="eq"),
+        C("typed_intent_contract", "意图输出由结构化契约解析",
+          "intent=chitchat subs=1 scope=group plan=1 missing=0",
+          _golden_typed_intent_contract, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",
