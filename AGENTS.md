@@ -182,6 +182,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已实跑：typed contract 门禁从 GATED_INTENTS 影子扩展为全意图 clarify/reject（INTENT_GATE_ENFORCE_ALL）
   已迁移：澄清挂起/请假草稿/禅道待确认 → agent_core.turn_state.StateDict（sqlite+TTL+锁）
   待迁移：v2_task_state.TaskStore（独立 RLock/TTL，需保持其行为等价）
+  已统一：memory_store.recall 全量打分再截断；memory_cli add 经 memory_guard；embedding 语义相似可选（MEMORY_EMBEDDING=1）
 ```
 
 迁移顺序（**不可跳步**）：

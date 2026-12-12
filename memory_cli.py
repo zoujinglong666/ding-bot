@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 
 from memory_store import KINDS, STATUS_CN, MemoryStore
 from agent_core.dreaming import dream
+from agent_core.memory_guard import check_memory_write
 from agent_core.state_paths import state_path
 
 load_dotenv()
@@ -172,6 +173,10 @@ def main(argv=None) -> int:
         ns = _ns(args)
         if not ns:
             print("缺少 --ns（或在 .env 配置 MEMORY_NAMESPACE）")
+            return 1
+        verdict = check_memory_write(args.content, args.kind, args.content, [])
+        if not verdict.allowed:
+            print("FAIL 记忆写入被门禁拒绝：" + verdict.reason)
             return 1
         cid, created = store.save_candidate(
             ns, args.kind, args.topic, args.content, args.scope, args.source, args.by)

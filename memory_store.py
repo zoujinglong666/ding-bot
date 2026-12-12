@@ -443,12 +443,30 @@ class MemoryStore:
         if kind in KINDS:
             sql += " AND kind=?"
             args.append(kind)
-        sql += " ORDER BY updated_at DESC LIMIT 200"
+        # 旧实现 ORDER BY updated_at DESC LIMIT 200：只给最近的 200 条打分，
+        # 老的高相关条目直接漏召回。现在全量打分，最后才按 limit 截断。
+        sql += " ORDER BY updated_at DESC"
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         atoms = [_row_atom(r) for r in rows]
         q = _norm(query)
         q_grams = _bigrams(q)
+        # 可选语义相似：MEMORY_EMBEDDING=1 且本地 embedding 可用时补一路，
+        # 失败静默降级到 2-gram，不影响主链路。
+        sims: dict[str, float] = {}
+        if q and os.getenv("MEMORY_EMBEDDING", "0") == "1":
+            try:
+                from agent_core import embeddings
+                if embeddings.available():
+                    texts = [query] + [
+                        str(a.get("topic") or "") + " " + str(a.get("content") or "")
+                        for a in atoms]
+                    vecs = embeddings.embed(texts)
+                    if vecs and len(vecs) == len(texts):
+                        for a, vec in zip(atoms, vecs[1:]):
+                            sims[str(a.get("id") or "")] = embeddings.cosine(vecs[0], vec)
+            except Exception as e:
+                print(f"[MEMORY] embedding 召回降级: {type(e).__name__}")
         scored: list[tuple[float, JsonDict]] = []
         for a in atoms:
             overlap = len(q_grams & _bigrams(
@@ -457,6 +475,7 @@ class MemoryStore:
             recency = _recency_score(float(str(a.get("updated_at_ts") or 0)))
             score = (
                 overlap * 1.0
+                + sims.get(str(a.get("id") or ""), 0.0) * 0.8
                 + float(str(a.get("salience") or 0.5)) * 0.5
                 + _confidence_weight(str(a.get("confidence") or "")) * 0.4
                 + recency * 0.3
@@ -464,7 +483,8 @@ class MemoryStore:
             )
             if a.get("dream_state") == "stale":
                 score *= 0.4
-            if q and not overlap and a.get("dream_state") != "validated":
+            if (q and not overlap and sims.get(str(a.get("id") or ""), 0.0) <= 0
+                    and a.get("dream_state") != "validated"):
                 continue
             scored.append((score, a))
         scored.sort(key=lambda x: x[0], reverse=True)

@@ -1799,6 +1799,64 @@ def _golden_leave_draft_persisted() -> str:
     return f"ok={ok}"
 
 
+def _golden_memory_recall_scores_all() -> str:
+    """P2 黄金：记忆召回先全量打分再截断，老的高相关条目不能被 LIMIT 200 漏掉。"""
+    import os
+    import tempfile
+    from memory_store import MemoryStore
+
+    with tempfile.TemporaryDirectory() as td:
+        store = MemoryStore(os.path.join(td, "memory.sqlite"))
+        try:
+            ns = "golden-ns"
+            key = "特殊关键词XYZ"
+            # 先建一条高相关但最老的条目，随后灌 205 条无关条目
+            cid, _ = store.save_candidate(ns, "Fact", key, f"{key} 深圳天气很热",
+                                          "", "test", "admin")
+            store.approve(cid, "test", "")
+            for i in range(205):
+                cid, _ = store.save_candidate(ns, "Fact", f"普通{i}", f"无关内容{i}",
+                                              "", "test", "admin")
+                store.approve(cid, "test", "")
+            # 强制把高相关条目变成最老的一条：旧实现 LIMIT 200 必然漏掉
+            store._conn.execute(
+                "UPDATE atoms SET updated_at=0 WHERE content LIKE ?", (f"%{key}%",))
+            store._conn.commit()
+            hits = store.recall(ns, key, limit=3)
+        finally:
+            store.close()
+    return f"hit={any(key in str(a.get('content') or '') for a in hits)}"
+
+
+def _golden_memory_add_uses_guard() -> str:
+    """P2 黄金：memory_cli add 也必须经过 memory_guard 写入门禁。"""
+    import os
+    import tempfile
+    import memory_cli
+
+    calls: list[tuple] = []
+    from agent_core.memory_guard import MemoryGuardResult
+
+    def fake_guard(*a, **k):
+        calls.append((a, k))
+        return MemoryGuardResult(True, "", [], "high", "assertion")
+
+    with tempfile.TemporaryDirectory() as td:
+        old = os.environ.get("MEMORY_DB_PATH", "")
+        os.environ["MEMORY_DB_PATH"] = os.path.join(td, "memory.sqlite")
+        try:
+            with __import__("unittest.mock", fromlist=["patch"]).patch.object(
+                    memory_cli, "check_memory_write", side_effect=fake_guard):
+                memory_cli.main(["add", "--ns", "golden", "--content", "用户偏好：简洁回答",
+                                 "--by", "test"])
+        finally:
+            if old:
+                os.environ["MEMORY_DB_PATH"] = old
+            else:
+                os.environ.pop("MEMORY_DB_PATH", None)
+    return f"guard={len(calls)}"
+
+
 def _golden_turn_state_store() -> str:
     """P2 黄金：跨轮状态落 sqlite，多实例共享、TTL、clear 都可见。"""
     import os
@@ -2788,6 +2846,10 @@ def build_cases() -> list[Case]:
           "visible=True cleared=True", _golden_turn_state_store, match="eq"),
         C("leave_draft_persisted", "请假草稿落 sqlite 跨轮状态库",
           "ok=True", _golden_leave_draft_persisted, match="eq"),
+        C("memory_recall_scores_all", "记忆召回先全量打分再截断",
+          "hit=True", _golden_memory_recall_scores_all, match="eq"),
+        C("memory_add_uses_guard", "memory_cli add 必经写入门禁",
+          "guard=1", _golden_memory_add_uses_guard, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",
