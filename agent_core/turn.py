@@ -28,12 +28,12 @@ NameFn = Callable[[str, str], str]
 
 
 async def compose_turn(
-    turn: Turn, *, send: SendFn, record: RecordFn, notice: NoticeFn,
+    turn: Turn, *, send: SendFn, record: RecordFn | None, notice: NoticeFn,
     safe_log: SafeLogFn, display_name: NameFn,
 ) -> bool:
     text = notice(turn.answer)
     sent = bool(await send(turn.chat_id, text))
-    if sent:
+    if sent and record is not None:
         safe_q = safe_log(turn.chat_id, turn.question)
         safe_a = safe_log(turn.chat_id, text)
         record(turn.chat_id,

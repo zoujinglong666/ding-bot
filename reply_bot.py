@@ -322,6 +322,7 @@ from message_delivery import (
 )
 import dm_entry
 import zentao_tools
+from agent_core.turn import Turn, compose_turn
 from model_gateway import (
     DualModelClient, intent_model, intent_models, intent_thinking_enabled,
     primary_model, set_failover_hook,
@@ -2535,8 +2536,6 @@ async def _send_turn_answer(chat_id: str, answer: str, question: str,
     编排逻辑在 agent_core.turn.compose_turn；这里只注入本项目的脱敏、展示名与日志。
     澄清卡片是有意的显式旁路（卡片不是文本答复，见 route_clarify_flow）。
     """
-    from agent_core.turn import Turn, compose_turn
-
     sent = await compose_turn(
         Turn(chat_id=chat_id, sender=sender, sender_id=sender_id,
              question=question, answer=answer, tag=tag),
@@ -4088,9 +4087,12 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
     tasks = [str(t).strip()[:240] for t in raw if isinstance(t, str) and t.strip()][:6]
     if len(tasks) < 2:
         return False
-    await send_reply(
-        chat_id,
-        f"收到，这条消息里有 {len(tasks)} 个子问题，我会拆开逐个处理，最后按原顺序汇总。")
+    await compose_turn(
+        Turn(chat_id, sender, sender_id, question,
+             f"收到，这条消息里有 {len(tasks)} 个子问题，我会拆开逐个处理，最后按原顺序汇总。",
+             "MULTI-INTRO"),
+        send=send_reply, record=None, notice=lambda text: text,
+        safe_log=_safe_log_text, display_name=display_name)
     results: list[str] = []
     total = len(tasks)
     for idx, task in enumerate(tasks, 1):
@@ -4137,14 +4139,18 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
                       text_after]
             answer = "\n\n".join(x for x in blocks if x)
         one = f"**{idx}/{total} {task}**\n{answer or '（没有生成答案）'}"
-        await send_reply(chat_id, one)
+        await compose_turn(
+            Turn(chat_id, sender, sender_id, question, one, "MULTI-TASK"),
+            send=send_reply, record=None, notice=lambda text: text,
+            safe_log=_safe_log_text, display_name=display_name)
         results.append(one)
     final = f"✅ 已按原顺序回答完 {total} 个子问题。"
-    sent = await send_reply(chat_id, final)
-    # I1：历史只在最终答复真正投递成功后写入，发送失败不污染上下文
-    if sent:
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                       f"（已按 {total} 个子任务逐条发送答案）", sender)
+    # I1：最终答复走 compose，历史只在投递成功后写入
+    sent = await compose_turn(
+        Turn(chat_id, sender, sender_id, question, final, "MULTI-TASK"),
+        send=send_reply, record=record_history,
+        notice=_with_model_error_notice,
+        safe_log=_safe_log_text, display_name=display_name)
     print(f"[REPLY][MULTI-TASK] {total} 条 -> {'成功' if sent else '失败'}")
     return True
 
@@ -6313,14 +6319,24 @@ async def maybe_answer_image_intent(chat_id: str, sender: str, question: str,
     raw_prompts = slots.get("prompts")
     if isinstance(raw_prompts, list) and any(
             _UNSAFE_IMAGE_RE.search(str(p or "")) for p in raw_prompts):
-        await send_reply(chat_id, "这个图片请求包含不适宜内容，我不能生成；换成清新人像或风景试试。")
-        record_history(chat_id, f"{display_name(sender)} 问：{question}", "（拒绝不适宜图片请求）", sender)
+        await compose_turn(
+            Turn(chat_id, sender, "", question,
+                 "这个图片请求包含不适宜内容，我不能生成；换成清新人像或风景试试。",
+                 "IMG-REFUSE"),
+            send=send_reply, record=record_history,
+            notice=_with_model_error_notice,
+            safe_log=_safe_log_text, display_name=display_name)
         return True
     prompts = _clean_image_prompts(slots)
     if not prompts:
         return False
     short_q = _ask_text(question or "")[:20]
-    await send_reply(chat_id, f"收到，正在为「{short_q}」生成 {len(prompts)} 张图片，稍等几秒 🎨")
+    await compose_turn(
+        Turn(chat_id, sender, "", question,
+             f"收到，正在为「{short_q}」生成 {len(prompts)} 张图片，稍等几秒 🎨",
+             "IMG-PROGRESS"),
+        send=send_reply, record=None, notice=lambda text: text,
+        safe_log=_safe_log_text, display_name=display_name)
     urls: list[str] = []
     fail_reasons: list[str] = []
     for i, prompt in enumerate(prompts):
@@ -6340,14 +6356,19 @@ async def maybe_answer_image_intent(chat_id: str, sender: str, question: str,
         else:
             fail_reasons.append(reason)
     if not urls:
-        await send_reply(chat_id, _image_failure_reply(fail_reasons))
-        record_history(chat_id, f"{display_name(sender)} 问：{question}", "（图片生成失败）", sender)
+        await compose_turn(
+            Turn(chat_id, sender, "", question, _image_failure_reply(fail_reasons), "IMG-FAIL"),
+            send=send_reply, record=record_history,
+            notice=_with_model_error_notice,
+            safe_log=_safe_log_text, display_name=display_name)
         return True
     lines = [f"![图片{i + 1}]({url})" for i, url in enumerate(urls)]
     answer = f"🎨 {len(urls)} 张画好啦：\n\n" + "\n\n".join(lines)
-    sent = await send_reply(chat_id, answer)
-    record_history(chat_id, f"{display_name(sender)} 问：{question}",
-                   f"（已生成并发送 {len(urls)} 张图片）", sender)
+    sent = await compose_turn(
+        Turn(chat_id, sender, "", question, answer, "IMG"),
+        send=send_reply, record=record_history,
+        notice=_with_model_error_notice,
+        safe_log=_safe_log_text, display_name=display_name)
     print(f"[REPLY][IMG] {len(urls)} 张 -> {'成功' if sent else '失败'}")
     return True
 

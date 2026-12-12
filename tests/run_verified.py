@@ -1786,6 +1786,44 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_image_history_only_on_send() -> str:
+    """P1 黄金：图片答复发送失败时不写历史，进度消息也不写。"""
+    history: list[tuple] = []
+
+    async def fake_send(*args, **kwargs):
+        return False
+
+    with patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "generate_image_ex",
+                         AsyncMock(return_value=("https://x/a.png", ""))), \
+            patch.object(reply_bot, "record_history",
+                         lambda *a, **k: history.append(a)):
+        ok = _run(reply_bot.maybe_answer_image_intent(
+            "cid", "邹京龙", "画一只猫",
+            {"intent": "image_gen", "slots": {"prompts": ["a cat"]}},
+            time.monotonic() + 60))
+    return f"ok={ok} history={len(history)}"
+
+
+def _golden_turn_compose_progress_skip_history() -> str:
+    """P1 黄金：进度消息走 compose_turn 但不写历史（只有最终答复写）。"""
+    from agent_core.turn import Turn, compose_turn
+
+    calls: list[tuple] = []
+
+    async def fake_send(chat_id: str, text: str) -> bool:
+        calls.append(("send", text))
+        return True
+
+    ok = _run(compose_turn(
+        Turn("cid", "邹京龙", "oid", "q", "收到，正在处理", "PROGRESS"),
+        send=fake_send, record=None, notice=lambda text: text,
+        safe_log=lambda _cid, text: text,
+        display_name=lambda name, _oid: name))
+    records = sum(1 for c in calls if c[0] == "record")
+    return f"ok={ok} sends=1 records={records}"
+
+
 def _golden_turn_compose_single_exit() -> str:
     """P1 黄金：一轮答复的异常说明/发送/历史写入收敛到 Turn.compose。"""
     from agent_core.turn import Turn, compose_turn
@@ -2517,6 +2555,10 @@ def build_cases() -> list[Case]:
           _golden_typed_intent_contract, match="eq"),
         C("turn_compose_single_exit", "一轮答复的发送与历史写入收敛到 Turn.compose",
           "ok=True sends=1 records=1", _golden_turn_compose_single_exit, match="eq"),
+        C("turn_compose_progress_skip_history", "进度消息走 compose 但不写历史",
+          "ok=True sends=1 records=0", _golden_turn_compose_progress_skip_history, match="eq"),
+        C("image_history_only_on_send", "图片分支发送失败不得写历史",
+          "ok=True history=0", _golden_image_history_only_on_send, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",
