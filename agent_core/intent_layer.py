@@ -62,17 +62,46 @@ _EXTERNAL_CAPABLE_INTENTS = frozenset({
 })
 _HEADCOUNT_INTENTS = frozenset({"group_members", "whole_org", "dept_members"})
 
-_INTENT_TOOLS = {
-    "group_members": ("list_group_members",),
-    "whole_org": ("search_contact", "list_group_members"),
-    "dept_members": ("search_contact", "list_group_members"),
-    "unspoken": ("search_chat", "list_group_members"),
-    "redpacket": ("search_chat",),
-    "group_owner": ("list_group_members",),
-    "top_leader": ("search_contact", "user_detail"),
-    "self_attribute": ("user_detail", "search_contact"),
-    "web_search": ("search_web",),
-}
+# 意图 → 工具白名单的唯一映射（原 agent_intent.INTENT_TOOLS 与这里的私有副本已合并）。
+# 值统一为 frozenset：调用方只读，避免某处就地修改污染其它轮次。
+INTENT_TOOLS: dict[str, frozenset[str]] = {k: frozenset(v) for k, v in {
+    "action": {"send_dm", "send_group_message", "create_calendar_event", "create_todo",
+               "handle_approval", "submit_leave", "trigger_build", "set_reminder",
+               "memory_save", "jenkins_log", "list_approvals", "approval_detail"},
+    "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
+    "contact_info": {"search_contact", "user_detail", "list_group_members"},
+    "person_profile": {"search_contact", "user_detail", "list_group_members",
+                       "search_chat", "read_message_thread", "memory_search"},
+    "role_members": {"search_contact", "list_group_members"},
+    "dept_members": {"search_contact", "list_group_members"},
+    "group_members": {"list_group_members"},
+    "whole_org": {"search_contact", "list_group_members"},
+    "speaker_stats": {"search_chat"},
+    "unspoken": {"search_chat", "list_group_members"},
+    "redpacket": {"search_chat"},
+    "group_owner": {"list_group_members"},
+    "top_leader": {"search_contact", "user_detail"},
+    "executives": {"search_contact", "user_detail", "list_group_members"},
+    "leader": {"user_detail", "search_contact", "list_group_members"},
+    "self_attribute": {"user_detail", "search_contact"},
+    "relationship": {"user_detail", "search_contact", "list_group_members"},
+    "document_qa": {"search_drive", "read_doc", "read_sheet", "search_web", "memory_search"},
+    "code_qa": {"gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
+    "knowledge": {"memory_search", "search_drive", "read_doc", "search_web",
+                  "search_chat", "read_message_thread", "search_minutes",
+                  "gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
+    "minutes": {"search_minutes", "read_minutes"},
+    "web_search": {"search_web"},
+    "chitchat": {"memory_search"},
+    "leave_query": {"list_approvals", "approval_detail"},
+    "leave_create": {"submit_leave", "list_approvals"},
+    "document_send": {"search_drive", "read_doc", "send_group_message"},
+    "general": {"memory_search", "search_web", "search_chat", "read_message_thread",
+                "search_drive"},
+}.items()}
+
+# 兼容旧测试/调用方的内部名字；新代码只读 INTENT_TOOLS
+_INTENT_TOOLS = INTENT_TOOLS
 
 # unspoken 不在此列：它需要对真实消息解读（谁没发言/总结某人发言），
 # 用固定模板承接会掩盖 LLM 的意图误判；统一走 planner + 工具，由证据决定回答形态。
@@ -277,7 +306,7 @@ def resolve_intent_decision(
     if final_intent == "group_members" and answer_shape not in ("count", "list"):
         answer_shape = "count" if re.search(r"(几人|几个人|多少人|人数)", question or "") else "list"
 
-    tools = _INTENT_TOOLS.get(final_intent, ())
+    tools = INTENT_TOOLS.get(final_intent, ())
 
     unresolved = bool(conflicts) and final_intent == raw_intent
     if need_clarify and confidence < 0.85:

@@ -1786,6 +1786,17 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_intent_tools_single_source() -> str:
+    """P1 黄金：意图→工具映射只有一份，intent_layer 为主，agent_intent 复用。"""
+    from agent_core import intent_layer
+
+    same = agent_intent.INTENT_TOOLS is intent_layer.INTENT_TOOLS
+    need = {"whole_org", "unspoken", "redpacket", "group_owner",
+            "top_leader", "action", "calendar", "chitchat"}
+    merged = need <= set(agent_intent.INTENT_TOOLS)
+    return f"same={same} merged={merged}"
+
+
 def _golden_make_plan_receives_intent() -> str:
     """P0 黄金：规划器必须拿到意图决策，群聊取证判断不能引用未定义变量。"""
     decision = {"intent": "chitchat", "source": "llm",
@@ -2437,6 +2448,8 @@ def build_cases() -> list[Case]:
           "None", _plan_from_intent_rejects_not_allowed, match="eq"),
         C("make_plan_receives_intent", "规划器必须接收意图决策，不能引用未定义变量",
           "ok=True steps=1", _golden_make_plan_receives_intent, match="eq"),
+        C("intent_tools_single_source", "意图→工具映射合一，不再两份漂移",
+          "same=True merged=True", _golden_intent_tools_single_source, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

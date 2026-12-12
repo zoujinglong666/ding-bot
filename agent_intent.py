@@ -3,7 +3,7 @@ import os
 import re
 
 from agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
-from agent_core.intent_layer import has_external_scope
+from agent_core.intent_layer import INTENT_TOOLS, has_external_scope
 from agent_core.query_fragments import extract_fragments, merge_into_slots
 from agent_core.intent_contract import (
     apply_intent_contract, decide_gate, prompt_version, shadow_line,
@@ -783,48 +783,8 @@ INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确�
 # 避免「prompt 里有的标签、工具白名单里没有」这类多份清单漂移。
 # leave_query / leave_create / document_send 已登记在示例表中：动作模式不同必须独立命名，
 # 否则「查请假/建请假」「找文档/发文档」会被混成同一意图，只能靠正则补丁拦截。
-# 意图 → 规划器可见工具：每轮只暴露该领域的 2~6 个工具，避免 26 个工具互相干扰。
-# 未列出的意图 / 低置信 / 需澄清 / 复合问题一律 fail-open 回全量。
-INTENT_TOOLS: dict[str, set[str]] = {
-    "action": {"send_dm", "send_group_message", "create_calendar_event", "create_todo",
-               "handle_approval", "submit_leave", "trigger_build", "set_reminder",
-               "memory_save", "jenkins_log", "list_approvals",
-               "approval_detail"},
-    "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
-    "contact_info": {"search_contact", "user_detail", "list_group_members"},
-    "person_profile": {"search_contact", "user_detail", "list_group_members",
-                       # 画像/性格类问题必须能读到群聊发言：只给通讯录工具会把
-                       # 「分析某人的性格画像」答成职位卡（实测 badcase）。
-                       "search_chat", "read_message_thread", "memory_search"},
-    "role_members": {"search_contact", "list_group_members"},
-    "dept_members": {"search_contact", "list_group_members"},
-    "group_members": {"list_group_members"},
-    "speaker_stats": {"search_chat"},
-    "executives": {"search_contact", "user_detail", "list_group_members"},
-    "leader": {"user_detail", "search_contact", "list_group_members"},
-    "self_attribute": {"user_detail", "search_contact"},
-    "relationship": {"user_detail", "search_contact", "list_group_members"},
-    "document_qa": {"search_drive", "read_doc", "read_sheet", "search_web", "memory_search"},
-    "code_qa": {"gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
-    "knowledge": {"memory_search", "search_drive", "read_doc", "search_web",
-                  "search_chat", "read_message_thread", "search_minutes",
-                  "gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
-    "minutes": {"search_minutes", "read_minutes"},
-    "web_search": {"search_web"},
-    # 闲聊只凭已有印象回应，不给群消息/联网检索：否则「吐槽一下某人」
-    # 会被规划器拿去查通讯录或搜聊天记录，答非所问。
-    "chitchat": {"memory_search"},
-    # 按目标而不是关键词开放工具，查询/创建/发送分开。
-    "leave_query": {"list_approvals", "approval_detail"},
-    "leave_create": {"submit_leave", "list_approvals"},
-    "document_send": {"search_drive", "read_doc", "send_group_message"},
-    # general 是兜底桶，不开放 search_contact：真正查人的请求会判
-    # person_profile/contact_info/role_members，靠 general 兜底查人只会答非所问。
-    # 闲聊（寒暄/吐槽/画像）已统一归 chitchat，这里保留检索类工具只是为了
-    # 模型漏判时仍能安全兜底，绝不放通讯录工具。
-    "general": {"memory_search", "search_web", "search_chat", "read_message_thread",
-                "search_drive"},
-}
+# 意图 → 工具白名单唯一来源在 agent_core.intent_layer.INTENT_TOOLS；
+# 这里保留别名供既有调用方与Prompt提示使用，不再维护第二份映射。
 INTENT_TOOL_MIN_CONF = float(os.getenv("INTENT_TOOL_MIN_CONF", "0.6"))
 # action 是最大的桶（私聊/构建/日程/待办/审批…），按问题里的动作词再收一层
 _ACTION_TOOL_HINTS = (
