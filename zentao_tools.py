@@ -49,6 +49,12 @@ def _login_url(base: str, referer: str) -> str:
     return f"{base}/user-login-{token}.html"
 
 
+def extract_redirect(html: str) -> str:
+    """禅道登录成功后常返回 JS 跳转而非 HTTP 302，取出目标路径。"""
+    m = re.search(r"self\.location\s*=\s*['\"]([^'\"]+)['\"]", str(html or ""))
+    return m.group(1) if m else ""
+
+
 def parse_bug_page(html: str, url: str) -> dict:
     """从禅道页面抽结构化字段；抽不到就保留去噪后的原文，绝不编造。"""
     soup = BeautifulSoup(html or "", "html.parser")
@@ -137,10 +143,20 @@ async def fetch_bug(url: str, timeout: int = 45) -> dict:
                       "referer": referer, "keepLogin[]": "on"},
                 allow_redirects=True,
                 timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
-            await resp.text()
-            if "user-login" in str(resp.url) or "user-login" in resp.request_info.url.path:
+            login_html = await resp.text()
+            # 禅道登录成功后常返回 JS 跳转（self.location='...'），不是 HTTP 302，
+            # 所以不能只看 resp.url 仍在 login 就判失败。
+            if "登录失败" in login_html or "用户名或密码" in login_html:
                 raise ZentaoError("禅道登录失败：账号或密码错误/已过期。")
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+            jump = extract_redirect(login_html)
+            if jump:
+                target = jump if jump.startswith("http") else base + jump
+            else:
+                target = url
+        # 禅道对 bug 页会校验来源：不带 Referer 会被踢到 index.html?open=...
+        headers = {"Referer": login_url}
+        async with session.get(target, headers=headers,
+                               timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
             final_url = str(resp.url)
             html = await resp.text()
     if "user-login" in final_url or "用户登录" in html[:2000]:

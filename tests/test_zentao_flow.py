@@ -38,6 +38,18 @@ class TestZentaoFlow(unittest.TestCase):
                 "看一下 https://zentao.dev.ctonetech.net/bug-view-7734.html 谢谢"),
             BUG["url"])
 
+    def test_login_js_redirect_is_recognized(self) -> None:
+        html = "<script>self.location='/bug-view-7734.html';</script>"
+        self.assertEqual(zentao_tools.extract_redirect(html), "/bug-view-7734.html")
+
+    def test_parse_real_bug_structure(self) -> None:
+        html = ("<html><title>7734【备货单】缺少搜索条件 - 禅道</title>"
+                "<table><tr><th>严重程度</th><td>严重</td></tr>"
+                "<tr><th>状态</th><td>激活</td></tr></table></html>")
+        parsed = zentao_tools.parse_bug_page(html, BUG["url"])
+        self.assertIn("备货单", parsed["title"])
+        self.assertEqual(parsed["fields"]["状态"], "激活")
+
     def test_start_and_confirm_without_path(self) -> None:
         with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
             first = asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
