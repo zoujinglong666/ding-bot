@@ -321,6 +321,7 @@ from message_delivery import (
     send_action_card, send_reply,
 )
 import dm_entry
+import zentao_tools
 from model_gateway import (
     DualModelClient, intent_model, intent_models, intent_thinking_enabled,
     primary_model, set_failover_hook,
@@ -6951,6 +6952,18 @@ async def _handle_event_impl(evt: dict, question: str):
                 await reply_with_history(
                     "请假涉及隐私，请先在和自己的聊天窗口里打开私聊入口后再试；"
                     "当前私聊入口暂不可用，群里不会展示请假详情。", "LEAVE-DM-DOWN")
+                return
+        # 禅道 bug → CodeBuddy 补丁：两步人工介入，只在私聊里展示 bug 正文与 diff。
+        if is_dm:
+            import zentao_flow
+            zreply = await zentao_flow.continue_flow(chat_id, sender_id, question)
+            if zreply:
+                await reply_with_history(zreply, "ZENTAO")
+                return
+            bug_url = zentao_tools.extract_bug_url(raw_text)
+            if bug_url and not dm_entry.strip_command(raw_text):
+                zreply = await zentao_flow.start(chat_id, sender_id, bug_url)
+                await reply_with_history(zreply, "ZENTAO")
                 return
         # 2026-12-08 修复：「查看我的请假」走审批查询，不再误回请假模板。
         # 原因：查询语义含“请假”二字，旧快路径把它当成发起请假。

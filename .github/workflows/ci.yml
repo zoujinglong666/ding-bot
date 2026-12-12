@@ -93,6 +93,7 @@ jobs:
           python -X utf8 -m unittest discover -s tests -p test_intent_contract.py -v
           python -X utf8 -m unittest discover -s tests -p test_chat_personality_profile.py -v
           python -X utf8 -m unittest discover -s tests -p test_dm_entry.py -v
+          python -X utf8 -m unittest discover -s tests -p test_zentao_flow.py -v
           python -X utf8 -m unittest discover -s tests -p test_intent_abstain.py -v
           python -X utf8 -m unittest discover -s tests -p test_intent_consistency.py -v
           python -X utf8 -m unittest discover -s tests -p test_confidence_calibration.py -v

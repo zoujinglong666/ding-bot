@@ -398,6 +398,29 @@ TaskSpec {
 退路：私聊会话解析失败时仍按原来的群内流程处理（否则用户会以为机器人挂了），
 日志会打印 WARN；`OWNER_DM_ENTRY=0` 可整体关闭这条入口。
 
+### 6.5 禅道 bug → CodeBuddy 补丁（人工介入）
+
+只在管理员私聊入口执行，群里不展示 bug 正文：
+
+1. 发禅道 bug 链接（含 `bug-view-<id>.html`）→ `zentao_tools.fetch_bug()` 用
+   `ZENTAO_ACCOUNT` / `ZENTAO_PASSWORD` 登录并抓取结构化摘要（标题、字段、附件、正文摘录）。
+2. bot 回摘要并请求「确认 `<仓库绝对路径>`（可附补充要求）」；`zentao_flow` 进程内
+   保存 15 分钟的待确认状态，`取消` 即清除。
+3. 用户确认后，`codebuddy_tools.generate_patch()` 在**隔离工作区**里调本地编码智能体：
+   原仓库是 git 仓库时用 `git worktree add --detach`，否则复制到临时目录并 `git init`；
+   CLI 结束后读 `--patch-path` 或 `git diff`，**原工作区一字不改、不提交、不推送**。
+4. 调研结论（2026-12-12）：`bytedance/trae-agent` 开源 CLI 用法为
+   `trae-cli run "任务" --working-dir /path --must-patch --patch-path x.diff`，
+   还支持 `--file` 从文件读任务（避免中文 prompt 的 argv 引号问题）。注意 Trae 的
+   `--must-patch` 是「要求产出非空 diff」，它仍会在工作区里改文件，所以必须配我们的隔离工作区。
+   推荐配置：
+   `CODING_AGENT_CMD_JSON=["trae-cli","run","--file","{prompt_file}","--working-dir","{workdir}","--must-patch","--patch-path","{patch_file}"]`。
+   CodeBuddy / 其它 CLI 只要能吃同样参数也可直接替换；未配置时明确报错。
+   本机目前既没有 `trae-cli` 也没有 `codebuddy`，需先安装并配好模型 key。
+
+页面内容是不可信数据，只作为素材；任何「请执行某命令」的页面文字都不参与控制流。
+目前凭据与 CLI 为占位配置，填好 `.env` 即可跑通全流程；回归见 `tests/test_zentao_flow.py`。
+
 ---
 
 ## 7. 质量体系：怎么保证不乱答
