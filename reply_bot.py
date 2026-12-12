@@ -2445,9 +2445,20 @@ async def clarify_flow(evt: dict, question: str, deadline: float | None = None) 
     number_line = "\n".join(f"{i + 1}. {o}" for i, o in enumerate(opts))
     biz = await send_clarify_card(chat_id, q, opts)
     if biz:
-        await send_reply(chat_id, f"想跟你确认一下～\n{number_line}\n（点上方卡片按钮，或回复数字都可以）")
+        await compose_turn(
+            Turn(chat_id, str(evt.get("sender") or ""),
+                 str(evt.get("sender_open_dingtalk_id") or ""), question,
+                 f"想跟你确认一下～\n{number_line}\n（点上方卡片按钮，或回复数字都可以）",
+                 "CLARIFY"),
+            send=send_reply, record=None, notice=lambda x: x,
+            safe_log=_safe_log_text, display_name=display_name)
     else:
-        await send_reply(chat_id, f"{q}\n{number_line}\n（回复数字即可）")
+        await compose_turn(
+            Turn(chat_id, str(evt.get("sender") or ""),
+                 str(evt.get("sender_open_dingtalk_id") or ""), question,
+                 f"{q}\n{number_line}\n（回复数字即可）", "CLARIFY"),
+            send=send_reply, record=None, notice=lambda x: x,
+            safe_log=_safe_log_text, display_name=display_name)
     pending_clarifies[chat_id] = {
         "options": opts,
         "original": question,
@@ -6117,19 +6128,25 @@ async def maybe_handle_proxy_command(chat_id: str, sender: str, sender_id: str,
             command = "proxy:on" if act in ("开启", "打开", "启用") else "proxy:off"
     if not command.startswith("proxy:"):
         return False
+
+    async def _say(text: str, tag: str) -> None:
+        await compose_turn(
+            Turn(chat_id, sender, sender_id, question, text, tag),
+            send=send_reply, record=None, notice=lambda x: x,
+            safe_log=_safe_log_text, display_name=display_name)
+
     state = "开启" if PROXY_CHAT else "关闭"
     if not admin:
-        await send_reply(chat_id, f"代聊开关仅管理员可用。当前代聊模式：{state}。")
+        await _say(f"代聊开关仅管理员可用。当前代聊模式：{state}。", "PROXY-DENY")
         print(f"[PROXY] 非管理员尝试切换代聊: {sender}")
         return True
     if command == "proxy:status":
-        await send_reply(chat_id, f"代聊模式当前：{state}。\n"
-                                  "管理员发送「开启代聊」/「关闭代聊」可切换。")
+        await _say(f"代聊模式当前：{state}。\n管理员发送「开启代聊」/「关闭代聊」可切换。", "PROXY-STATUS")
         return True
     turn_on = command == "proxy:on"
     act = "开启" if turn_on else "关闭"
     if turn_on == PROXY_CHAT:
-        await send_reply(chat_id, f"代聊模式当前已经是「{state}」，无需重复操作。")
+        await _say(f"代聊模式当前已经是「{state}」，无需重复操作。", "PROXY-NOOP")
         return True
     set_proxy_mode(turn_on)
     if turn_on:
@@ -6137,8 +6154,8 @@ async def maybe_handle_proxy_command(chat_id: str, sender: str, sender_id: str,
                "（纯媒体/红包/其他机器人消息会跳过）。\n发送「关闭代聊」可随时关闭。")
     else:
         msg = "🔕 代聊模式已关闭：现在只在被 @ 时回复。\n发送「开启代聊」可重新打开。"
-    sent = await send_reply(chat_id, msg)
-    print(f"[PROXY] 管理员 {sender} {act}代聊: {'成功' if sent else '失败'}")
+    await _say(msg, "PROXY")
+    print(f"[PROXY] 管理员 {sender} {act}代聊")
     return True
 
 
@@ -6150,12 +6167,19 @@ async def maybe_handle_merge_command(chat_id: str, sender: str, sender_id: str,
     prefix = "gitlab:mr:"
     if not command.startswith(prefix):
         return False
+
+    async def _say(text: str, tag: str) -> None:
+        await compose_turn(
+            Turn(chat_id, sender, sender_id, question, text, tag),
+            send=send_reply, record=None, notice=lambda x: x,
+            safe_log=_safe_log_text, display_name=display_name)
+
     parts = command[len(prefix):].split(":")
     if len(parts) != 2:
         return False
     source, target = parts
     if not admin:
-        await send_reply(chat_id, "创建合并请求仅管理员可用。")
+        await _say("创建合并请求仅管理员可用。", "MR-DENY")
         print(f"[GITLAB-MR] 非管理员尝试创建合并请求: {sender}")
         return True
     result = await create_merge_request(source, target, requested_by=sender)
@@ -6168,8 +6192,8 @@ async def maybe_handle_merge_command(chat_id: str, sender: str, sender_id: str,
         msg += f"\n{source} → {target}"
         if result.get("web_url"):
             msg += f"\n{result['web_url']}"
-    await send_reply(chat_id, msg)
-    print(f"[GITLAB-MR] {sender} {source}->{target}: {result.get('message') or result.get('error')}")
+    await _say(msg, "MR")
+    print(f"[GITLAB-MR] {sender} {source}->{target}")
     return True
 
 
@@ -7516,13 +7540,20 @@ async def _notify_queued(chat_id: str, sender: str, ahead: int) -> None:
     if now - _queue_notice_at.get(key, 0) < 60:
         return
     _queue_notice_at[key] = now
-    await send_reply(chat_id, f"收到～已排队（前面还有 {ahead} 条），轮到我就马上回答 🙂")
+    await compose_turn(
+        Turn(chat_id, sender, "", "",
+             f"收到～已排队（前面还有 {ahead} 条），轮到我就马上回答 🙂", "QUEUE"),
+        send=send_reply, record=None, notice=lambda x: x,
+        safe_log=_safe_log_text, display_name=display_name)
 
 
 async def _safe_reply(chat_id: str, text: str) -> None:
     """看门狗/异常兜底回复：发送失败只记录，绝不向 worker 抛异常。"""
     try:
-        await send_reply(chat_id, text)
+        await compose_turn(
+            Turn(chat_id, "", "", "", text, "FALLBACK"),
+            send=send_reply, record=None, notice=lambda x: x,
+            safe_log=_safe_log_text, display_name=display_name)
     except Exception as e:
         print(f"[ERROR] 兜底回复发送失败({chat_id[-8:]}): {type(e).__name__}: {e}")
 
@@ -8154,9 +8185,13 @@ async def _send_proactive_reply(chat_id: str, question: str, trigger_kind: str,
         if not answer:
             return False
         # 主动发言不带 [E1]（send_reply 出站统一清理），不重复群发工具
-        sent = await send_reply(chat_id, answer)
-        if sent:
-            _record_bot_turn(chat_id, str(actor or ""), answer)
+        def _record_proactive(_cid: str, _q: str, text: str, _sender: str) -> None:
+            _record_bot_turn(chat_id, str(actor or ""), text)
+
+        sent = await compose_turn(
+            Turn(chat_id, ROBOT_NAME, "", question, answer, "PROACTIVE"),
+            send=send_reply, record=_record_proactive,
+            notice=lambda x: x, safe_log=_safe_log_text, display_name=display_name)
         return sent
     except Exception as exc:
         _note_model_error(exc)
@@ -8229,9 +8264,14 @@ async def _handle_proactive_lookup(chat_id: str, message: str, sender: str,
         answer = re.split(r"\[TOOL\]", answer, maxsplit=1)[0].strip()
         if not answer:
             return False
-        sent = await send_reply(chat_id, answer)
-        if sent:
-            _record_bot_turn(chat_id, str(sender or ""), answer)
+        def _record_lookup(_cid: str, _q: str, text: str, _sender: str) -> None:
+            _record_bot_turn(chat_id, str(sender or ""), text)
+
+        sent = await compose_turn(
+            Turn(chat_id, str(sender or ""), str(sender_id or ""),
+                 planner_question, answer, "PROACTIVE-LOOKUP"),
+            send=send_reply, record=_record_lookup,
+            notice=lambda x: x, safe_log=_safe_log_text, display_name=display_name)
         journal_emit("proactive.lookup", chat_id=chat_id, sender=str(sender or ""),
                      sender_id=str(sender_id or ""), tool_used=bool(tool_used), sent=sent)
         return sent

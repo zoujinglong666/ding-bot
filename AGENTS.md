@@ -177,7 +177,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 待清理（只减不增）：
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
-  待收敛：proxy/merge/clarify/主动发言等显式旁路（注释已标注，行为等价前提下逐批迁）
+  待收敛：事件流层卡片/撤回提示（非 turn 文本答复，显式旁路）
   已收敛：异常说明/发送/成功后写历史 → agent_core.turn.compose_turn（主链 _send_turn_answer）
 ```
 

@@ -1786,6 +1786,25 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_proactive_history_only_on_send() -> str:
+    """P1 黄金：主动发言发送失败时不记 bot 轮次。"""
+    recorded: list[tuple] = []
+
+    async def fake_send(*args, **kwargs):
+        return False
+
+    async def fake_answer(*args, **kwargs):
+        return "接话内容", False
+
+    with patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "answer_with_tools", fake_answer), \
+            patch.object(reply_bot, "_record_bot_turn",
+                         lambda *a, **k: recorded.append(a)):
+        sent = _run(reply_bot._send_proactive_reply(
+            "cid", "今天真累", "clock", "邹京龙"))
+    return f"sent={sent} recorded={len(recorded)}"
+
+
 def _golden_build_history_only_on_send() -> str:
     """P1 黄金：构建答复发送失败时不写历史。"""
     history: list[tuple] = []
@@ -2599,6 +2618,8 @@ def build_cases() -> list[Case]:
           "ok=True history=0", _golden_build_history_only_on_send, match="eq"),
         C("batch_image_history_only_on_send", "批量头像发送失败不得写历史",
           "handled=True history=0", _golden_batch_image_history_only_on_send, match="eq"),
+        C("proactive_history_only_on_send", "主动发言发送失败不记 bot 轮次",
+          "sent=False recorded=0", _golden_proactive_history_only_on_send, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",
