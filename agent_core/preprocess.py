@@ -53,6 +53,13 @@ async def normalize_slots(
     解析不到则清空 dept：宁可交回主链兜底，也不拿代词编造部门名。
     """
     out = dict(slots or {})
+    # 不变量（system prompt 已声明）：不得编造 current_input 中不存在的实体。
+    # target_name 按契约只能填原句里明确出现的人名；模型偶尔把第二人称「你」
+    # 当成「当前用户」解析，写出原句没有的名字，导致随便一问就弹出提问人卡片。
+    # 在唯一规范化点丢弃未落地的名字，不猜语义、不维护词表。
+    name = str(out.get("target_name") or "").strip()
+    if name and name not in (question or ""):
+        out.pop("target_name", None)
     dept = str(out.get("dept") or "").strip()
     hinted = is_self_dept_hint(dept) or bool(_SELF_DEPT_RE.search(question or ""))
     if not hinted or (intent_label and intent_label not in DEPT_RELATED_INTENTS and not dept):

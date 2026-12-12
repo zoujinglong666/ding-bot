@@ -1842,6 +1842,23 @@ def _golden_rag_summary_uses_all_messages() -> str:
     return f"fewer={rows_seen[0] < rows_seen[1]} loose={rows_seen[1]}"
 
 
+def _golden_bot_self_reference_grounded() -> str:
+    """P2 黄金：第二人称「你」不能被解析成提问人，未在原句出现的人名要丢弃。"""
+    from agent_core.preprocess import normalize_slots
+    from agent_core.intent_exemplars import retrieve_examples
+
+    async def no_dept() -> str:
+        return ""
+
+    q = "你老婆是谁"
+    slots = _run(normalize_slots(
+        q, {"target_name": "邹京龙", "target_ref": "你"}, no_dept, "person_profile"))
+    grounded = "target_name" not in slots
+    top = retrieve_examples(q, k=6)
+    exemplar = top[0][1] if top else ""
+    return f"grounded={grounded} exemplar={exemplar}"
+
+
 def _golden_memory_recall_scores_all() -> str:
     """P2 黄金：记忆召回先全量打分再截断，老的高相关条目不能被 LIMIT 200 漏掉。"""
     import os
@@ -2895,6 +2912,8 @@ def build_cases() -> list[Case]:
           "guard=1", _golden_memory_add_uses_guard, match="eq"),
         C("rag_summary_uses_all_messages", "总结类检索不过滤抽象词，覆盖全部近期消息",
           "fewer=True loose=3", _golden_rag_summary_uses_all_messages, match="eq"),
+        C("bot_self_reference_grounded", "你老婆是谁：人名须在原句出现、示例指向闲聊",
+          "grounded=True exemplar=chitchat", _golden_bot_self_reference_grounded, match="eq"),
         C("outbound_no_raw_quotes", "出站回复不带【消息原文】工具块",
           "ok=True", _golden_outbound_no_raw_quotes, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
