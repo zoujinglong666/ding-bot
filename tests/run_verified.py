@@ -1786,6 +1786,43 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_plan_typed_artifact() -> str:
+    """P2 黄金：工具结果输出 typed artifact，后续步骤通过字段引用而非文本正则。"""
+    from agent_core.planning.plan import artifact_from
+
+    art = artifact_from(
+        1, "姓名：张三\n部门：前端组",
+        {"ok": True, "fields": {"姓名": "张三", "部门": "前端组"}})
+    return f"step={art.step} dept={art.fields.get('部门')}"
+
+
+def _golden_plan_bounded_replan() -> str:
+    """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
+    plan = {"need_tools": True, "goal": "g",
+            "steps": [{"tool": "search_contact", "args": {"q": "bad"}}]}
+    attempts: list[str] = []
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        q = str(args.get("q") or "")
+        attempts.append(q)
+        if q == "bad":
+            return "失败", None
+        if q == "retry1":
+            return "仍失败", None
+        return "成功", {"ok": True}
+
+    async def fake_repair(step, obs, deadline):
+        q = "retry1" if len(attempts) == 1 else "retry2"
+        return {"tool": "search_contact", "args": {"q": q}}
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        obs = _run(reply_bot._run_plan(
+            plan, "cid", "邹京龙", "oid", time.monotonic() + 60, "q",
+            repair=fake_repair, max_replans=2))
+    success = sum(1 for o in obs if o.get("structured"))
+    return f"attempts={attempts} success={success}"
+
+
 def _golden_delegated_lookup_weather() -> str:
     """P1 黄金：不 @ 但明确让查天气必须走委派检索，不能当社交闲聊。"""
     msg = "小助手，查询下今天深圳天气。"
@@ -2704,6 +2741,11 @@ def build_cases() -> list[Case]:
         C("proactive_lookup_uses_raw", "委派检索规划器只收用户原话，上下文走 prior_context",
           "ok=True raw=小助手，查询下今天深圳天气。 ctx=True",
           _golden_proactive_lookup_uses_raw, match="eq"),
+        C("plan_typed_artifact", "工具结果输出 typed artifact",
+          "step=1 dept=前端组", _golden_plan_typed_artifact, match="eq"),
+        C("plan_bounded_replan", "失败回灌重规划有硬上限",
+          "attempts=['bad', 'retry1', 'retry2'] success=1",
+          _golden_plan_bounded_replan, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

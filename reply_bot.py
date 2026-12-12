@@ -279,7 +279,7 @@ from agent_core.intent_contract import (
 )
 from agent_core.intent_exemplars import format_exemplars
 from agent_core.planning.plan import (
-    _is_self_dept_hint, from_intent as _plan_from_intent_spec,
+    _is_self_dept_hint, artifact_from, from_intent as _plan_from_intent_spec,
     needs_self_resolution, to_dict as _plan_to_dict, waves_of as _plan_waves,
 )
 from chat_analytics_tools import (
@@ -346,7 +346,7 @@ from product_links import (
 from tool_evidence import (
     NO_EVIDENCE_ANSWER, TOOL_GUARD_PREFIX, _DM_ROLE_RE, _chat_query_keyword,
     _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
-    _evidence_ok, _extract_artifacts, _has_unresolved, _kv_line, _unresolved_refs,
+    _evidence_ok, _has_unresolved, _kv_line, _unresolved_refs,
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
     chat_evidence_need,
     _render_leader_answer, _render_structured_obs, _resolve_args,
@@ -3373,16 +3373,17 @@ async def _make_plan(chat_id: str, sender: str, question: str,
 async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str,
                     deadline: float | None, question: str = "",
                     intent_decision: dict | None = None,
-                    resolve_self=None, repair=None, route_step=None) -> list[dict]:
-    """按依赖分批执行计划；同批步骤并行，失败定向修复一次。
+                    resolve_self=None, repair=None, route_step=None,
+                    max_replans: int = 1) -> list[dict]:
+    """按依赖分批执行计划；同批步骤并行，失败按 tool_result 回灌有界重规划。
 
     - `route_step`：async (step, ctx, deadline) -> 观察字典。自指步骤先交给
       确定性 handler（如 role_members 会解析本人部门并逐级向上找岗位），
       没有对应 handler 才退到通用工具调用。
     - `resolve_self`：async (ctx, budget) -> 本人真实部门。自指只在执行前解析一次，
       不再散落到 role/profile/search_contact 各自处理。
-    - `repair`：async (step, observation, deadline) -> 修正后的单步；整轮最多一次，
-      对应 OpenAI/Claude tool_use 的「工具报错回灌后让模型改一次参数」。
+    - `repair`：async (step, observation, deadline) -> 修正后的单步；最多 `max_replans`
+      次（默认 1），对标 Claude/OpenAI tool_use 把工具报错回灌后定向改参数。
     """
     if not plan or not plan.get("need_tools"):
         return []
@@ -3393,7 +3394,7 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
         return []
     observations: list[dict] = []
     artifacts: list[dict] = []
-    repaired = False
+    replans = 0
     for batch in batches:
         if _remaining(deadline) <= 8:
             break
@@ -3421,8 +3422,9 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
                     routed.setdefault("purpose", st.get("purpose", ""))
                     observations.append(routed)
                     if routed.get("structured"):
-                        artifacts.append(_extract_artifacts(
-                            routed.get("result") or "", routed["structured"]))
+                        artifacts.append(artifact_from(
+                            step_no, routed.get("result") or "",
+                            routed["structured"]).fields)
                     print(f"[PLAN] 步骤{step_no} 路由到确定性 handler: {routed.get('tool')}")
                     continue
             if needs_self_resolution(args) and resolve_self is not None:
@@ -3466,41 +3468,43 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
             observations.append(record)
             print(f"[PLAN] 执行 {step_no}/{len(steps)} {tool} -> {str(obs)[:80]}")
             if struct:
-                artifacts.append(_extract_artifacts(obs, struct))
+                artifacts.append(artifact_from(step_no, obs, struct).fields)
                 continue
             failures += 1
-            if repair is None or repaired:
-                continue
-            repaired = True
-            try:
-                fixed = await repair(st, record, deadline)
-            except Exception as e:
-                print(f"[PLAN] 修复调用异常: {type(e).__name__}: {e}")
-                fixed = None
-            if not isinstance(fixed, dict):
-                continue
-            fixed_tool = str(fixed.get("tool") or tool).strip()
-            if fixed_tool in WRITE_TOOLS or fixed_tool not in TOOL_REGISTRY:
-                print(f"[PLAN] 修复步骤被拒（非只读/未注册）: {fixed_tool}")
-                continue
-            fixed_args = _resolve_args(fixed.get("args") or {}, artifacts)
-            if needs_self_resolution(fixed_args) and resolve_self is not None:
-                real = await resolve_self(ctx, max(1.0, _remaining(deadline)))
-                if real:
-                    fixed_args = {k: (real if _is_self_dept_hint(v) else v)
-                                  for k, v in fixed_args.items()}
-            if _has_unresolved(fixed_args):
-                continue
-            obs2, struct2 = await run_tool_structured(
-                fixed_tool, fixed_args, ctx,
-                timeout=max(5.0, min(float(TOOL_TIMEOUT), _remaining(deadline))))
-            record.update({"tool": fixed_tool, "args": fixed_args,
-                           "result": obs2, "structured": struct2,
-                           "purpose": f"{st.get('purpose', '')}（修复重试）",
-                           "repaired": True})
-            if struct2:
-                artifacts.append(_extract_artifacts(obs2, struct2))
-                failures -= 1
+            obs_try, struct_try = obs, struct
+            # 多轮重规划：每轮把失败结果回灌给 repair，按 max_replans 硬限次
+            while struct_try is None and repair is not None and replans < max_replans:
+                replans += 1
+                print(f"[PLAN] 工具失败回灌重规划 {replans}/{max_replans}")
+                try:
+                    fixed = await repair(st, record, deadline)
+                except Exception as e:
+                    print(f"[PLAN] 修复调用异常: {type(e).__name__}: {e}")
+                    break
+                if not isinstance(fixed, dict):
+                    break
+                fixed_tool = str(fixed.get("tool") or tool).strip()
+                if fixed_tool in WRITE_TOOLS or fixed_tool not in TOOL_REGISTRY:
+                    print(f"[PLAN] 修复步骤被拒（非只读/未注册）: {fixed_tool}")
+                    break
+                fixed_args = _resolve_args(fixed.get("args") or {}, artifacts)
+                if needs_self_resolution(fixed_args) and resolve_self is not None:
+                    real = await resolve_self(ctx, max(1.0, _remaining(deadline)))
+                    if real:
+                        fixed_args = {k: (real if _is_self_dept_hint(v) else v)
+                                      for k, v in fixed_args.items()}
+                if _has_unresolved(fixed_args):
+                    break
+                obs_try, struct_try = await run_tool_structured(
+                    fixed_tool, fixed_args, ctx,
+                    timeout=max(5.0, min(float(TOOL_TIMEOUT), _remaining(deadline))))
+                record.update({"tool": fixed_tool, "args": fixed_args,
+                               "result": obs_try, "structured": struct_try,
+                               "purpose": f"{st.get('purpose', '')}（修复重试）",
+                               "replans": replans})
+                if struct_try:
+                    artifacts.append(artifact_from(step_no, obs_try, struct_try).fields)
+                    failures -= 1
         if failures:
             print("[PLAN] 步骤失败且未修复成功，停止后续批次")
             break
@@ -3659,7 +3663,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
     observations = await _run_plan(
         plan, chat_id, sender, sender_id, deadline, question,
         intent_decision=intent_decision,
-        resolve_self=_asker_dept, repair=_repair_step, route_step=_route_step)
+        resolve_self=_asker_dept, repair=_repair_step, route_step=_route_step,
+        max_replans=int(os.getenv("PLAN_MAX_REPLANS", "1")))
     # P0-2 证据账本：只有成功、且非拒绝/超时的工具结构化结果才算有效证据
     success_obs = [o for o in observations if o.get("structured")]
     evidence: list[dict] = []

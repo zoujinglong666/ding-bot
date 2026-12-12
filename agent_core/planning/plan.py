@@ -70,6 +70,22 @@ class PlanStep:
 
 
 @dataclass(frozen=True)
+class PlanArtifact:
+    """一步工具结果的可引用产物：后续步骤通过 $N.字段 使用，不再从文本正则抠。"""
+    step: int
+    fields: dict[str, str]
+    raw: str = ""
+
+
+def artifact_from(step: int, obs: str, struct: dict | None) -> PlanArtifact:
+    from tool_evidence import _extract_artifacts
+
+    fields = _extract_artifacts(str(obs or ""), struct)
+    return PlanArtifact(step=int(step), fields=dict(fields),
+                        raw=str(obs or "")[:200])
+
+
+@dataclass(frozen=True)
 class Plan:
     goal: str
     steps: tuple[PlanStep, ...]
