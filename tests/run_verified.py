@@ -1786,6 +1786,29 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_turn_compose_single_exit() -> str:
+    """P1 黄金：一轮答复的异常说明/发送/历史写入收敛到 Turn.compose。"""
+    from agent_core.turn import Turn, compose_turn
+
+    calls: list[tuple] = []
+
+    async def fake_send(chat_id: str, text: str) -> bool:
+        calls.append(("send", text))
+        return True
+
+    def fake_record(*args):
+        calls.append(("record", args))
+
+    ok = _run(compose_turn(
+        Turn("cid", "邹京龙", "oid", "你怎么样", "我很好", "TAG"),
+        send=fake_send, record=fake_record, notice=lambda text: text,
+        safe_log=lambda _cid, text: text,
+        display_name=lambda name, _oid: name))
+    sends = sum(1 for c in calls if c[0] == "send")
+    records = sum(1 for c in calls if c[0] == "record")
+    return f"ok={ok} sends={sends} records={records}"
+
+
 def _golden_typed_intent_contract() -> str:
     """P1 黄金：意图输出必须从结构化契约解析，而不是散落的字段猜测。"""
     from agent_core.intent_contract import parse_intent_contract
@@ -2492,6 +2515,8 @@ def build_cases() -> list[Case]:
         C("typed_intent_contract", "意图输出由结构化契约解析",
           "intent=chitchat subs=1 scope=group plan=1 missing=0",
           _golden_typed_intent_contract, match="eq"),
+        C("turn_compose_single_exit", "一轮答复的发送与历史写入收敛到 Turn.compose",
+          "ok=True sends=1 records=1", _golden_turn_compose_single_exit, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

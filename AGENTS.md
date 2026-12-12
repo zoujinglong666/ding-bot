@@ -176,8 +176,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                         → state_paths.state_path
 
 待清理（只减不增）：
-  reply_bot._with_model_error_notice（保留语义，迁入 compose）
-  多任务/图片等分支直接 send_reply + record_history（P1 统一 Turn/compose 时收敛）
+  多任务/图片等分支直接 send_reply + record_history（Turn 已就位，剩余分支逐批迁入）
+  已收敛：异常说明/发送/成功后写历史 → agent_core.turn.compose_turn（主链 _send_turn_answer）
 ```
 
 迁移顺序（**不可跳步**）：

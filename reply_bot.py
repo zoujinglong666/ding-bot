@@ -2532,20 +2532,18 @@ async def _send_turn_answer(chat_id: str, answer: str, question: str,
                             sender: str, sender_id: str, tag: str) -> bool:
     """一轮对话的唯一文本出口：异常说明 → 发送 → 成功后才写历史。
 
-    2026-12-12 修复（I1）：澄清与闲聊分支此前各自直接 send_reply，绕过
-    _with_model_error_notice，模型超时被伪装成裸澄清「请补充具体对象」。
-    发送策略只有一个归属点；新增分支必须走这里，不得再自建发送路径。
+    编排逻辑在 agent_core.turn.compose_turn；这里只注入本项目的脱敏、展示名与日志。
     澄清卡片是有意的显式旁路（卡片不是文本答复，见 route_clarify_flow）。
     """
-    text = _with_model_error_notice(answer)
-    sent = await send_reply(chat_id, text)
-    if sent:
-        safe_q = _safe_log_text(chat_id, question)
-        safe_a = _safe_log_text(chat_id, text)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{safe_q}",
-                       safe_a, sender)
+    from agent_core.turn import Turn, compose_turn
+
+    sent = await compose_turn(
+        Turn(chat_id=chat_id, sender=sender, sender_id=sender_id,
+             question=question, answer=answer, tag=tag),
+        send=send_reply, record=record_history, notice=_with_model_error_notice,
+        safe_log=_safe_log_text, display_name=display_name)
     print(f"[REPLY][{tag}] -> {sender}: {'成功' if sent else '失败'}")
-    return bool(sent)
+    return sent
 
 
 def _intent_actionable(intent: dict, question: str = "") -> bool:
