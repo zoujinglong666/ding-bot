@@ -3255,8 +3255,10 @@ async def _make_plan(chat_id: str, sender: str, question: str,
         print("[MODEL] 限流冷却中，跳过规划")
         return None
     # 用户明确要求「网上/联网/百度/谷歌」：强制联网搜索，忽略规划器的拒绝倾向
-    if _looks_like_web_search(question):
-        wq = _web_query(question)
+    # 主动接话的 question 是 meta prompt（含「对方原话：…」），联网检索必须用原话
+    search_question = extract_proactive_raw(question)
+    if _looks_like_web_search(search_question):
+        wq = _web_query(search_question)
         # 人物联网检索：用内部档案补「职位/部门」，避免同名歧义（如“王五”同时是教授与董事长）
         if _plausible_person_name(wq):
             try:
@@ -8012,12 +8014,29 @@ async def _relevance_llm(prompt: str) -> str:
 # 真人对朋友说「那你去查一下 X」会真的去查，这类消息不能当成纯社交闲聊接一句空话。
 # 宁可保守：必须同时有「动作意图」和「查询对象」才触发，避免把抱怨/调侃误判成检索。
 _LOOKUP_ACTION_RE = re.compile(
-    r"(去查|查一下|查查|查查|帮我查|帮忙查|搜一下|搜搜|帮我搜|找一下|找找|"
-    r"帮我找|看看.{0,8}(数据|文档|资料|记录|绩效|报表)|查下|查一查|检索|"
-    r"帮我看|看下|看一下|甩一下|发我|发给我|给我|甩个|来一份|找出来)")
+    r"(去查|查一下|查查|帮我查|帮忙查|查询下|查询一下|查询|搜一下|搜搜|帮我搜|"
+    r"找一下|找找|帮我找|看看.{0,8}(数据|文档|资料|记录|绩效|报表)|"
+    r"查下|查一查|检索|帮我看|看下|看一下|甩一下|发我|发给我|给我|甩个|来一份|找出来)")
 _LOOKUP_TARGET_RE = re.compile(
     r"(绩效|文档|资料|文件|数据|报表|记录|纪要|聊天|群消息|日程|审批|"
-    r"链接|蓝湖|谁|多少|名单|统计|总结|整理|哪一项|怎么样)")
+    r"链接|蓝湖|谁|多少|名单|统计|总结|整理|哪一项|怎么样|"
+    r"天气|气温|预报|温度|下雨)")
+
+
+_PROACTIVE_RAW_RE = re.compile(r"对方原话[:：]\s*(.{1,200}?)(?=判断依据|决策理由|要求[:：]|$)")
+_PROMISE_RE = re.compile(
+    r"(我这就|这就帮你|这就查|马上给|稍等[,， ]*马上|等一下我|我马上|待会(?:儿)?给)")
+
+
+def extract_proactive_raw(question: str) -> str:
+    """主动接话 meta prompt 里取回用户原话；没有则原样返回。"""
+    m = _PROACTIVE_RAW_RE.search(str(question or ""))
+    return (m.group(1) if m else str(question or "")).strip()
+
+
+def is_promise_reply(text: str) -> bool:
+    """「我这就查/稍等马上报」这类承诺：社交链路发了也不会执行，必须转真检索。"""
+    return bool(_PROMISE_RE.search(str(text or "")))
 
 
 def is_delegated_lookup(message: str, signal: str = "") -> bool:
@@ -8192,6 +8211,12 @@ async def _send_proactive_reply(chat_id: str, question: str, trigger_kind: str,
         answer = str(answer or "").strip()
         if not answer:
             return False
+        # 社交接话不许输出「我这就查/稍等马上报」：发了也不会执行，直接转真检索。
+        raw = extract_proactive_raw(question)
+        if raw and raw != question and is_promise_reply(answer):
+            print(f"[PROACTIVE] 空承诺转委派检索: {raw[:60]}")
+            return await _handle_proactive_lookup(
+                chat_id, raw, str(actor or ""), "")
         # 主动发言不带 [E1]（send_reply 出站统一清理），不重复群发工具
         def _record_proactive(_cid: str, _q: str, text: str, _sender: str) -> None:
             _record_bot_turn(chat_id, str(actor or ""), text)

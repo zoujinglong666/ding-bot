@@ -1786,6 +1786,46 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_delegated_lookup_weather() -> str:
+    """P1 黄金：不 @ 但明确让查天气必须走委派检索，不能当社交闲聊。"""
+    msg = "小助手，查询下今天深圳天气。"
+    hit = reply_bot.is_delegated_lookup(msg, "question")
+    return f"hit={hit}"
+
+
+def _golden_promise_reply_to_lookup() -> str:
+    """P1 黄金：主动社交答出「我这就查」时转成真检索，不发空承诺。"""
+    from unittest.mock import AsyncMock
+
+    promise = "深圳今天天气我这就帮你查～稍等，马上给你报。"
+    is_promise = reply_bot.is_promise_reply(promise)
+    called: list[tuple] = []
+
+    async def fake_lookup(*args, **kwargs):
+        called.append((args, kwargs))
+        return True
+
+    with patch.object(reply_bot, "answer_with_tools",
+                      AsyncMock(return_value=(promise, False))), \
+            patch.object(reply_bot, "send_reply",
+                         AsyncMock(return_value=True)), \
+            patch.object(reply_bot, "_handle_proactive_lookup", fake_lookup):
+        sent = _run(reply_bot._send_proactive_reply(
+            "cid", "群里有人谈到了你，但没 @ 你。对方原话：小助手，查询下今天深圳天气。判断依据：direct",
+            "relevance", "邹京龙"))
+    return f"promise={is_promise} lookup={len(called)} sent={sent}"
+
+
+def _golden_proactive_query_uses_raw() -> str:
+    """P1 黄金：联网检索词必须来自用户原话，不能把主动接话 meta prompt 当搜索词。"""
+    meta = ("群里有人谈到了你，但没 @ 你。你要像真人一样自然接一句话，"
+            "对方原话：小助手，查询下今天深圳天气。"
+            "判断依据：direct。")
+    raw = reply_bot.extract_proactive_raw(meta)
+    query = agent_intent._web_query(raw)
+    return f"raw={raw} query_has_weather={'深圳天气' in query}"
+
+
 def _golden_contract_gate_all_intents() -> str:
     """P1 黄金：typed contract 的门禁对所有意图生效，不再只影子观察少数意图。"""
     from agent_core.intent_contract import decide_gate
@@ -2634,6 +2674,13 @@ def build_cases() -> list[Case]:
         C("contract_gate_all_intents", "结构化契约门禁覆盖全部意图",
           "gate=clarify enforce_all=True intents=31",
           _golden_contract_gate_all_intents, match="eq"),
+        C("delegated_lookup_weather", "查天气的委派检索不再被当社交闲聊",
+          "hit=True", _golden_delegated_lookup_weather, match="eq"),
+        C("promise_reply_to_lookup", "主动社交的空承诺转成真检索",
+          "promise=True lookup=1 sent=True", _golden_promise_reply_to_lookup, match="eq"),
+        C("proactive_query_uses_raw", "联网检索词取用户原话而非 meta prompt",
+          "raw=小助手，查询下今天深圳天气。 query_has_weather=True",
+          _golden_proactive_query_uses_raw, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",
