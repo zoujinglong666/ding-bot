@@ -1786,6 +1786,19 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_make_plan_receives_intent() -> str:
+    """P0 黄金：规划器必须拿到意图决策，群聊取证判断不能引用未定义变量。"""
+    decision = {"intent": "chitchat", "source": "llm",
+                "slots": {"casual_mode": "social"}}
+    plan_json = '{"need_tools":true,"goal":"总结群聊","steps":[]}'
+    with patch.object(reply_bot, "_langchain_text",
+                      AsyncMock(return_value=plan_json)):
+        out = _run(reply_bot._make_plan(
+            "cid", "邹京龙", "总结群里的发言", time.monotonic() + 30,
+            intent_decision=decision))
+    return f"ok={bool(out)} steps={len(out.get('steps') or [])}"
+
+
 def _golden_plan_contract_rejects_bad_args() -> str:
     """P0 黄金：计划参数在执行前必须过工具参数契约，不能等工具报错。"""
     decision = {"plan": [{"action": "probe_data", "purpose": "查群消息",
@@ -2363,6 +2376,8 @@ def build_cases() -> list[Case]:
           "None", _plan_from_intent_rejects_unknown, match="eq"),
         C("intent_plan_reject_not_allowed", "不在本次允许清单内的工具必须放弃",
           "None", _plan_from_intent_rejects_not_allowed, match="eq"),
+        C("make_plan_receives_intent", "规划器必须接收意图决策，不能引用未定义变量",
+          "ok=True steps=1", _golden_make_plan_receives_intent, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

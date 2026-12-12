@@ -3228,7 +3228,8 @@ async def _make_plan(chat_id: str, sender: str, question: str,
                      deadline: float | None = None,
                      is_admin_user: bool = False,
                      allowed_tools: set[str] | None = None,
-                     intent_hint: str = "") -> dict | None:
+                     intent_hint: str = "",
+                     intent_decision: dict | None = None) -> dict | None:
     """规划器：把问题拆成工具步骤（失败/超时返回 None，走原 ReAct 兜底）"""
     if _model_blocked(chat_id):
         print("[MODEL] 限流冷却中，跳过规划")
@@ -3579,7 +3580,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
     if plan is None and _planner_needed(question):
         plan = await _make_plan(chat_id, sender, question, deadline,
                                 is_admin_user=admin, allowed_tools=allowed_tools,
-                                intent_hint=intent_hint)
+                                intent_hint=intent_hint,
+                                intent_decision=intent_decision)
     if plan is None:
         plan = fallback_plan_for_intent(intent_decision)
 
@@ -3620,7 +3622,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
             fixed = await _make_plan(chat_id, sender, question, dl,
                                      is_admin_user=admin,
                                      allowed_tools=allowed_tools,
-                                     intent_hint=hint)
+                                     intent_hint=hint,
+                                     intent_decision=intent_decision)
         except Exception as e:
             print(f"[PLAN] 修复规划异常: {type(e).__name__}: {e}")
             return None
