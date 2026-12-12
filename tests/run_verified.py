@@ -1786,6 +1786,17 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_contract_gate_all_intents() -> str:
+    """P1 黄金：typed contract 的门禁对所有意图生效，不再只影子观察少数意图。"""
+    from agent_core.intent_contract import decide_gate
+    from agent_intent import ALLOWED_INTENTS
+
+    gate = decide_gate({"intent": "action", "mode": "clarify",
+                        "missingSlots": ["target"], "confidence": 0.9})
+    return (f"gate={gate} enforce_all={reply_bot.INTENT_GATE_ENFORCE_ALL} "
+            f"intents={len(ALLOWED_INTENTS)}")
+
+
 def _golden_proactive_history_only_on_send() -> str:
     """P1 黄金：主动发言发送失败时不记 bot 轮次。"""
     recorded: list[tuple] = []
@@ -2620,6 +2631,9 @@ def build_cases() -> list[Case]:
           "handled=True history=0", _golden_batch_image_history_only_on_send, match="eq"),
         C("proactive_history_only_on_send", "主动发言发送失败不记 bot 轮次",
           "sent=False recorded=0", _golden_proactive_history_only_on_send, match="eq"),
+        C("contract_gate_all_intents", "结构化契约门禁覆盖全部意图",
+          "gate=clarify enforce_all=True intents=31",
+          _golden_contract_gate_all_intents, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

@@ -504,6 +504,9 @@ _model_block_by_chat: dict[str, float] = {}  # 按群冷却：一群限流不再
 # 429 降级统一话术：固定命令仍可用，纯问答等冷却结束
 RATE_LIMIT_ANSWER = ("模型额度暂时用尽（429 限流）。构建、查构建日志等固定命令仍可用；"
                      "纯问答大约 1 分钟后恢复，或升级套餐/更换 API Key 🙏")
+# typed contract 门禁从影子切到实跑：所有意图的 clarify/reject 都必须在同一处裁决。
+INTENT_GATE_ENFORCE_ALL = os.getenv("INTENT_GATE_ENFORCE_ALL", "1") != "0"
+
 # 回答模型硬故障（超时/连接中断，非 429）统一话术：
 # 这类问题必须模型作答，模型不可达时必须明确告知，不能拿降级结果冒充答案（2026-12-08 红包事故）。
 MODEL_ERROR_ANSWER = ("⚠️ 这个问题需要模型来答，但模型服务这次异常（{reason}）。"
@@ -7199,7 +7202,8 @@ async def _handle_event_impl(evt: dict, question: str):
     _trace_set("intent_gate", gate)
     _trace_set("intent_mode", intent.get("mode"))
     _trace_set("intent_missing_slots", intent.get("missingSlots") or [])
-    if not evt.get("_skip_clarify") and str(intent.get("intent") or "") in GATED_INTENTS:
+    if not evt.get("_skip_clarify") and (
+            INTENT_GATE_ENFORCE_ALL or str(intent.get("intent") or "") in GATED_INTENTS):
         _log(f"[INTENT-GATE] intent={intent.get('intent')} mode={intent.get('mode')} "
              f"missing={intent.get('missingSlots') or []} decision={gate}")
         if gate == "clarify":
@@ -7212,16 +7216,20 @@ async def _handle_event_impl(evt: dict, question: str):
             if not text:
                 text = ("请补充：" + "、".join(parts)) if parts else "能再说明一下你的具体需求吗？"
             answer = f"{display_name(sender, sender_id)}，{text}"
-            sent = await send_reply(chat_id, answer)
-            if sent:
-                record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                               answer, sender)
-            print(f"[REPLY][INTENT-GATE] -> {sender}: {'成功' if sent else '失败'}")
+            await compose_turn(
+                Turn(chat_id, sender, sender_id, question, answer, "INTENT-GATE"),
+                send=send_reply, record=record_history,
+                notice=_with_model_error_notice,
+                safe_log=_safe_log_text, display_name=display_name)
+            print(f"[REPLY][INTENT-GATE] -> {sender}")
             return
         if gate == "reject":
             answer = f"{display_name(sender, sender_id)}，这个请求我不能执行。"
-            sent = await send_reply(chat_id, answer)
-            print(f"[REPLY][INTENT-GATE] -> {sender}: {'成功' if sent else '失败'}")
+            await compose_turn(
+                Turn(chat_id, sender, sender_id, question, answer, "INTENT-GATE-REJECT"),
+                send=send_reply, record=None, notice=lambda x: x,
+                safe_log=_safe_log_text, display_name=display_name)
+            print(f"[REPLY][INTENT-GATE] -> {sender}")
             return
     # 门禁通过后映射到现有 handler；新意图名仍保留在 trace 的 intent_raw。
     raw_intent = str(intent.get("intent") or "")

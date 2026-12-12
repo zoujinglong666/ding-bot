@@ -179,6 +179,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
   待收敛：事件流层卡片/撤回提示（非 turn 文本答复，显式旁路）
   已收敛：异常说明/发送/成功后写历史 → agent_core.turn.compose_turn（主链 _send_turn_answer）
+  已实跑：typed contract 门禁从 GATED_INTENTS 影子扩展为全意图 clarify/reject（INTENT_GATE_ENFORCE_ALL）
 ```
 
 迁移顺序（**不可跳步**）：
