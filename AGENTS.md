@@ -178,7 +178,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 待清理（只减不增）：
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
-            （多任务 2026-12-14 再收敛：INTRO + 逐条 + 完成语 N+2 条 → 汇总后只发 1 条，I1 单出口）
+            （多任务 2026-12-14 再收敛：INTRO + 逐条 + 完成语 N+2 条 → 汇总后一次发；
+              ≥5 个子任务按 1,2 / 3,4 / 5… 每 2 个一组发，避免单条超长；<5 一次发完）
   待收敛：事件流层卡片/撤回提示（非 turn 文本答复，显式旁路）
   已收敛：异常说明/发送/成功后写历史 → agent_core.turn.compose_turn（主链 _send_turn_answer）
   已实跑：typed contract 门禁从 GATED_INTENTS 影子扩展为全意图 clarify/reject（INTENT_GATE_ENFORCE_ALL）

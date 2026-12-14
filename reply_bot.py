@@ -4150,6 +4150,19 @@ def _subtask_routing_intent(intent: dict, task: str, idx: int) -> dict | None:
     }
 
 
+def _group_tasks(tasks: list[str], *, size: int = 2, threshold: int = 5) -> list[list[str]]:
+    """多任务发送分组：少于 threshold 个一次发完；达到 threshold 起每 size 个一组。
+
+    用户约定：5 个以上按 1,2 / 3,4 / 5… 分组，避免单条汇总超过消息长度上限。
+    分组只决定「合成几条发」，不改变子问题顺序与编号。
+    """
+    if not tasks:
+        return []
+    if len(tasks) < threshold:
+        return [list(tasks)]
+    return [list(tasks[i:i + size]) for i in range(0, len(tasks), size)]
+
+
 async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
                                   question: str, intent: dict, deadline: float,
                                   admin: bool) -> bool:
@@ -4212,16 +4225,24 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
             answer = "\n\n".join(x for x in blocks if x)
         one = f"**{idx}/{total} {task}**\n{answer or '（没有生成答案）'}"
         results.append(one)
-    # 一次汇总发送：保留原顺序与逐题编号；标题只是说明，不额外发"已完成"尾巴。
-    final = (f"这条消息里有 {total} 个子问题，按原顺序回答如下：\n\n"
-             + "\n\n".join(results))
-    # I1：唯一出口走 compose，历史只在投递成功后写入
-    sent = await compose_turn(
-        Turn(chat_id, sender, sender_id, question, final, "MULTI-TASK"),
-        send=send_reply, record=record_history,
-        notice=_with_model_error_notice,
-        safe_log=_safe_log_text, display_name=display_name)
-    print(f"[REPLY][MULTI-TASK] {total} 条 -> {'成功' if sent else '失败'}")
+    # 分组发送：<5 个一次发完；≥5 个按 1,2 / 3,4 / 5… 分组，防止单条超长。
+    # 组数是发送粒度，不是新的"一个子问题一条出口"——组数远小于子问题数。
+    groups = _group_tasks(results)
+    group_total = len(groups)
+    sent = False
+    for group_idx, group in enumerate(groups, 1):
+        prefix = (f"这条消息里有 {total} 个子问题，按原顺序回答如下："
+                  if group_total == 1 else
+                  f"这条消息里有 {total} 个子问题，按原顺序回答如下（第 {group_idx}/{group_total} 组）：")
+        final = prefix + "\n\n" + "\n\n".join(group)
+        # 统一出口走 compose；历史只在整组分投递成功后写一次
+        sent = await compose_turn(
+            Turn(chat_id, sender, sender_id, question, final, "MULTI-TASK"),
+            send=send_reply,
+            record=record_history if group_idx == group_total else None,
+            notice=_with_model_error_notice,
+            safe_log=_safe_log_text, display_name=display_name)
+    print(f"[REPLY][MULTI-TASK] {total} 子问题 / {group_total} 组 -> {'成功' if sent else '失败'}")
     return True
 
 

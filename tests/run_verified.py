@@ -1899,6 +1899,44 @@ def _golden_multi_task_single_send() -> str:
             f"no_intro={'收到，这条消息里有' not in joined}")
 
 
+def _golden_multi_task_grouping() -> str:
+    """P2 黄金：≥5 个子任务按 1,2 / 3,4 / 5… 分组发，<5 一次发完。"""
+    g4 = reply_bot._group_tasks(["1", "2", "3", "4"])
+    g5 = reply_bot._group_tasks(["1", "2", "3", "4", "5"])
+    g6 = reply_bot._group_tasks(["1", "2", "3", "4", "5", "6"])
+    tasks = [f"任务{i}" for i in range(1, 6)]
+    intent = {
+        "intent": "multi_task", "source": "llm", "answer_shape": "text",
+        "slots": {"subtasks": tasks},
+        "sub_intents": [{"intent": "general", "order": i} for i in range(1, 6)],
+    }
+    sent: list[str] = []
+
+    async def fake_send(_cid, text):
+        sent.append(text)
+        return True
+
+    async def fake_answer(*args, **kwargs):
+        return "答案", False
+
+    async def fake_dispatch(*args, **kwargs):
+        return None, None
+
+    with patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "answer_with_tools", fake_answer), \
+            patch.object(reply_bot, "dispatch_intent", fake_dispatch), \
+            patch.object(reply_bot, "record_history", lambda *a, **k: None):
+        ok = _run(reply_bot.maybe_answer_multi_task(
+            "cid", "邹京龙", "oid", "q", intent, time.monotonic() + 60, False))
+    # 第1条含 1/5 与 2/5，第2条含 3/5 与 4/5，第3条含 5/5
+    grouped_ok = (len(sent) == 3
+                  and all(f"{i}/5" in sent[0] for i in (1, 2))
+                  and all(f"{i}/5" in sent[1] for i in (3, 4))
+                  and "5/5" in sent[2] and "1/5" not in sent[2])
+    return (f"ok={ok} g4={len(g4)} g5={len(g5)} g6={len(g6)} "
+            f"sends={len(sent)} grouped={grouped_ok}")
+
+
 def _golden_leave_draft_persisted() -> str:
     """P2 黄金：请假草稿落跨轮状态库，另一实例可见（重启不丢）。"""
     import leave_flow
@@ -3401,6 +3439,9 @@ def build_cases() -> list[Case]:
           "P0 黄金：多任务子问题必须还原成有确定性 handler 的意图，槽位不得乱继承",
           "first=role_members slots=['dept', 'role'] second=None third=None",
           _golden_subtask_routing, match="eq"),
+        C("multi_task_grouping", "≥5 个子任务按每 2 个一组发送，<5 一次发完",
+          "ok=True g4=1 g5=3 g6=3 sends=3 grouped=True",
+          _golden_multi_task_grouping, match="eq"),
         C("multi_task_single_send", "多任务汇总为一条发送，不逐条刷屏",
           "ok=True sends=1 both=True order=True no_intro=True",
           _golden_multi_task_single_send, match="eq"),
