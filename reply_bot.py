@@ -1369,7 +1369,7 @@ def build_messages(chat_id: str, sender: str, question: str,
         "gitlab_tree / gitlab_read_file 核实；读 index.vue 这类长文件一定要带 keyword 抽命中片段，"
         "禁止用 search_web 或凭记忆编造 API。"
         "回答要给出真实文件路径与关键 props/用法示例，并注明依据 test 分支源码。\n"
-        '- trigger_build {} 触发 Jenkins 构建（仅管理员；用户说「构建/重新构建/跑流水线/触发 Jenkins」时用）；'
+        '- trigger_build {} 触发 Jenkins 构建（全体成员可用；用户说「构建/重新构建/跑流水线/触发 Jenkins」时用）；'
         "普通构建走 test；dev 或分支合并构建使用配置的专用任务。按工具回执报告；"
         + "禁止用 search_web 查 Jenkins，也不要说「没有触发构建的接口」\n"
         + '- jenkins_log {"build":"2878 或构建链接"} 读取 Jenkins 控制台日志/失败原因（不传=最近一次）；'
@@ -1545,7 +1545,7 @@ async def _tool_send_dm(args: dict, ctx: dict) -> str:
 # ==================== OA 审批：查询 / 处理 / 发起请假 ====================
 
 async def _tool_trigger_build(args: dict, ctx: dict) -> str:
-    """触发 Jenkins 构建（仅管理员）：复用「回复构建」快路径的同一套触发逻辑"""
+    """触发 Jenkins 构建（全体成员可用）：复用「回复构建」快路径的同一套触发逻辑"""
     # 防误触发：只有明确构建诉求才执行；「演示/模拟/表演」一律不真跑
     ask = _ask_text(str(ctx.get("question") or ""))
     branches = requested_build_branches(ask)
@@ -1587,12 +1587,7 @@ async def maybe_answer_build_intent(chat_id: str, sender: str, sender_id: str,
         return False
     if action != "trigger":
         return False
-    if not admin:
-        await compose_turn(
-            Turn(chat_id, sender, sender_id, question, "构建需要管理员权限。", "BUILD-DENY"),
-            send=send_reply, record=None, notice=lambda text: text,
-            safe_log=_safe_log_text, display_name=display_name)
-        return True
+    # 构建对全体成员开放；写操作网关（validate_write_action/审计/幂等）在工具层照常执行
     source = str(slots.get("source") or "").strip()
     target = str(slots.get("target") or "").strip()
     if source and target:
@@ -2210,10 +2205,10 @@ OWNER_ONLY_TOOLS = {
     "search_minutes", "read_minutes", "set_reminder", "send_dm",
     "create_calendar_event", "send_group_message", "create_todo",
     "list_approvals", "approval_detail", "handle_approval", "submit_leave",
-    "trigger_build", "memory_save",
-    # jenkins_log 可指定任意 job 名并读完整构建日志（可能含凭据、内部路径），
-    # 此前漏加导致任意群成员可读，现纳入仅所有者可用。
-    "jenkins_log",
+    "memory_save",
+    # 构建能力（trigger_build / jenkins_log / 构建状态）2026-12-14 起开放给全体成员：
+    # trigger_build 仍是 WRITE_TOOLS，照常走 validate_write_action 审计 + 幂等去重，
+    # 只是不再有管理员身份门槛；jenkins_log 为只读，一并开放。
 }
 
 
@@ -2248,8 +2243,10 @@ def tool_denied(name: str, args: dict, ctx: dict) -> str:
     主动发言路径（无人 @ 的自主触发）硬拒「涉及隐私」的工具（私聊/请假）：
     私聊把内容点对点发到群外、请假会把假期细节广播给全群，都违反「只在群里回答
     公开问题」的红线，机制级禁止，不依赖提示词。
-    其余工具（含建待办/建日程/触发构建/审批/记忆写入/群发消息等）在主动路径全部开放，
+    其余工具（含建待办/建日程/审批/记忆写入/群发消息等）在主动路径全部开放，
     但仍受下面的 OWNER_ONLY_TOOLS 身份门控——管理员才可用，普通成员照样被拒。
+    构建能力（trigger_build/jenkins_log）2026-12-14 起不在该集合，全体成员可用；
+    trigger_build 仍受 WRITE_TOOLS 写操作网关（审计/幂等/参数校验）约束。
     """
     if PROACTIVE_CTX.get() and name in PRIVACY_TOOLS:
         return "主动发言不允许执行隐私操作（私聊/请假等），本轮已忽略。"
@@ -7406,14 +7403,11 @@ async def _handle_event_impl(evt: dict, question: str):
             return
     if _model_allows_fast_path("build", intent, decision.scope):
         if requested_build_branches(question):
-            reply = await _tool_trigger_build({}, {"question": question}) if admin else "构建需要管理员权限。"
+            reply = await _tool_trigger_build({}, {"question": question})
             await send_reply(chat_id, reply)
             record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", reply, sender)
             return
         if question and _is_build_request(question):
-            if not admin:
-                await send_reply(chat_id, "构建需要管理员权限。")
-                return
             ts = pending_build_prompt.get("_")
             from_prompt = bool(ts and time.time() - ts <= BUILD_PROMPT_TTL)
             pending_build_prompt.pop("_", None)

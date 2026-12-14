@@ -1090,6 +1090,42 @@ sent = await compose_turn(
 
 ---
 
+## 优化记录：构建功能开放给非管理员
+
+### 现象
+用户要求：构建功能（触发/日志/状态）开放给全体成员，不再限管理员。
+
+### 改动前的权限结构
+`OWNER_ONLY_TOOLS` 同时含 `trigger_build`（写）和 `jenkins_log`（读），且构建权限判断散落多处：
+`tool_denied`、`decide_planner_tools`、`_intent_allowed_tools`、`_planner_catalog`、
+`maybe_answer_build_intent` 的 `if not admin`、快路径 7409/7414 的 `admin else "构建需要管理员权限"`、
+prompt 的「仅管理员」文案。
+
+### 修法（唯一归属点）
+- 从 `OWNER_ONLY_TOOLS` 移除 `trigger_build`、`jenkins_log` → `tool_denied` 及所有基于该集合
+  的 planner/intent 判断自动对非管理员开放，无需逐个改判断（这是唯一归属点）；
+- `trigger_build` 仍是 `WRITE_TOOLS`，照常走 `validate_write_action` + `audit_write` + 幂等去重
+  ——用户明确要求保留写操作网关；
+- 去掉 `maybe_answer_build_intent` 和快路径里两处 `if not admin` 硬编码；
+- prompt 文案与相关 docstring 同步为「全体成员可用」。
+
+### 黄金用例
+`build_public_to_non_admin`：非管理员 `tool_denied(trigger_build/jenkins_log)` 均为空、
+两工具已不在 OWNER_ONLY、`trigger_build` 仍在 WRITE_TOOLS（写网关保留）。
+`jenkins_log_owner_only` 用例契约更新：`in_owner_only=False denied=False`，且验证私聊写操作仍被拒
+（防止整体绕过门禁）。`test_proactive` 同步：普通成员 trigger_build 开放，但 create_todo 仍受门禁。
+
+### 边界情形
+- 想收回权限：把两工具加回 `OWNER_ONLY_TOOLS` 即可，所有判断点自动生效；
+- 写操作网关未动：误触发/重复构建/参数校验仍由 WRITE_TOOLS 流程拦截；
+- 隐私工具（send_dm/submit_leave）不受影响，仍仅管理员/私聊。
+
+### 教训
+**权限判断要收敛到唯一集合（OWNER_ONLY_TOOLS），而非散落在每个 handler 的 `if not admin`**。
+散落的判断既是这次要逐处改的根源，也是漏改风险点。
+
+---
+
 ## 坑 14：「艾特群里每个人」被当成空话，真 at 没被触发
 
 ### 现象

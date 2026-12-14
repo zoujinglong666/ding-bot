@@ -25,10 +25,10 @@ class ProactiveTest(unittest.TestCase):
                 self.assertEqual(
                     rb.tool_denied(tool, {"name": "任何人", "text": "内容"}, admin_ctx),
                     "", f"{tool} 主动路径对管理员应开放")
-            # 普通成员仍受 OWNER_ONLY_TOOLS 身份门控
+            # 普通成员仍受 OWNER_ONLY_TOOLS 身份门控；构建功能已开放给全体成员
             member_ctx = {"sender_id": "member-2", "sender": "群友"}
             self.assertTrue(rb.tool_denied("create_todo", {"title": "x"}, member_ctx))
-            self.assertTrue(rb.tool_denied("trigger_build", {}, member_ctx))
+            self.assertEqual(rb.tool_denied("trigger_build", {}, member_ctx), "")
             # 只读工具对所有人开放
             self.assertEqual(
                 rb.tool_denied("search_chat", {}, member_ctx), "")

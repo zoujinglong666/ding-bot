@@ -1449,12 +1449,28 @@ def _route_slots_not_empty() -> str:
     return f"empty={len(bad)} {bad}"
 
 
+def _golden_build_public_to_non_admin() -> str:
+    """P2 黄金：构建功能（触发/日志/状态）对非管理员开放，写操作网关仍保留。"""
+    tools = reply_bot.OWNER_ONLY_TOOLS
+    normal = {"sender": "张三", "sender_id": "oid-normal"}
+    denied_trigger = reply_bot.tool_denied("trigger_build", {}, normal)
+    denied_log = reply_bot.tool_denied("jenkins_log", {}, normal)
+    # trigger_build 仍是写操作，写网关集合必须保留它（审计/幂等/参数校验依赖）
+    in_write = "trigger_build" in reply_bot.WRITE_TOOLS
+    return (f"trigger={not bool(denied_trigger)} log={not bool(denied_log)} "
+            f"owner_only={('trigger_build' not in tools and 'jenkins_log' not in tools)} "
+            f"write_kept={in_write}")
+
+
 def _jenkins_log_owner_only() -> str:
-    """回归：jenkins_log 必须仅所有者可用。"""
+    """回归：jenkins_log 已开放给非管理员，写操作/隐私能力仍受门禁。"""
     denied = reply_bot.tool_denied("jenkins_log", {},
                                    {"sender": "张三", "sender_id": "oid-normal"})
+    # 仍受限的写/隐私能力不能被这次放开误伤
+    denied_dm = reply_bot.tool_denied("send_dm", {},
+                                      {"sender": "张三", "sender_id": "oid-normal"})
     return (f"in_owner_only={'jenkins_log' in reply_bot.OWNER_ONLY_TOOLS} "
-            f"denied={bool(denied)}")
+            f"denied={bool(denied)} dm_denied={bool(denied_dm)}")
 
 
 def _sandbox_format_blocked() -> str:
@@ -3529,8 +3545,11 @@ def build_cases() -> list[Case]:
           "unique=3/3", _search_chat_cache_isolated, match="eq"),
         C("route_slots_not_empty", "回归：统计类意图 slots 不得为空",
           "empty=0 []", _route_slots_not_empty, match="eq"),
-        C("jenkins_log_owner_only", "回归：jenkins_log 必须仅所有者可用",
-          "in_owner_only=True denied=True", _jenkins_log_owner_only, match="eq"),
+        C("build_public_to_non_admin", "构建功能对非管理员开放，写操作网关保留",
+          "trigger=True log=True owner_only=True write_kept=True",
+          _golden_build_public_to_non_admin, match="eq"),
+        C("jenkins_log_owner_only", "回归：jenkins_log 已开放；私聊写操作仍受门禁",
+          "in_owner_only=False denied=False dm_denied=True", _jenkins_log_owner_only, match="eq"),
         C("sandbox_format_blocked", "回归：format 属性访问必须被拦",
           "mismatch=0 []", _sandbox_format_blocked, match="eq"),
         C("guard_normalization", "回归：门禁不得被零宽/空格/全角绕过",
