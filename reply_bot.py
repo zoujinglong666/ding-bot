@@ -689,6 +689,9 @@ send_reply = _recording_send_reply
 # 主动发言路径标记：Supply/ReAct 工具统一从这里判定，禁止私聊与一切写操作
 PROACTIVE_CTX: contextvars.ContextVar[bool] = contextvars.ContextVar("proactive", default=False)
 PROACTIVE_ENABLED = os.getenv("PROACTIVE_ENABLED", "1") != "0"
+# 语义主动接话（未被@时靠 relevance 判断"涉及我"就搭话，常带感情/语气词）单独开关，
+# 默认关：机器人只在被强@时触发正常回复；定时提醒/时钟触发仍由 PROACTIVE_ENABLED 控制。
+PROACTIVE_CHAT_ENABLED = os.getenv("PROACTIVE_CHAT_ENABLED", "0") != "0"
 RELEVANCE_CHECK_INTERVAL = float(os.getenv("RELEVANCE_CHECK_INTERVAL", "8"))
 # 发言后观察用户反应的窗口：窗口内出现针对我的消息算反馈，超时算 ignored
 FEEDBACK_WINDOW_SEC = float(os.getenv("FEEDBACK_WINDOW_SEC", "90"))
@@ -7807,7 +7810,7 @@ def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
     if not ok:
         # 未被 @：不是强制回复路径。做语义判断——只有确实在说我/谈论我，
         # 才作为主动接话触发，避免群里任何发言都惊动机器人。
-        if PROACTIVE_ENABLED:
+        if PROACTIVE_CHAT_ENABLED:
             spawn(_check_relevance_and_trigger(evt))
         return
     # 内容级去重：event_id 去重挡不住事件流对同一消息的内容重复投递，
@@ -8132,7 +8135,7 @@ async def _check_relevance_and_trigger(evt: dict) -> None:
     fail-closed：判断失败/无关都静默；两次模型调用串行且都有超时，
     不阻塞入队主循环（调用方用 create_task 包了）。
     """
-    if not PROACTIVE_ENABLED:
+    if not PROACTIVE_ENABLED or not PROACTIVE_CHAT_ENABLED:
         return
     chat_id = str(evt.get("conversation_id") or "")
     if not chat_id or chat_id not in GROUP_IDS:
@@ -8606,7 +8609,8 @@ async def app():
         BUS.subscribe("trigger.reminder", _enqueue_proactive)
         BUS.subscribe("trigger.relevance", _enqueue_proactive)
         spawn(supervise("主动触发消费", proactive_loop))
-        print("[BOOT] 主动触发已启用（仅群内发言，写操作/私聊在工具闸门硬拒）")
+        print(f"[BOOT] 主动触发已启用（定时/提醒）；语义主动接话="
+              f"{'开' if PROACTIVE_CHAT_ENABLED else '关'}（PROACTIVE_CHAT_ENABLED）")
     else:
         print("[BOOT] 主动触发已关闭（PROACTIVE_ENABLED=0）")
     if V2_OUTBOX_ENABLED:

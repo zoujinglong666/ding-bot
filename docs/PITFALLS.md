@@ -1055,6 +1055,41 @@ sent = await compose_turn(
 
 ---
 
+## 优化记录：语义主动接话默认关，只强 @ 触发
+
+### 现象
+未被 @ 的普通群消息，机器人靠 relevance 语义判断「涉及我」就主动搭话（常带感情/语气词，
+如"哈哈，随叫随到～"）。用户要求：加开关、默认关，只有强 @ 才触发。
+
+### 现状（改动前）
+`PROACTIVE_ENABLED`（默认 `1`）一个开关同时控制三条路径：
+1. 入站未@时 `spawn(_check_relevance_and_trigger)` —— 语义主动接话（要关的）
+2. `BUS.subscribe(trigger.clock / trigger.reminder)` —— 定时提醒/时钟触发（要保留）
+3. `_observe_feedback` / `_observe_ignored` —— 主动发言反馈观察（依赖 2）
+
+### 修法（拆开关，最小侵入）
+- 新增 `PROACTIVE_CHAT_ENABLED = os.getenv("PROACTIVE_CHAT_ENABLED", "0") != "0"`（**默认关**），
+  只控制路径 1：入站处 `if PROACTIVE_CHAT_ENABLED: spawn(_check_relevance_and_trigger)`，
+  并在 `_check_relevance_and_trigger` 入口加同开关防御（双重保险）；
+- `PROACTIVE_ENABLED` 保持不变，继续控制路径 2、3（定时触发与反馈观察照常）；
+- BOOT 日志同时打印两个开关状态，便于运维确认。
+
+强 @ 路径（`fast_path_ok`）本就不受这些开关影响，照常触发。
+
+### 黄金用例
+`proactive_chat_default_off`（源码级断言）：新开关默认 `"0"`、入站受新开关守、
+定时订阅仍受原开关守。`test_proactive_relevance` 里验证证据字段的用例显式打开新开关（测完恢复）。
+
+### 边界情形
+- 想恢复旧的主动搭话行为：`.env` 设 `PROACTIVE_CHAT_ENABLED=1`；
+- 定时提醒（整点播报、日程提醒）不受影响；
+- 强 @ 回复不受影响。
+
+### 教训
+**一个开关管三条路径时，"关"会误伤无辜路径**。按职责拆开关，而不是一刀切改默认值。
+
+---
+
 ## 坑 14：「艾特群里每个人」被当成空话，真 at 没被触发
 
 ### 现象

@@ -61,9 +61,11 @@ class ProactiveRelevanceTest(unittest.TestCase):
         orig_judge = relevance.judge
         orig_emit = rb.emit_trigger
         orig_group_ids = list(rb.GROUP_IDS)
+        orig_chat_enabled = rb.PROACTIVE_CHAT_ENABLED
         rb.GROUP_IDS[:] = ["c1"]
         relevance.judge = fake_judge
         rb.emit_trigger = fake_emit
+        rb.PROACTIVE_CHAT_ENABLED = True  # 本测试验证证据字段，需显式打开语义主动接话
         try:
             evt = {"conversation_id": "c1", "sender": "张三",
                    "sender_open_dingtalk_id": "REAL_ADMIN_ID",
@@ -73,6 +75,7 @@ class ProactiveRelevanceTest(unittest.TestCase):
             relevance.judge = orig_judge
             rb.emit_trigger = orig_emit
             rb.GROUP_IDS[:] = orig_group_ids
+            rb.PROACTIVE_CHAT_ENABLED = orig_chat_enabled
 
         self.assertEqual(captured.get("evidence", {}).get("sender_id"),
                          "REAL_ADMIN_ID", "evidence.sender_id 必须来自 sender_open_dingtalk_id")

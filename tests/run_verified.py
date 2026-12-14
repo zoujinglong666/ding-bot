@@ -2323,6 +2323,22 @@ def _golden_contract_gate_all_intents() -> str:
             f"intents={len(ALLOWED_INTENTS)}")
 
 
+def _golden_proactive_chat_default_off() -> str:
+    """P2 黄金：语义主动接话默认关（只强@触发），定时触发开关独立保留。"""
+    import pathlib
+
+    src = pathlib.Path(reply_bot.__file__).read_text(encoding="utf-8")
+    # 新开关默认必须是 '0'（关）
+    default_line = next(
+        (l for l in src.splitlines()
+         if "PROACTIVE_CHAT_ENABLED" in l and "os.getenv" in l), "")
+    default_off = '"PROACTIVE_CHAT_ENABLED", "0"' in default_line
+    # 入站语义主动接话必须受新开关控制；定时订阅仍受原开关控制
+    gate_ok = "if PROACTIVE_CHAT_ENABLED:" in src and "spawn(_check_relevance_and_trigger(evt))" in src
+    timers_ok = 'BUS.subscribe("trigger.clock"' in src and 'BUS.subscribe("trigger.reminder"' in src
+    return f"default_off={default_off} gate={gate_ok} timers={timers_ok}"
+
+
 def _golden_proactive_history_only_on_send() -> str:
     """P1 黄金：主动发言发送失败时不记 bot 轮次。"""
     recorded: list[tuple] = []
@@ -3155,6 +3171,8 @@ def build_cases() -> list[Case]:
           "ok=True history=0", _golden_build_history_only_on_send, match="eq"),
         C("batch_image_history_only_on_send", "批量头像发送失败不得写历史",
           "handled=True history=0", _golden_batch_image_history_only_on_send, match="eq"),
+        C("proactive_chat_default_off", "语义主动接话默认关，定时触发开关独立保留",
+          "default_off=True gate=True timers=True", _golden_proactive_chat_default_off, match="eq"),
         C("proactive_history_only_on_send", "主动发言发送失败不记 bot 轮次",
           "sent=False recorded=0", _golden_proactive_history_only_on_send, match="eq"),
         C("contract_gate_all_intents", "结构化契约门禁覆盖全部意图",
