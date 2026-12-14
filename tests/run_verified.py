@@ -2189,6 +2189,42 @@ def _golden_memory_write_guard_at_store() -> str:
     return f"blocked={blocked} ok={ok}"
 
 
+def _golden_grounding_override_rewrites_intent() -> str:
+    """P2 黄金：取证门禁把塞错的名单意图改写成 knowledge，从而 fallthrough 到取证链路。"""
+    fn = getattr(reply_bot, "_apply_grounding_override", None)
+    if fn is None:
+        return "missing"
+    intent = {"intent": "group_members", "source": "llm", "confidence": 0.6,
+              "slots": {"target": "群里成员"}}
+    hit = reply_bot.grounding_intent_override("你还记得群里哪位成员谁吃过鱼吗", intent)
+    out = fn("你还记得群里哪位成员谁吃过鱼吗", dict(intent))
+    no_hit = fn("群里几个人", {"intent": "group_members", "slots": {}})
+    return (f"hit={hit} rewritten={out.get('intent')} flag={bool(out.get('_grounded_chat'))} "
+            f"untouched={no_hit.get('intent')}")
+
+
+def _golden_grounding_overrides_roster_intent() -> str:
+    """P2 黄金：内容型问题被模型塞进名单类意图时，取证裁决点必须接管、不让 handler 抢答。"""
+    fn = getattr(reply_bot, "grounding_intent_override", None)
+    if fn is None:
+        return "missing"
+    cases = [
+        # (问题, 模型意图, 是否应被取证接管)
+        ("你还记得群里哪位成员谁吃过鱼吗", "group_members", True),
+        ("回顾一下今天群里聊了哪些话题", "group_members", True),
+        ("群里谁说过这个", "person_profile", True),
+        ("群里几个人", "group_members", False),       # 纯计数，正常名单意图
+        ("今天谁发言最多", "speaker_stats", False),     # 计数，非内容
+        ("查一下陈潘的职位", "person_profile", False),   # 通讯录事实，非群聊内容
+    ]
+    bad = []
+    for q, intent, want in cases:
+        got = fn(q, {"intent": intent})
+        if bool(got) != want:
+            bad.append(f"{q[:10]}={bool(got)}!={want}")
+    return f"mismatch={len(bad)} {bad[:2]}"
+
+
 def _golden_chat_evidence_actionable_no_target() -> str:
     """P2 黄金：按群聊内容找人的泛指问题（transcript 无具体人名）不应弹澄清。"""
     intent = {"intent": "knowledge", "slots": {}, "plan": []}
@@ -3226,6 +3262,11 @@ def build_cases() -> list[Case]:
         C("plan_bounded_replan", "失败回灌重规划有硬上限",
           "attempts=['bad', 'retry1', 'retry2'] success=1",
           _golden_plan_bounded_replan, match="eq"),
+        C("grounding_override_rewrites_intent", "取证门禁改塞错意图为knowledge，计数不受影响",
+          "hit=True rewritten=knowledge flag=True untouched=group_members",
+          _golden_grounding_override_rewrites_intent, match="eq"),
+        C("grounding_overrides_roster_intent", "内容型问题被塞名单意图时取证接管、计数不受影响",
+          "mismatch=0 []", _golden_grounding_overrides_roster_intent, match="eq"),
         C("chat_evidence_actionable_no_target", "泛指群员取证问题不弹澄清卡",
           "mode=transcript target='' actionable=True",
           _golden_chat_evidence_actionable_no_target, match="eq"),

@@ -437,7 +437,8 @@ _CHAT_EVIDENCE_Q_RE = re.compile(
 _CHAT_EVIDENCE_TOOLS = {"search_chat", "read_message_thread"}
 
 _CONTENT_SUMMARY_RE = re.compile(
-    r"(总结|概括|梳理|提炼|归纳).{0,16}(发言|聊天|群消息|消息|说了什么|聊了什么)")
+    r"(总结|概括|梳理|提炼|归纳|回顾|复盘|捋一捋|过一遍).{0,16}"
+    r"(发言|聊天|群消息|消息|说了什么|聊了什么|哪些话题|什么内容)")
 _SOURCE_RE = re.compile(
     r"(根据|基于|从|结合|看|翻).{0,12}(聊天记录|群聊记录|聊天内容|群消息|发言|原话)")
 _CREATIVE_RE = re.compile(r"(诗|歌|段子|祝福|打油|骚体|写一首|来一首)")

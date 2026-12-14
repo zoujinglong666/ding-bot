@@ -1126,6 +1126,47 @@ prompt 的「仅管理员」文案。
 
 ---
 
+## 坑 16：取证裁决点没拦在 handler 前——模型乱塞名单工具系统照单全收
+
+### 现象（用户核心诉求）
+「好几次提问都触发了问群里有多少人的情况」「大模型也不能乱塞工具」「一定是真智能」。
+历史上多次内容型问题被答成群成员列表：谁吃过鱼(14:43)、回顾聊了哪些话题(10:03)、
+通知群里每个人(12-11)等。
+
+### 结构性根因
+`chat_evidence_need`（取证唯一裁决点）能判出"这是查群聊内容的问题"，但在主链里它**只在
+429 降级 / `_intent_actionable` 等处用，没有拦在 `dispatch_intent` 之前**。所以模型一旦
+把问题塞成 `group_members` + `list_group_members`，`dispatch_intent` 的确定性 handler
+就直接答成员列表并 return，根本不走取证——系统对模型塞错的工具照单全收。
+
+### 修法（真智能 = 让结构化裁决覆盖模型的噪声意图）
+- `grounding_intent_override(q, intent)`：以 `chat_evidence_need` 为唯一判据——
+  内容型(transcript)问题被塞进名单类意图(group_members/person_profile/leader 等) → True；
+  纯计数(谁发言最多)/通讯录事实(查职位) → False 不干预；
+- `_apply_grounding_override`：命中时把意图改写为 `knowledge`（无确定性 handler，
+  白名单含 search_chat/read_message_thread）并打 `_grounded_chat` 标记；
+- 主链在 `dispatch_intent` 前接入：命中就不让名单 handler 抢答，fallthrough 到
+  `answer_with_tools` 取证链路；
+- hint 明确要求：基于 search_chat 原文回答，**没查到就说"群里没查到相关记录"，
+  禁止用成员名单/通讯录冒充**（用户要的"没查到就说没查到"）。
+
+### 黄金用例
+- `grounding_overrides_roster_intent`：6 个 case，内容型塞名单意图→True，计数/通讯录→False；
+- `grounding_override_rewrites_intent`：命中改写为 knowledge + 标记，计数保持 group_members；
+- 端到端纯函数调用：改写后白名单含 search_chat/read_message_thread。
+
+### 边界情形
+- 改写只对"名单类意图 + transcript"的组合生效，不误伤正常名单查询（群里几个人）；
+- 模型上轮已把「谁吃过鱼」判对成 knowledge，本门禁是**兜底防御**——防止偶发再塞错，
+  体现"系统不盲信模型"；
+- `_CONTENT_SUMMARY_RE` 同步补「回顾/复盘/哪些话题/什么内容」（之前漏"回顾"判 none）。
+
+### 教训
+**模型会塞错工具，系统必须有独立裁决点兜底**。真智能不是让模型永不犯错，而是让结构化
+事实（chat_evidence_need）在关键分叉上覆盖模型的噪声判断，并让 handler 抢答不可能发生。
+
+---
+
 ## 坑 15：「谁吃过鱼」被向量/模型双重误判成查群成员
 
 ### 现象

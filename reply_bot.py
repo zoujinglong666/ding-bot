@@ -2580,6 +2580,42 @@ async def _send_turn_answer(chat_id: str, answer: str, question: str,
     return sent
 
 
+# 会被「名单/档案类」确定性 handler 抢答的意图：当问题其实是查群聊内容时，
+# 这些 handler 会给出成员/职位列表而非原文取证，必须被取证门禁拦下。
+_ROSTER_HANDLER_INTENTS = frozenset({
+    "group_members", "whole_org", "dept_members", "role_members",
+    "executives", "person_profile", "self_attribute", "leader", "contact_info",
+})
+
+
+def grounding_intent_override(question: str, intent: dict) -> bool:
+    """取证裁决点是否应接管：内容型问题(transcript)被塞进名单类意图 → True。
+
+    模型可能把「谁吃过鱼」「回顾聊了什么」塞进 group_members + list_group_members，
+    确定性 handler 会直接答成员列表（错题）。这里以 chat_evidence_need 的唯一裁决
+    为准：内容型问题必须走群聊原文取证，不能被名单 handler 抢答。
+    纯计数(谁发言最多)/通讯录事实(查职位)不是 transcript，返回 False 不干预。
+    """
+    label = str((intent or {}).get("intent") or "")
+    if label not in _ROSTER_HANDLER_INTENTS:
+        return False
+    return chat_evidence_need(question, intent or {}).mode == "transcript"
+
+
+def _apply_grounding_override(question: str, intent: dict) -> dict:
+    """取证门禁命中时把塞错的名单意图改写为 knowledge（无确定性 handler），
+    从而 fallthrough 到 answer_with_tools 的群聊取证链路；并打标记供 hint 使用。
+    未命中原样返回，不触碰正常意图。
+    """
+    if not grounding_intent_override(question, intent):
+        return intent
+    out = dict(intent or {})
+    out["_raw_intent_before_grounding"] = str(out.get("intent") or "")
+    out["intent"] = "knowledge"
+    out["_grounded_chat"] = True
+    return out
+
+
 def _intent_actionable(intent: dict, question: str = "") -> bool:
     """字面意思已经可执行：有 plan 且有动作/领域槽位，无需任何澄清。
 
@@ -7450,6 +7486,13 @@ async def _handle_event_impl(evt: dict, question: str):
         if chat_answer:
             await reply_with_history(chat_answer, 'CHAT-EVIDENCE-FALLBACK')
             return
+    # 取证门禁（唯一裁决 = chat_evidence_need）：内容型问题被模型塞进名单类意图时，
+    # 不让确定性 handler 答成员列表，改写为 knowledge 走群聊原文取证。
+    # 「没查到」由下游证据门禁如实说明，不编造、不用名单冒充答案。
+    before_grounding = str(intent.get("intent") or "")
+    intent = _apply_grounding_override(question, intent)
+    if intent.get("_grounded_chat"):
+        print(f"[GROUND] 取证门禁接管 {before_grounding}->knowledge: {question[:40]}")
     tag, answer = await dispatch_intent(intent, chat_id, sender, question, sender_id, deadline, admin)
     if answer:
         answer = await ensure_answer_complete(
@@ -7459,6 +7502,12 @@ async def _handle_event_impl(evt: dict, question: str):
     intent_hint = ""
     if intent.get("goal"):
         intent_hint = f"{intent['goal']}；期望输出形态：{intent.get('answer_shape', 'text')}"
+    if intent.get("_grounded_chat"):
+        # 取证门禁命中：必须基于 search_chat 返回的原文回答；查不到就如实说没查到，
+        # 绝不用群成员名单/通讯录冒充（这正是用户要的"没查到就说没查到"）。
+        intent_hint += ("\n本轮是查群聊原文的内容型问题：必须调用 search_chat/read_message_thread "
+                        "拿真实发言，依据原文回答；没有相关发言就如实说「群里没查到相关记录」，"
+                        "禁止用成员名单或通讯录信息代替。")
     RUNTIME_CONSTRAINTS.add(chat_id, sender, question)
     constraint_text = RUNTIME_CONSTRAINTS.text(chat_id, sender)
     if constraint_text:
