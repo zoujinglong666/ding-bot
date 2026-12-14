@@ -2596,7 +2596,10 @@ def _intent_actionable(intent: dict, question: str = "") -> bool:
     if actionable:
         return True
     need = chat_evidence_need(question, intent)
-    return need.mode == "transcript" and bool(need.target)
+    # transcript = 裁决点已确认是「按群聊内容找人/取证」的明确诉求。
+    # 泛指问法（「谁吃过鱼」「谁用过这工具」）没有具体人名 target，但诉求同样
+    # 明确——应搜全部近期消息取证，不该反问「找哪位」（2026-12-14 事故）。
+    return need.mode == "transcript"
 
 
 async def route_clarify_flow(evt: dict, question: str, candidates: list[str],

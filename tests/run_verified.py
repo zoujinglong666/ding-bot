@@ -1743,6 +1743,10 @@ def _d_chat_evidence_need_matrix() -> str:
         ("根据陈潘群发言 给他写一首骚体诗", "transcript", "陈潘"),
         ("送一首打油诗给福彬 要有陶渊明的风范", "transcript", "赖福彬"),
         ("今天谁发言最多", "count", ""),
+        # 按群聊内容找某人：动词不限于"说/提/发"，吃/用/去/买等一般动词同样是要查原话
+        ("你还记得群里哪位成员谁吃过鱼吗", "transcript", ""),
+        ("群里谁用过这个工具", "transcript", ""),
+        ("谁去过北京", "transcript", ""),
     ]
     bad = []
     for question, mode, target in cases:
@@ -2183,6 +2187,16 @@ def _golden_memory_write_guard_at_store() -> str:
         finally:
             store.close()
     return f"blocked={blocked} ok={ok}"
+
+
+def _golden_chat_evidence_actionable_no_target() -> str:
+    """P2 黄金：按群聊内容找人的泛指问题（transcript 无具体人名）不应弹澄清。"""
+    intent = {"intent": "knowledge", "slots": {}, "plan": []}
+    q = "你还记得群里哪位成员谁吃过鱼吗"
+    actionable = reply_bot._intent_actionable(intent, q)
+    from tool_evidence import chat_evidence_need
+    need = chat_evidence_need(q, intent)
+    return f"mode={need.mode} target={need.target!r} actionable={actionable}"
 
 
 def _golden_turn_state_store() -> str:
@@ -3212,6 +3226,9 @@ def build_cases() -> list[Case]:
         C("plan_bounded_replan", "失败回灌重规划有硬上限",
           "attempts=['bad', 'retry1', 'retry2'] success=1",
           _golden_plan_bounded_replan, match="eq"),
+        C("chat_evidence_actionable_no_target", "泛指群员取证问题不弹澄清卡",
+          "mode=transcript target='' actionable=True",
+          _golden_chat_evidence_actionable_no_target, match="eq"),
         C("turn_state_store", "跨轮状态 sqlite 多实例共享且可清理",
           "visible=True cleared=True", _golden_turn_state_store, match="eq"),
         C("leave_draft_persisted", "请假草稿落 sqlite 跨轮状态库",

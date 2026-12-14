@@ -1126,6 +1126,51 @@ prompt 的「仅管理员」文案。
 
 ---
 
+## 坑 15：「谁吃过鱼」被向量/模型双重误判成查群成员
+
+### 现象
+「你还记得群里哪位成员谁吃过鱼吗」→ 答成群成员列表（本群…成员4人机器人5个）。
+用户质疑："为什么还是答错 还是走入了向量层"。
+
+### 日志证据（14:43）
+```
+98482 [ROUTE] 向量准入拦截(vector_low_confidence) intent=group_members score=0.6521
+              → 向量层这次已被正确拦下（我们的门禁生效）
+98484 [INTENT] source=llm intent=group_members conf=0.6 goal=查群成员吃鱼情况
+              → 是意图大模型自己也判成了 group_members
+98488 [REPLY][GROUP-MEMBERS] → 答群成员列表
+```
+
+### 根因（三层，都不是向量门禁的锅）
+1. **意图模型**：exemplar 里没有任何「按群聊内容找人」示例（谁说过/做过X），
+   模型把「群里…谁…吃过」按字面归到 group_members；
+2. **取证裁决点**：`_CHAT_EVIDENCE_Q_RE` 只枚举「说/提/发/讲/聊」动词，
+   「吃/用/去/买」等一般动词不匹配 → `chat_evidence_need` 返回 `none`；
+3. **澄清门控**：`_intent_actionable` 的取证例外要求 `need.target` 非空，
+   泛指问法（无具体人名）target 为空 → `actionable=False` → 弹澄清卡反问"找哪位"。
+
+### 修法
+1. `intent_exemplars.knowledge` 补「谁说过这个/谁吃过鱼/谁用过工具/谁去过北京」等代表问法
+   ——动词不可枚举，用几条代表让模型学会归到取证域（实测模型改判 `knowledge`，conf 0.6→commit）；
+2. `_CHAT_EVIDENCE_Q_RE` 用**通用结构**「谁 + 任意动词 + 过/了 + 名词」替代动词白名单，
+   不再枚举每个动词（这是唯一裁决点，扩展它才是正确归属）；
+3. `_intent_actionable`：`need.mode == transcript` 即判定可执行，不再要求 target 非空——
+   泛指"群里谁"也是明确取证诉求，搜全部近期消息即可，不该反问。
+
+### 黄金用例
+- `d_chat_evidence_need` 扩展三条泛指问法（吃过鱼/用过工具/去过北京）→ transcript；
+- `chat_evidence_actionable_no_target`：transcript + 空 target → actionable=True。
+
+### 端到端（纯函数调用，未发消息）
+`intent=knowledge / need_clarify=False / actionable=True / evidence=transcript` 三层全对。
+
+### 教训
+**"谁 + 动词 + 过"是结构，不是动词白名单**。枚举动词永远漏（吃/用/去/买…），
+用结构匹配 + few-shot 代表问法才是真智能。另外泛指问法 target 为空≠诉求不明确，
+别把"没有具体人名"误当成"需要澄清"。
+
+---
+
 ## 坑 14：「艾特群里每个人」被当成空话，真 at 没被触发
 
 ### 现象
