@@ -712,6 +712,25 @@ def _admission_gate_matrix() -> str:
     return f"mismatch={len(bad)} {bad}"
 
 
+def _golden_multi_subquestions_upgrade() -> str:
+    """P2 黄金：模型拆出多条 sub_questions 时升级 multi_task，不漏答第二问。"""
+    import agent_intent
+    from agent_core.intent_layer import resolve_intent_decision
+
+    question = "群里有几个机器人？根据他们的名字猜一下他们的性别和用途"
+    raw = {"intent": "group_members", "source": "llm", "confidence": 0.8,
+           "goal": "查群内机器人数量", "slots": {},
+           "sub_questions": [
+               {"text": "群里有几个机器人", "answer_type": "count"},
+               {"text": "根据他们的名字猜一下他们的性别和用途", "answer_type": "text"},
+           ]}
+    normalized = agent_intent._normalize_intent_result(
+        raw, {"intent": "general"}, question)
+    d = resolve_intent_decision(question, normalized)
+    tasks = (d.repaired_slots or {}).get("subtasks") or []
+    return f"intent={d.intent} tasks={len(tasks)}"
+
+
 def _golden_low_confidence_vector_defers() -> str:
     """P2 黄金：向量低置信/歧义命中必须交回意图大模型，高置信仍保留快路径。"""
     from agent_core.intent_admission import check
@@ -3188,6 +3207,8 @@ def build_cases() -> list[Case]:
         C("admission_gate_matrix", "P0 黄金：向量准入层保留正常命中、拦下冲突召回",
           "mismatch=0 []", _admission_gate_matrix, match="eq",
           repro="高置信 speaker_stats 应放行；通知句误召回 group_members 与外部话题应 defer"),
+        C("multi_subquestions_upgrade", "多条 sub_questions 升级 multi_task，不漏答第二问",
+          "intent=multi_task tasks=2", _golden_multi_subquestions_upgrade, match="eq"),
         C("low_confidence_vector_defers", "向量低置信/歧义命中交回模型，高置信保留快路径",
           "low=defer narrow=defer high=allow", _golden_low_confidence_vector_defers, match="eq"),
         C("vector_defers_content_questions", "D 类黄金：总结/按群发言创作必须交回意图模型",

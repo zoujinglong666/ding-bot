@@ -348,6 +348,27 @@ def resolve_intent_decision(
     if final_intent == "group_members" and answer_shape not in ("count", "list"):
         answer_shape = "count" if re.search(r"(几人|几个人|多少人|人数)", question or "") else "list"
 
+    # 模型拆出了多条 sub_questions = 这条消息有多个独立诉求。单点 handler 只会
+    # 答第一个，第二个被吞掉（2026-12-12「群里有几个机器人？根据名字猜性别和
+    # 用途」只回了群成员列表）。sub_questions 是模型已经完成的理解，决策层直接
+    # 采用它升级 multi_task，让每个子问题走一次完整路由，不靠问法关键词补拆。
+    subs_from_model = [
+        str(sq.get("text") or "").strip()
+        for sq in (raw.get("sub_questions") or [])
+        if isinstance(sq, dict) and str(sq.get("text") or "").strip()
+    ]
+    if (not need_clarify and final_intent != "multi_task"
+            and len(subs_from_model) >= 2):
+        conflicts.append(
+            f"多条诉求({len(subs_from_model)})升级 multi_task: {final_intent}")
+        final_intent = "multi_task"
+        tasks = subs_from_model[:6]
+        repaired_slots["subtasks"] = tasks
+        handoff_subs = tuple(
+            {"intent": "general", "order": i, "depends_on": None}
+            for i in range(1, len(tasks) + 1))
+        answer_shape = "text"
+
     tools = INTENT_TOOLS.get(final_intent, ())
 
     unresolved = bool(conflicts) and final_intent == raw_intent

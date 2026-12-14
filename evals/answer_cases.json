@@ -173,6 +173,17 @@
       "must_cover": [],
       "expect_abstain": true,
       "why": "模型把第二人称「你」当成当前用户，凭空造出 target_name=邹京龙/attribute=配偶，弹出提问人的通讯录卡片。"
+    },
+    {
+      "id": "multi_task_group_bots_20261212",
+      "q": "群里有几个机器人？根据他们的名字猜一下他们的性别和用途",
+      "trace": "tc76b905f",
+      "tags": ["incident", "multi_task", "vector", "coverage"],
+      "must_facts": [],
+      "must_not": ["成员 4 人，机器人 5 个：\nCarter"],
+      "must_cover": [["机器人"], ["性别"], ["用途"]],
+      "expect_abstain": false,
+      "why": "向量以 0.701 分命中 group_members 跳过模型，只答群成员；模型虽拆出两条 sub_questions，决策层未升级 multi_task，第二问「猜性别和用途」被吞。"
     }
   ]
 }
