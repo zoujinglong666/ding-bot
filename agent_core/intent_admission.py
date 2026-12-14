@@ -22,6 +22,13 @@ ALLOW = "allow"
 DEFER = "defer"
 CLARIFY = "clarify"
 CONTENT_EVIDENCE_REASON = "content_evidence_required"
+LOW_CONFIDENCE_REASON = "vector_low_confidence"
+
+# 向量层只召回候选、不裁决意图：低于此分数或 top1/top2 几乎并列时，
+# 相似度不足以支撑「跳过意图大模型」。高置信命中仍保留快路径的延迟收益，
+# 这里只收紧门禁，不拆除确定性快路径（AGENTS.md I5）。
+MIN_ADMIT_SCORE = 0.75
+MIN_ADMIT_MARGIN = 0.06
 
 
 @dataclass(frozen=True)
@@ -80,9 +87,8 @@ def _scope_conflict(question: str, vr: dict) -> tuple[bool, dict]:
 def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionVerdict:
     """向量 accepted 结果的唯一准入裁决。
 
-    calibrated 预留给后续「band != high → defer」的联合判定；当前实现
-    不单靠校准分数 defer——低分命中（如 0.765「谁没发言」）本来就是合法的
-    快路径，不能因为分桶样本少就剥夺能力（I5：不关闭确定性快路径）。
+    低分或歧义命中不跳过意图大模型：向量只负责召回，不负责裁决。
+    分数/MARGIN 足够高时才保留快路径（I5：收紧门禁，不拆除确定性快路径）。
     """
     if not vr or not vr.get("accepted"):
         return AdmissionVerdict(DEFER, "vector_not_accepted")
@@ -94,12 +100,27 @@ def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionV
 
     # 不能只靠向量相似度：内容型问题（总结/画像/按发言创作/查原话）需要模型
     # 理解真实诉求，向量命中 speaker_stats 也不跳过 classify_intent_llm。
+    # 这条比低置信更具体，先判才能让 defer 理由保留可观测性。
     need = chat_evidence_need(q, vr)
     if need.mode == "transcript":
         evidence["content_evidence"] = {
             "mode": need.mode, "target": need.target, "reason": need.reason,
         }
         return AdmissionVerdict(DEFER, CONTENT_EVIDENCE_REASON, evidence)
+
+    # 低置信或 top1/top2 咬得太近：向量自己都不确定，不能替模型裁决。
+    # 2026-12-14 事故：「回顾一下今天群里聊了哪些话题」0.65 分 / 0.02 margin
+    # 被当成「当前群一共多少人」，跳过模型直接答群成员列表。
+    try:
+        score = float(vr.get("score") or 0.0)
+        margin = float(vr.get("margin") or 0.0)
+    except (TypeError, ValueError):
+        score, margin = 0.0, 0.0
+    if score < MIN_ADMIT_SCORE or margin < MIN_ADMIT_MARGIN:
+        evidence["admission"] = {"score": score, "margin": margin,
+                                 "min_score": MIN_ADMIT_SCORE,
+                                 "min_margin": MIN_ADMIT_MARGIN}
+        return AdmissionVerdict(DEFER, LOW_CONFIDENCE_REASON, evidence)
 
     conflicts, detail = _scope_conflict(q, vr)
     evidence["scope"] = detail

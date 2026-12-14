@@ -712,6 +712,25 @@ def _admission_gate_matrix() -> str:
     return f"mismatch={len(bad)} {bad}"
 
 
+def _golden_low_confidence_vector_defers() -> str:
+    """P2 黄金：向量低置信/歧义命中必须交回意图大模型，高置信仍保留快路径。"""
+    from agent_core.intent_admission import check
+
+    def vr(intent: str, score: float, margin: float, example: str) -> dict:
+        return {"intent": intent, "score": score, "margin": margin,
+                "neg_margin": 0.1, "matched_example": example,
+                "accepted": True, "candidates": [], "reason": "accepted"}
+
+    # 真实事故：0.65 分、0.0228 margin「回顾…聊了哪些话题」被当成"当前群一共多少人"
+    low = check("回顾一下今天群里聊了哪些话题",
+                vr("group_members", 0.6501, 0.0228, "当前群一共多少人")).action
+    narrow = check("群里几个人",
+                   vr("group_members", 0.701, 0.05, "群里几个人")).action
+    high = check("群里几个人",
+                 vr("group_members", 1.0, 0.3, "群里几个人")).action
+    return f"low={low} narrow={narrow} high={high}"
+
+
 def _vector_defers_content_questions() -> str:
     """D 类黄金：需要群发言内容的问句不得被向量层跳过意图模型。"""
     from agent_core.intent_admission import check
@@ -3169,6 +3188,8 @@ def build_cases() -> list[Case]:
         C("admission_gate_matrix", "P0 黄金：向量准入层保留正常命中、拦下冲突召回",
           "mismatch=0 []", _admission_gate_matrix, match="eq",
           repro="高置信 speaker_stats 应放行；通知句误召回 group_members 与外部话题应 defer"),
+        C("low_confidence_vector_defers", "向量低置信/歧义命中交回模型，高置信保留快路径",
+          "low=defer narrow=defer high=allow", _golden_low_confidence_vector_defers, match="eq"),
         C("vector_defers_content_questions", "D 类黄金：总结/按群发言创作必须交回意图模型",
           "mismatch=0 []", _vector_defers_content_questions, match="eq",
           repro="向量层把「总结一下群里的发言」「总结陈潘的发言」当成 speaker_stats 直接放行，跳过意图模型"),
