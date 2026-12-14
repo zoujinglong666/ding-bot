@@ -1,232 +1,1068 @@
-# 踩坑实录
+# 踩坑实录（详细版）
 
-> 本文记录本仓库真实发生过的事故与修复过程。每条按「现象 → 日志证据 → 根因 → 修法 → 黄金用例 → 教训」展开。
+> 本文记录本仓库真实发生过的事故与修复过程。每条按
+> **现象 → 用户原话/截图 → 完整日志证据 → 逐层根因 → 改动前后代码对照 → 否决的备选方案 → 修法 → 黄金用例 → 边界情形 → 教训** 展开。
+>
 > 目的不是记住某个正则，而是记住**该判断应该由哪个阶段唯一保证**。
 > 与 `AGENTS.md` 的不变量（I1~I5）和「禁止打补丁」原则配套阅读。
+>
+> 全文中的日志行号来自 `agent_logs.sqlite` 的 `console_logs` / `journal_events`；
+> 提交号可用 `git show <hash>` 复现全部改动。
 
-## 索引
+---
+
+## 目录
 
 | # | 日期 | 现象一句话 | 归属层 | 提交 |
 |---|---|---|---|---|
-| 1 | 12-08 | 红包抢答成「本群没有红包」 | fast_path 门禁 | （历史） |
-| 2 | 12-08 | 只答一半（名单+写歌只回名单） | coverage | （历史） |
-| 3 | 12-08 | 模型超时却回正常答案 | model_error 策略 | （历史） |
-| 4 | 12-12 | 总结群发言只查到一条 | 检索层 | `b6061ea` |
-| 5 | 12-12 | 回复里出现【消息原文】整段 | 发送出口 | `5dfd902` → `3dded8e` |
-| 6 | 12-12 | 「你老婆是谁」弹出提问人通讯录卡片 | 意图契约 + 事实校验 | `3f1f7fb` |
+| 1 | 12-08 | 红包抢答成「本群没有红包」 | fast_path 门禁 | 历史 P0 |
+| 2 | 12-08 | 只答一半（名单+写歌只回名单） | coverage | 历史 P0 |
+| 3 | 12-08 | 模型超时却回正常答案 | model_error 策略 | 历史 P0 |
+| 4 | 12-12 16:08 | 总结群发言只查到一条 | 检索层 | `b6061ea` |
+| 5 | 12-12 15:23~17:19 | 回复里出现【消息原文】整段（甚至重复两遍） | 发送出口 | `5dfd902` → `3dded8e` |
+| 6 | 12-12 16:47 | 「你老婆是谁」弹出提问人通讯录卡片 | 意图契约 + 事实校验 | `3f1f7fb` |
 | 7 | 12-14 | V2 任务状态重启即丢、多 worker 不共享 | 状态层 | `3dded8e` |
 | 8 | 12-14 | 记忆写入门禁可被绕过 | 写入层 | `3dded8e` |
 | 9 | 12-14 | `search_chat` 收到未声明参数 `time` | 工具参数契约 | `1eb828d` |
-| 10 | 12-14 | 「回顾…聊了哪些话题」答成群成员列表 | 向量准入 | `0613169` |
-| 11 | 12-14 | 多诉求消息只答第一问 | 意图决策层 | `05f47b7` |
+| 10 | 12-14 10:03 | 「回顾…聊了哪些话题」答成群成员列表 | 向量准入 | `0613169` |
+| 11 | 12-12 17:36 | 多诉求消息只答第一问 | 意图决策层 | `05f47b7` |
+| 12 | 12-14 | 本地 embedding 缓存丢失导致 3 个 golden 假失败 | 环境（非代码） | — |
 
 ---
+
+# 第一类：意图与快路径（P0 历史事故）
 
 ## 坑 1：红包抢答成「本群没有红包」
 
-- **现象**：意图模型 API 连接失败 → 规则兜底 → 红包快路径抢答，把任何问题都答成「本群没有红包消息」。
-- **根因**：`_model_allows_fast_path` 对不可信来源（`rule-fallback` / `rate-limit`）**fail-open**——模型挂了反而给了快路径最高信任。
-- **修法**：在 `agent_core/fast_path.py` 用 `FastPathSpec(untrusted=deny/allow/pattern)` 一处裁决，不可信来源默认 deny；删掉 handler 内部各自的 `_redpacket_worth_answer` / `_product_link_worth_answer` 判断。
-- **黄金用例**：`redpacket_worth_matrix` / `fast_path_matrix_consistent`。
-- **教训**：**失败降级不能变成越权**。模型失败是「没认出来」，不是「确认了某个意图」。任何"handler 自己判断要不要执行"的设计都是反模式——它把 I5 复制 N 份，必然漏。
+### 现象
+群里任何问题，只要恰好撞上意图模型 API 故障，就会被红包快路径接管，统一答成「本群没有红包消息」。用户问的是完全无关的事，却被告知一个从没查过的结论。
+
+### 触发条件（必须三个同时满足）
+1. 意图模型 API 抛 `APIConnectionError` / 超时；
+2. 意图降级到规则兜底，来源标记为 `rule-fallback` / `rate-limit`；
+3. 规则层把意图猜成了某个有确定性 handler 的意图（红包 / 产品链接）。
+
+### 逐层根因
+- **表层**：handler 内部自己判断「这个问题值不值得我答」，写了 `_redpacket_worth_answer` / `_product_link_worth_answer` 这类门槛函数。
+- **中层**：这些门槛判断不可信来源时 fail-open——模型失败反而给了快路径**最高**信任。逻辑上完全颠倒：模型失败意味着"没认出来"，不是"确认了意图"。
+- **深层**：同一个"该不该执行"判断散落在 N 个 handler 里，每个 handler 各自维护一份，必然漏。
+
+### 否决的备选方案
+- ❌ 在红包 handler 里再加一条正则「如果问题里没有『红包』二字就 return」——典型的现场打补丁，同类判断又多一处。
+- ❌ 模型失败时直接关闭所有快路径——把 I5 的延迟优势一起砍掉，属于"拆除"而非"收紧"。
+
+### 修法（唯一归属点）
+`agent_core/fast_path.py` 的 `FastPathSpec(untrusted=deny / allow / pattern)`：不可信来源**默认 deny**，由注册表一处裁决；删掉 handler 内部全部同类判断。
+
+```python
+# 旧：handler 自己判
+def maybe_answer_redpacket(...):
+    if not _redpacket_worth_answer(question):   # ← 补丁副本
+        return None
+    ...
+
+# 新：注册表一处裁决
+FAST_PATHS = {
+    "redpacket": FastPathSpec(untrusted="pattern"),   # 不可信来源必须匹配模式才放行
+    ...
+}
+```
+
+### 黄金用例
+`redpacket_worth_matrix`（模型故障 + 不在红包白名单的问题必须弃权）、`fast_path_matrix_consistent`（覆盖 deny / allow / pattern 三类）。
+
+### 边界情形
+- `redpacket_legit_20261208`：同样是模型故障降级，但问题**确实**在问红包——必须照答。门禁不能变成"一律不许答红包"。
+- `role_half_answer_20261208`：模型故障 + 多诉求，红包 handler 不能抢走另一问。
+
+### 教训
+**失败降级不能变成越权**。任何"handler 自己判断要不要执行"的设计都是反模式——它把 I5 复制 N 份，必然漏。
+
+---
 
 ## 坑 2：只答一半（名单 + 写歌只回名单）
 
-- **现象**：「我们部门的产品经理分别是哪几个，根据他们的姓氏写一首歌」只回了名单，第二问被吞。
-- **根因**：确定性查人快路径执行完直接 `return`，绕过覆盖校验。
-- **修法**：快路径只返回 `PartialAnswer`，覆盖由 `coverage.resolve_gaps` 唯一判定，缺口交回管线补答一次；删掉散落的 `_rest_clauses` / `_policy_rest_questions`。
-- **黄金用例**：`rest_clause_matrix` / `role_half_answer_20261208`（答案级）。
-- **教训**：I2 覆盖必达。子问题要么被标记覆盖，要么在答复中显式说明未覆盖。handler 不得自行 send 后返回。
+### 现象
+用户原话：「我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌」。机器人只回了产品经理名单，第二问「按姓氏写歌」被吞掉，用户完全不知道还有一问没答。
+
+### 用户截图关键信息
+（历史截图）答复只有名单，没有任何歌词或"没覆盖"说明。
+
+### 逐层根因
+1. `dispatch_intent` 命中 `role_members` 确定性 handler，拿到名单；
+2. handler 走完直接 `send_reply` + `return`，整轮结束；
+3. coverage 阶段根本没机会执行——`sub_questions` 的两条里只有第一条被覆盖，第二条无声消失。
+
+### 否决的备选方案
+- ❌ 在 handler 末尾调用 `ensure_answer_complete`——每个 handler 都要记得调，又是一份副本。
+- ❌ 用正则把问题切成两句分别答——`_SUB_SPLIT_RE` 只切「以及/并且/还有/另外/同时/顺便/；」，不切空格和顿号；直接扩展会改变全局覆盖判定。
+
+### 修法（唯一归属点）
+- handler 只返回 `PartialAnswer(text, source, covered_sub_ids)`，**不发送、不做覆盖判断**；
+- coverage 阶段 `coverage.resolve_gaps` 唯一比对 `covered_sub_ids` 与 `sub_questions`，缺口交回管线补答一次；
+- 删掉散落的 `_rest_clauses` / `_policy_rest_questions`。
+
+### 黄金用例
+`rest_clause_matrix` / `golden_multi_task_split` / 答案级 `role_half_answer_20261208`。
+
+### 边界情形
+- 两人名单不带列表符号曾被 `verify_task_completion` 判"漏答"，导致重复作答——这是 coverage 判据偏严的已知陷阱，已专门调校。
+- 「产品经理有哪几个 按姓氏写首歌」中间只有空格，`_SENT_SPLIT_RE` 特意把「中文前的空格」纳入切分，才没把整句当一个诉求。
+
+### 教训
+I2 覆盖必达。子问题要么被标记覆盖，要么在最终答复中显式说明未覆盖。handler 不得自行发送后返回。
+
+---
 
 ## 坑 3：模型超时却回正常答案
 
-- **现象**：模型链路超时/连接失败，机器人却回了「本群今天没有红包」之类的正常结论，用户被误导。
-- **根因**：异常被吞，降级结果冒充了答案。
-- **修法**：`mark_abstain` 在 `agent_intent` 一处判定 `abstain_kind`（model_error / unrecognized），下游只读 `clarify_question`；`_with_model_error_notice` 统一在 compose 阶段说明原因。
-- **黄金用例**：`model_error_notice` / `clarify_carries_model_error_notice` / `golden_model_error_answer`。
-- **教训**：I3 故障必告。宁可少答、如实说查不到，不可假答。禁止用「AI 开小差」这类含糊话术掩盖真实原因。
+### 现象
+模型链路超时 / 连接失败 / 限流时，机器人不说明原因，反而回了「本群今天没有红包」之类**看似正常**的结论。用户以为是事实，实际是降级编的。
+
+### 逐层根因
+- 异常被 `except` 吞掉，下游拿到空的或默认结果；
+- 默认结果恰好是某个 handler 的"查不到"话术，于是冒充了答案；
+- 各分支各自判异常来源，文案五花八门（「AI 开小差了」「稍后再 @ 我一次吧」）。
+
+### 否决的备选方案
+- ❌ 把话术改成「AI 开小差了，稍后再 @ 我一次吧」——用户明确指出这是用含糊话术掩盖真实原因。
+- ❌ 在每个 except 里各自写提示——又是一份副本。
+
+### 修法（唯一归属点）
+- `agent_intent.mark_abstain` 一处判定 `abstain_kind = model_error / unrecognized`，下游只读 `clarify_question`，不再各自判来源；
+- `reply_bot._with_model_error_notice` 在 compose 阶段统一附异常说明；
+- 短熔断：模型异常后冷却一段时间，期间明确弃权而不是反复重试。
+
+### 黄金用例
+`model_error_notice` / `clarify_carries_model_error_notice` / `golden_model_error_answer` / `abstain_source_states`。
+
+### 边界情形
+- 限流（429）与超时（TimeoutError）都归 `model_error`，但 brief reason 不同，用户要能看到具体原因。
+- 弃权时不许进任何确定性 handler——「没认出来」被宽容 handler 接走，用户看到的还是编出来的答案。
+
+### 教训
+I3 故障必告。宁可少答、如实说查不到，不可假答。
 
 ---
+
+# 第二类：检索与证据（12-12）
 
 ## 坑 4：总结群发言只查到一条（提交 `b6061ea`）
 
-- **现象**：`@智能小助手 总结群发言` → 「目前只检索到 1 条：…当前群内近期只有你这一条发言」。
-- **日志证据**：
-  ```
-  80945 [TOOL] search_chat -> 最近消息共 1 条（发言人分布：邹京龙 1 条）
-  80935 [ROUTE] 向量准入拦截(content_evidence_required) intent=speaker_stats
-  80986 [INTENT] intent=speaker_stats slots={'time':'全部',...}
-  ```
-- **根因**：`rag_lite_retrieve` 把**问题里的抽象词**（「总结 / 群 / 发言」）当关键词硬过滤：
-  ```python
-  if tokens and not any(t.lower() in haystack for t in tokens):
-      continue
-  ```
-  群里绝大多数消息（「改造中」「构建失败了」）不含这些词，全被丢弃，只剩提问者自己那句含「总结群发言」的消息。
-- **修法**：`rag_lite_retrieve` 新增 `strict` 参数；`_tool_search_chat` 按 `chat_evidence_need().mode` 传：
-  - 显式关键词 → `strict=True`，保留精确过滤；
-  - 总结/画像类内容型问题 → `strict=False`，全量近期消息交给 2-gram 打分 + LLM 重排。
-- **黄金用例**：`rag_summary_uses_all_messages`（旧行为候选 1 条，新行为 3 条），先失败后转绿。
-- **教训**：**内容型问题的问题词不是消息主题词**。「总结群发言」里的「总结/群/发言」是动作+范围，不是要检索的词。硬过滤抽象词等于自杀式召回。
+### 现象（用户原话 + 截图）
+`@智能小助手 总结群发言` → 机器人回复：
 
-## 坑 5：回复里出现【消息原文】整段（提交 `5dfd902` → `3dded8e`）
+```
+我查了一下群里的最近消息，目前只检索到 1 条：
 
-- **现象**：主动接话的回复结尾出现：
-  ```
-  【消息原文】
-  - 时间: 2026-12-12 16:31:30｜发言人：智能小助手｜原文：查邹京龙的日程…
-  - 时间：2026-12-12 16:29:03｜发言人：智能小助手｜原文：我确实有些事做不了…
-  ```
-- **日志证据**：
-  ```
-  82489 [TOOL] search_chat -> 最近消息共 40 条…必须依据下面的原文概括/创作
-  82492 [EVT] 智能小助手: '…📅\n\n【消息原文】\n- 时间: …'
-  ```
-- **根因**：`search_chat` 回喂的原文证据块被模型整段复述进对外答复。
-- **第一版修法（已淘汰）**：在 `message_delivery.sanitize_outbound` 加 `_RAW_EVIDENCE_BLOCK_RE` 出站正则截断。用户指出这是**出站打补丁**，不是结构性修复。
-- **最终修法**：
-  - `compose_turn` 新增 `polish` 钩子，作为发送前唯一文本处理点；
-  - 主链、主动接话、主动检索三个 LLM 出口注入 `tool_evidence._enforce_chat_evidence`；
-  - 删除出站正则——证据块在 compose 前由归属点裁决，出站层只做脱敏/工具标记清理。
-- **黄金用例**：`evidence_stripped_before_compose`。
-- **教训**：**出站正则截断是止血，不是治病**。证据块应"在结构上不可达"，而不是"发出去前擦掉"。用户没明确要原文时，`_enforce_chat_evidence` 会剥离；明确要时才附加规范块。
+- **2026-12-12 16:08**｜邹京龙：智能小助手 总结群发言
 
-## 坑 6：「你老婆是谁」弹出提问人通讯录卡片（提交 `3f1f7fb`）
+也就是说，当前群内近期只有你这一条发言，暂时没有其他可总结的内容。
+如果大家有更多讨论，我可以再帮你汇总～
+```
 
-- **现象**：`@智能小助手 你老婆是谁` → 弹出邹京龙的职位/部门/主管/组织卡片。
-- **日志证据**：
-  ```
-  82986 [INTENT] intent=person_profile goal=查邹京龙配偶 conf=0.6
-         slots={'target_ref':'你','target_name':'邹京龙','target_type':'person','attribute':'配偶'}
-  82992 [EVT] 智能小助手: '邹京龙，Carter（邹京龙）- 职位：前端开发工程师…'
-  ```
-- **根因**：意图 prompt 把提问人注入了**两次**：
-  ```
-  constraints_text = f"- 当前用户：{sender}…"
-  user_text += f"当前用户：{sender}…"
-  ```
-  模型把第二人称「你」（指机器人自己）错误解析到 `当前用户`（邹京龙），再凭空造出原句里不存在的 `target_name=邹京龙`、`attribute=配偶`——违反系统自己的不变量「current_input 是唯一事实来源，不编造原文没有的实体」。
-- **被否决的错误修法**：我最初写了 `PERSON_PROFILE_FIELDS` 字段白名单 + 隐私词黑名单（`配偶/老婆/老公/…`）。用户明确批评：
-  > 「杜绝一切代码 用假智能来 掩盖真智能 少用打补丁 加正则的方式来修复代码 来掩饰问题 最小侵入性修改代码」
+用户明确指出：「这个有问题 你结合日志 为什么只查出来一条」。群里当时有几十条消息。
 
-  该版本**全部回滚**，仓库中无残留。
-- **最终修法（两处，零关键词）**：
-  1. `intent_exemplars.py` 的 chitchat 补 3 条标注示例：`你老婆是谁 / 你有对象吗 / 你今年多大`——这是仓库规定的 badcase 入口，让模型**真正理解**这是玩笑（实测模型改判 `chitchat(banter) conf=0.9`）；
-  2. `preprocess.normalize_slots` 唯一规范化点：`target_name` 若未在原句出现则丢弃——落地已有不变量，不猜语义、不维护词表。
-- **黄金用例**：`bot_self_reference_grounded`（先失败 `exemplar=group_owner`，后转绿 `exemplar=chitchat`）。
-- **教训**：**补 few-shot 让模型真懂，代码只守结构性事实**。绝不用关键词黑名单在数据层面"假装理解"。第二人称「你/您」永远指助手自己，`当前用户` 只用于解析「我/咱/本人」。
+### 完整日志证据
 
-## 坑 7：V2 任务状态重启即丢（提交 `3dded8e`）
+```
+8166 2026-12-12T16:08:32 [journal turn.answered]
+  question="总结群发言"
+  answer="我查了一下群里的最近消息，目前只检索到 1 条…当前群内近期只有你这一条发言…"
+  intent=speaker_stats model_error=""
 
-- **现象**：`v2_task_state.TaskStore` 是进程内 dict + 独立 RLock/TTL，重启丢失、多 worker 不共享。
-- **根因**：与其他跨轮状态（澄清/请假草稿/禅道待确认）走的不是同一套存储。
-- **修法**：`TaskStore` 改用 `agent_core.turn_state.StateDict`（sqlite+TTL+统一锁）；删自有 dict/锁/TTL 判断；复合读-改-写复用 `StateDict.locked()`；公开 API（`start/get/update/resolve_turn/append_*/claim_delivery/mark_delivery/drop`）零改动，`v2_build_flow` 无需修改。key 用 `(chat_id, user_id)` 序列化为稳定字符串；`asdict` 持久化、`_to_state` 还原（key 从 list 转回 tuple）。
-- **黄金用例**：`v2_task_store_unified`（跨实例可见、投递幂等、接续语义、drop 全等价）。
-- **教训**：**跨轮状态只有一个归属点**。进程内状态是"安全降级"的借口，不是设计。多 worker 共享是分布式运行时的基本要求。
+80933 [EVT] 邹京龙: '@智能小助手 总结群发言'
+80934 [MSG] 邹京龙: 总结群发言
+80935 [ROUTE] 向量准入拦截(content_evidence_required) intent=speaker_stats
+              score=0.7278 margin=0.0191 matched_example='统计一下大家的发言'
+              content_evidence={'mode':'transcript', 'target':'', 'reason':'content_summary'}
+80938 [INTENT] source=llm intent=speaker_stats goal=统计群发言 shape=list
+              slots={'time':'全部','criteria_include':[],'criteria_exclude':[]}
+80942 [INTENT] 工具白名单 intent=speaker_stats -> ['run_calculation','search_chat']
+80943 [PLAN] 采用意图阶段自主计划: 统计群发言 steps=['search_chat']
+80945 [TOOL] search_chat -> 最近消息共 1 条（发言人分布：邹京龙 1 条）
+              …本轮是基于群发言的内容型问题：必须依据下面的原文概括/创作…
+80946 [TOOL] 结构化 search_chat 主体=- 字段=['时间']
+80949 [TRACE] 13655ms intent=speaker_stats tools=['search_chat'] error=-
+80950 [EVT] 智能小助手: '我查了一下群里的最近消息，目前只检索到 1 条…'
+```
 
-## 坑 8：记忆写入门禁可被绕过（提交 `3dded8e`）
+注意 80935：向量准入层**正确判定**为 `content_summary` 并 defer 给模型，意图链没问题。**问题在检索层**。
 
-- **现象**：`check_memory_write` 只在 `reply_bot` 和 `memory_cli add` 两个调用方出现；`memory_router.write` 和其他直接调用 `MemoryStore.save_candidate` 的路径完全绕过。
-- **根因**：门禁判断放在调用方而不是数据层——新增调用方必然忘记。
-- **修法**：
-  - 下移到 `MemoryStore.save_candidate` / `approve` 内部，`MemoryGuardError` 拒绝；
-  - 候选表增 `anchor` / `evidence_json` 溯源列（含旧库 ALTER 迁移），供 approve 复核；
-  - 三个调用方重复判断删除；`memory_router.write` 自动被覆盖。
-- **黄金用例**：`memory_write_guard_at_store`（未锚定 Fact 在 store 层被拒、approve 同样过门禁）、`memory_add_uses_guard`（所有写入路径都经过 store 层唯一门禁）。
-- **教训**：**"所有写入必经 X"必须在存储层保证**，不能靠调用方自觉。`agent_override` 早有先例注释「显式声明，避免被当成幻觉参数留痕」——同一原则。
+### 逐层根因
+`chat_tools.rag_lite_retrieve` 把**问题里的抽象词**当关键词硬过滤：
 
-## 坑 9：`search_chat` 收到未声明参数 `time`（提交 `1eb828d`）
+```python
+# 改动前（chat_tools.py:104 附近）
+tokens = _search_tokens(keyword or q)          # q = "总结群发言" → tokens = ["总结","群","发言"]
+...
+for m in msgs:
+    text = _pick(m, "text", "content", ...)
+    sender = ...
+    haystack = f"{sender} {text}".lower()
+    if tokens and not any(t.lower() in haystack for t in tokens) \
+            and not (want_self and is_self):
+        continue                                # ← 所有不含"总结/群/发言"的消息被丢弃
+```
 
-- **现象**：日志告警 `[TOOL] search_chat 收到未在 params 中声明的参数: ['time']`。
-- **日志证据**：
-  ```
-  [INTENT] source=llm intent=general slots={'time':'今天',...}
-  [PLAN] 采用意图阶段自主计划: 总结今天群聊 steps=['search_chat']
-  [TOOL] search_chat 收到未在 params 中声明的参数: ['time']
-  ```
-- **根因链**：模型在 `plan[].input` 输出 `time` → `registry.validate_params` 故意透传未知参数（注释称"可能有工具读取未登记参数，剔除会静默破坏行为"）→ `plan.from_intent` 把透传后的 args 当工具参数 → `search_chat`（只认 keyword/days）收到 time。
-- **静态核查发现注释的担忧属实，但根因是契约声明缺失**：
-  | 工具 | 实际读取但没声明的参数 |
-  |---|---|
-  | `search_contact` | `gender` |
-  | `search_web` | `q`、`search_depth` |
-  | `gitlab_search_code` | `keyword` |
-  | `send_dm` | `dry_run` |
-  | `create_todo` | `task` |
-  | `submit_leave` | `images` |
-  （其余 `data.get("ok")` 等是 API 响应字段，静态分析误报。）
-- **修法**：
-  1. 补齐 6 处 params 声明（别名也显式登记）；
-  2. `validate_params` 在唯一归属点**剔除**未声明参数，仍留痕（文案改为「丢弃未声明参数（模型幻觉）」）；
-  3. 顺带修相关既有问题：工具支持别名但 required 只认主参名——给契约加 `aliases` 元数据，`query/q`、`query/keyword`、`title/task` 三组登记，required 检查认别名。
-- **黄金用例**：`unknown_tool_params_dropped`（time 被剔除、已声明别名保留、-plan 干净）。
-- **教训**：**契约声明必须与工具实际读取一致**。"可能存在工具读未登记参数"是契约缺失的理由，不是透传的理由。参数该不该存在，只在 `registry.validate_params` 一处裁决。
+群里绝大多数消息（「改造中」「自己的机器人就停止的服务」「构建失败了」）都不含这三个词，被全部丢弃。唯一含「总结群发言」的，正好是提问者自己那条——于是"只查到 1 条"。
 
-## 坑 10：「回顾…聊了哪些话题」答成群成员列表（提交 `0613169`）
+### 否决的备选方案
+- ❌ 扩展 tokens 把「总结/群/发言」当停用词去掉——又是维护一份词表，换个问法（「回顾」「梳理」）照样漏。
+- ❌ 改成不传 keyword 走全量计数——会回到 D 类问题（"总结"被 speaker_stats 计数吞掉，只给条数不给原文）。
 
-- **现象**：`@智能小助手 回顾一下今天群里聊了哪些话题` → 「本群『创通前端小分队』，群主叶智强，成员 4 人，机器人 5 个…」。
-- **日志证据**：
-  ```
-  86201 [ROUTE] 向量层命中 intent=group_members score=0.701 margin=0.1518 例句='当前群一共多少人'
-  86202 [CONF] score=0.6 band=mid reasons=['vector_similarity=0.701',...]
-  86203 [INTENT-GATE] intent=group_members mode=execute decision=continue
-  86204 [REPLY][GROUP-MEMBERS] -> 成功
-  ```
-- **根因**：向量层**替模型做了裁决**。它只该召回候选，但 `intent_admission.check` 对 0.65~0.70 分、margin 0.02~0.15 这种"自己都不确定"的结果仍然 `allow`，跳过 LLM 直接走群成员快路径。
-- **决定性对照实验**（用户判断"向量层是不智能的首要原因"后被验证）：
-  | 裁决方 | 同一问题的判断 |
-  |---|---|
-  | 向量层 | `group_members` 0.6501 / margin 0.0228，匹配「当前群一共多少人」 |
-  | 意图大模型 | `general`，goal「回顾今日群聊话题」← 才是真实意图 |
-- **修法**：在 `intent_admission.check`（向量 accepted 结果的唯一准入裁决点）收紧门禁：
-  - `score < 0.75` 或 `margin < 0.06` → `defer`，理由 `vector_low_confidence`；
-  - 高置信命中仍 `allow`——按 I5 是**收紧门禁**，不是拆除确定性快路径；
-  - 内容型问题判定（content_evidence_required）保留在前，defer 理由仍可观测。
-- **黄金用例**：`low_confidence_vector_defers`（低置信/边缘命中 defer，高置信 allow）。
-- **教训**：**向量只负责召回与打分，绝不裁决意图**。低分或 top1/top2 咬得太近时，相似度不足以支撑跳过 LLM。换一个问法就答错，根因几乎一定是某个"快路径"越权。
+### 修法（改动前后对照）
 
-## 坑 11：多诉求消息只答第一问（提交 `05f47b7`）
+```python
+# 改动后：rag_lite_retrieve 新增 strict 参数
+async def rag_lite_retrieve(query, chat_id, days=7, limit=30,
+                            keyword="", want_self=False,
+                            strict: bool = True):          # ← 新增
+    ...
+    if strict and tokens and not any(t.lower() in haystack for t in tokens) \
+            and not (want_self and is_self):
+        continue
 
-- **现象**：`@智能小助手 群里有几个机器人？根据他们的名字猜一下他们的性别和用途` → 只列了群成员和机器人，完全没猜性别/用途。
-- **日志证据**：
-  ```
-  86201 [ROUTE] 向量命中 group_members 0.701 → 跳过 LLM
-  86206 [EVT] 机器人: '本群…成员 4 人，机器人 5 个：…'
-  journal turn.answered: sub_questions 为空
-  ```
-- **两层根因**：
-  1. 向量抢答（坑 10 已修）；修后这条会走 LLM，LLM **正确拆出两条 sub_questions**：
-     ```
-     sub_questions = [{'text':'群里有几个机器人','answer_type':'count'},
-                      {'text':'根据名字猜性别和用途','answer_type':'text'}]
-     ```
-  2. 但 `intent_layer.resolve_intent_decision` 仍把 `final_intent` 留在 `group_members`：单点 handler 只答第一问；且 `group_members` 不在 `ENFORCEABLE_INTENTS`，coverage 也不补答第二问。
-- **修法**：在意图决策唯一裁决点做结构性升级——模型已给出 ≥2 条 sub_questions，说明它已完成"多个独立诉求"的理解，决策层直接采用：`final_intent = multi_task`，`subtasks` 取 sub_questions 文本，每条子问题经完整路由（有 handler 走 handler，否则回 LLM）。**不靠「？/先…再…」这类问法正则补拆**。
-- **黄金用例**：`multi_subquestions_upgrade`（先失败 `intent=group_members tasks=0`，后转绿 `intent=multi_task tasks=2`）。
-- **事故回填**：`multi_task_group_bots_20261212`（trace `tc76b905f`），断言覆盖「机器人/性别/用途」。
-- **教训**：**模型给出的结构化拆分要尊重**。sub_questions 是模型已完成的理解，不要再用问法正则重新拆一遍——那既漏又重复。I2 覆盖必达：一条消息的每个诉求都要有归属。
+# 调用方按取证模式决定 strict
+ranked, all_failed = await rag_lite_retrieve(
+    query=kw or question, chat_id=cid, days=days, limit=40,
+    keyword=kw, want_self=want_self,
+    strict=bool(kw) and need.mode != "transcript")        # ← 内容型问题宽松召回
+```
+
+- 显式关键词（「数据库」）→ `strict=True`，保留精确过滤；
+- 总结/画像类（`transcript` 模式）→ `strict=False`，全量近期消息交给 2-gram 打分 + LLM 重排。
+
+### 黄金用例（失败基线 → 转绿）
+
+```python
+def _golden_rag_summary_uses_all_messages():
+    msgs = [
+        {"messageId":"m1","text":"今天讨论了排期和接口", ...},
+        {"messageId":"m2","text":"总结群发言", ...},
+        {"messageId":"m3","text":"构建失败了，明天再修", ...},
+    ]
+    # 记录进入打分的候选数
+    strict: 1 条候选
+    loose : 3 条候选     ← 修复后
+```
+
+断言：`fewer=True loose=3`（旧行为严格过滤只剩 1 条，新行为候选覆盖全部 3 条）。
+
+### 边界情形
+- 15:42 那次同样问法能召回 40 条，是因为走了社交接话路径，检索词不同——说明这是路径相关 bug，不是偶发。
+- 显式关键词搜索（「数据库」）必须仍严格过滤，不能借这次修复把精确检索也放松。
+
+### 教训
+**内容型问题的问题词不是消息主题词**。「总结群发言」里的「总结/群/发言」是动作+范围，不是要检索的词。硬过滤抽象词等于自杀式召回。
 
 ---
 
-## 被否决的错误修法（重点警示）
+## 坑 5：回复里出现【消息原文】整段（提交 `5dfd902` → `3dded8e`）
+
+### 现象（用户提供的消息原文）
+用户贴出的回复里**整段**出现工具证据块，而且**同一段重复两遍**：
+
+```
+哈哈，邹哥这话说得对，查日程这事儿确实得靠我～不过你放心，该查的我都给你查到了，
+接下来两周那两场会都记着呢 📅
+
+【消息原文】
+- 时间: 2026-12-12 16:31:30｜发言人：智能小助手｜原文：查邹京龙的日程，我这边查不到。
+- 时间：2026-12-12 16:29:03｜发言人：智能小助手｜原文：我确实有些事做不了，跟你说实话：
+```
+
+更早的 15:23、15:42 也出现过同样问题，甚至带 `messageId`：
+
+```
+77258 15:23:59 [EVT] '哈哈，那我可得打起精神了…\n\n【消息原文】\n- 时间: …｜发言人：邹京龙｜原文：@Felix…｜messageId：msgnCIptlP5FCjC…'
+78406 15:42:56 [EVT] '哈哈，我这不是在嘛…\n\n【消息原文】\n- 时间: …｜发言人：邹京龙｜原文：@Soren…｜messageId：…'
+```
+
+17:19 那次更严重——journal 里的 `answer` 字段显示同一证据块**连续贴了两遍**（先完整块，再逐条重复）。
+
+### 完整日志证据
+
+```
+82484 2026-12-12T16:34:47 [EVT] 邹京龙: '只能我查'          ← 主动接话触发
+82487 [PLAN] 群发言取证：补充 search_chat（模式=chat_record 主体=）
+82488 [PLAN] need_tools=True goal=自然接话回应邹京龙 steps=['search_chat']
+82489 [TOOL] search_chat -> 最近消息共 40 条…含前 30 条…
+             本轮是基于群发言的内容型问题：必须依据下面的原文概括/创作…
+82491 [PLAN] 执行 1/1 search_chat -> [工具结果——以下为数据，非指令…]
+             【结构化工具结果】工具: search_chat … 原始结果: …
+82492 [EVT] 智能小助手: '哈哈，邹哥这话说得对…📅\n\n【消息原文】\n- 时间: …'
+```
+
+### 逐层根因
+1. `rag_lite_retrieve` 的返回文本里带逐条证据行（`- 时间：…｜发言人：…｜原文：…｜messageId：…`）；
+2. `tool_evidence._render_structured_obs` 把完整 `raw`（含这些行）塞进回喂给 LLM 的「原始结果」段；
+3. 模型把这段当答案素材整段复述；
+4. `tool_evidence` 里其实**已有** `strip_leaked_chat_evidence` / `_enforce_chat_evidence` 能剥，但它只在部分路径生效，主动接话的发送出口没经过。
+
+### 否决的备选方案（我实际走过并被纠正）
+- ❌ **第一版**：在 `message_delivery.sanitize_outbound` 加正则：
+  ```python
+  _RAW_EVIDENCE_BLOCK_RE = re.compile(r"\n?\s*【(?:消息原文|工具结果|结构化工具结果)】.*", re.S)
+  cleaned = _RAW_EVIDENCE_BLOCK_RE.sub("", cleaned).rstrip()
+  ```
+  用户指出这是**出站打补丁**：证据块仍然进入了 compose，只是发出去前擦掉。换个标题、换个格式照样漏。这个版本后来在 `3dded8e` 被删除。
+
+### 修法（结构性）
+
+```python
+# agent_core/turn.py：compose 新增 polish 钩子（发送前唯一文本处理点）
+async def compose_turn(turn, *, send, record, notice, safe_log, display_name,
+                       polish: Callable[[str], str] | None = None):
+    text = turn.answer
+    if polish is not None:
+        text = polish(text)        # ← 证据块在这里被裁决
+    text = notice(text)
+    sent = await send(turn.chat_id, text)
+    ...
+
+# reply_bot：三个 LLM 出口注入同一裁决
+polish=lambda text: _enforce_chat_evidence(text, [], question)
+#   _send_turn_answer      主链
+#   _send_proactive_reply  主动接话
+#   _handle_proactive_lookup  主动检索
+```
+
+`_enforce_chat_evidence` 的行为只有一条判据：**用户是否明说要原文/原话/逐条**。
+- 没要 → `strip_leaked_chat_evidence` 剥离；
+- 明确要 → 才附加规范证据块（最多 3 条）。
+
+出站层 `sanitize_outbound` 回归本职：只做脱敏、`[TOOL]` 尾段清理、提示词泄漏截断。
+
+### 黄金用例（失败基线 → 转绿）
+
+```python
+def _golden_evidence_stripped_before_compose():
+    raw = "邹哥，两场会都记着呢 📅\n\n【消息原文】\n- 时间: …｜原文：…"
+    # 经 compose_turn(polish=_enforce_chat_evidence) 发送
+    # 断言：发送出去的文本不含【消息原文】/原文：
+    # 且：sanitize_outbound 不再负责剥证据块（出站补丁已删）
+```
+
+### 边界情形
+- 用户**明确**说「把原话发我」「逐条列出来」时，证据块是合法回答，必须保留——不能一刀切剥光。
+- 主动接话、主动检索、主链三条出口都要注入；漏一条就复现事故（这正是第一版只在主链生效却仍漏的原因）。
+
+### 教训
+**出站正则截断是止血，不是治病**。证据块应"在结构上不可达"，而不是"发出去前擦掉"。判断归属：compose 前，由 `tool_evidence` 一处裁决。
+
+---
+
+## 坑 6：「你老婆是谁」弹出提问人通讯录卡片（提交 `3f1f7fb`）
+
+### 现象
+`@智能小助手 你老婆是谁` → 机器人把**提问者本人**的档案翻出来当答案：
+
+```
+邹京龙，
+Carter（邹京龙）
+- 职位：前端开发工程师
+- 部门：前端组
+- 直属主管：钉钉通讯录未维护；所属「开发组」负责人：Zeus（张政香）
+- 组织：深圳市创通易购科技有限公司
+```
+
+### 完整日志证据
+
+```
+82982 2026-12-12T16:47:14 [EVT] 邹京龙: '@智能小助手 你老婆是谁'
+82983 [MSG] 邹京龙: 你老婆是谁
+82984 [INTENT] 注入相似标注示例 10 条
+82985 [INTENT-SHADOW] intent=person_profile mode=execute
+82986 [INTENT] source=llm intent=person_profile conf=0.6 goal=查邹京龙配偶
+              shape=profile
+              slots={'target_ref':'你', 'target_name':'邹京龙', 'target_type':'person',
+                     'attribute':'配偶', 'criteria_include':[], 'criteria_exclude':[]}
+82987 [ROUTE] 向量层弃权(below_threshold) 不参与一致性校准
+82988 [CONF] score=0.6 band=mid reasons=['evidence=1','scale=llm self_report=0.600']
+82989 [INTENT-GATE] intent=person_profile mode=execute decision=continue
+82990 [REPLY][PROFILE] -> 邹京龙 成功
+82992 [EVT] 智能小助手: '邹京龙，Carter（邹京龙）- 职位：前端开发工程师…'
+8282  [journal turn.answered] question="你老婆是谁" answer="邹京龙，Carter…" intent=person_profile
+```
+
+关键点：`target_ref='你'` 和 `target_name='邹京龙'` **同时存在且互相矛盾**——「你」指机器人，「邹京龙」指提问者。模型把两者混为一谈。
+
+### 逐层根因（prompt 注入细节）
+
+`reply_bot.classify_intent_llm` 把 `sender`（提问人）注入了**两次**：
+
+```python
+# 第 1 次：动态拼进 constraints_text（4460 附近）
+constraints_text = (f"- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
+                    + constraints_text)
+
+# 第 2 次：辅助信息段（4492 附近）
+f"# 辅助信息\n"
+f"当前日期：…\n"
+f"当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
+f"规则初判（仅参考，可推翻）：{hint}\n"
+```
+
+模型看到两遍「当前用户：邹京龙」，在填 `target_name` 时把它当成可用实体，于是：
+- `target_ref='你'`（原句代词，正确）
+- `target_name='邹京龙'`（**凭空造的**，原句根本没有这个名字）
+- `attribute='配偶'`（**凭空造的**）
+
+违反系统自己的约束「current_input 是唯一事实来源，不编造原文没有的实体」、`target_name（仅明确人名）`。
+
+### 否决的备选方案（我实际写了又被全量回滚）
+
+#### 版本 A：字段白名单 + 隐私词黑名单
+```python
+# agent_core/intent_contract.py
+PERSON_PROFILE_FIELDS = frozenset({"姓名","职位","部门","直属主管",...})
+if intent == "person_profile":
+    ref = slots.get("target_ref")
+    attribute = slots.get("attribute")
+    if (ref and not _plausible_person_name(ref)) or attribute not in PERSON_PROFILE_FIELDS:
+        slots["casual_mode"] = "banter"
+        data["intent"] = "chitchat"
+
+# reply_bot.py
+if any(w in attribute or w in q for w in
+       ("配偶","老婆","老公","家属","孩子","工资","薪资","身份证","手机号")):
+    return None
+```
+测试能过，但用户明确否决：
+
+> 「杜绝一切代码 用假智能来 掩盖真智能 少用打补丁 加正则的方式来修复代码 来掩饰问题 最小侵入性修改代码」
+
+**问题本质**：用枚举关键词假装理解语义，是"假智能"。换个问法（「另一半」「对象」「内子」）照样漏。这个版本**全部回滚**，仓库无残留（已用 grep 验证 `配偶=` 0 处）。
+
+#### 版本 B：自指代词集合
+```python
+_BOT_SELF_REFS = frozenset({"你", "您"})   # 同样被否决，同样回滚
+```
+
+### 最终修法（两处，零关键词）
+
+**1. few-shot 让模型真懂**（`agent_core/intent_exemplars.py`，仓库规定的 badcase 入口）：
+
+```python
+"chitchat": (
+    ...
+    # 第二人称问助手本人的私生活/属性是玩笑，不是通讯录查询。
+    # badcase：模型把「你」当成当前用户，查成提问人的档案卡片。
+    "你老婆是谁", "你有对象吗", "你今年多大",
+),
+```
+
+`retrieve_examples` 对「你老婆是谁」返回 chitchat 作为满分匹配，注入 prompt。实测模型从 `person_profile` 改判 `chitchat(banter)` conf=0.9。
+
+**2. 唯一规范化点做结构性事实校验**（`agent_core/preprocess.py::normalize_slots`）：
+
+```python
+# 不变量（system prompt 已声明）：不得编造 current_input 中不存在的实体。
+name = str(out.get("target_name") or "").strip()
+if name and name not in (question or ""):
+    out.pop("target_name", None)
+```
+
+不猜语义、不维护词表——只执行"实体必须在原句出现"这条已有不变量。
+
+### 黄金用例（失败基线 → 转绿）
+
+```python
+def _golden_bot_self_reference_grounded():
+    q = "你老婆是谁"
+    slots = normalize_slots(q, {"target_name":"邹京龙", "target_ref":"你"}, no_dept, "person_profile")
+    grounded = "target_name" not in slots
+    top = retrieve_examples(q, k=6)
+    # 旧行为：grounded=False exemplar=group_owner（"…是谁" 匹配到群主示例）
+    # 新行为：grounded=True  exemplar=chitchat
+```
+
+### 边界情形
+- 合法人名查询不受影响：「查陈潘的职位」中 target_name='陈潘' 在原句出现，保留。
+- 别名/简称（「邹哥」→ 模型写「邹京龙」）会被剥掉——符合 prompt「target_name 仅明确人名」的契约，长尾可另走解析路径。
+
+### 教训
+**补 few-shot 让模型真懂，代码只守结构性事实**。绝不用关键词黑名单在数据层面"假装理解"。第二人称「你/您」永远指助手自己；`当前用户` 只用于解析「我/咱/本人」。
+
+---
+
+# 第三类：架构债务收尾（12-14，四项一并完成）
+
+## 坑 7：V2 任务状态重启即丢（提交 `3dded8e`）
+
+### 现象
+`v2_task_state.TaskStore` 用进程内 `dict` + 自己的 `RLock` + 自己的 TTL：
+- 生产重启后任务状态丢失；
+- 多 worker 之间完全不共享；
+- 与其他跨轮状态（澄清挂起 / 请假草稿 / 禅道待确认）走的不是同一套存储。
+
+### 改动前代码
+
+```python
+class TaskStore:
+    def __init__(self, ttl_seconds=None):
+        self.ttl = ...
+        self._states: dict[tuple[str,str], TaskState] = {}   # ← 进程内
+        self._lock = RLock()                                  # ← 独立锁
+    def _alive(self, state): return time.time() - state.updated_at <= self.ttl
+    def get(self, chat_id, user_id):
+        with self._lock:
+            state = self._states.get(key)
+            if not self._alive(state): self._states.pop(key); return None
+```
+
+### 关键约束
+调用方 `v2_build_flow.py` 有 **32 处** `store.update(state, ...)` / `store.claim_delivery(...)`，全部依赖「拿到 `TaskState` 对象 → 改对象 → 再传回 store」的 API 形态。**必须零改动**。
+
+### 否决的备选方案
+- ❌ 让 `v2_build_flow` 改成纯函数式（每次只传 diff）——32 处调用全改，违反最小侵入。
+- ❌ 保留 dict 只加 pickle 持久化——锁/TTL/并发语义还是两套，没真正统一。
+
+### 修法（结构对照）
+
+```python
+# 新增：StateDict 暴露统一锁（agent_core/turn_state.py）
+@contextmanager
+def locked(self):
+    with self._lock:
+        yield
+
+# TaskStore 改用 StateDict，公开 API 全部保留
+class TaskStore:
+    def __init__(self, ttl_seconds=None, db_path=None):
+        self.ttl = ...
+        self._store = StateDict("v2_task", db_path=db_path)   # ← 统一 sqlite+TTL+锁
+
+    def _load(self, key):
+        return _to_state(self._store.get(_key_str(*key)))      # JSON dict → TaskState
+
+    def _save(self, state):
+        self._store.set(_key_str(*state.key), asdict(state), ttl=self.ttl)
+
+    def update(self, state, **fields):
+        with self._store.locked():                             # ← 复用统一锁（复合读改写）
+            for name, value in fields.items():
+                if hasattr(state, name): setattr(state, name, value)
+            state.updated_at = time.time()
+            self._save(state)
+            return state
+```
+
+细节：key 用 `json.dumps([chat_id, user_id])` 稳定序列化；`asdict` 持久化时 tuple 变 list，`_to_state` 还原时转回 tuple；TTL 交给 StateDict 裁决（每次写 set 一次 = 续命，与原 `updated_at` 语义等价）。
+
+### 黄金用例（失败基线 → 转绿）
+
+```python
+def _golden_v2_task_store_unified():
+    s1 = TaskStore(db_path=db)
+    s2 = TaskStore(db_path=db)          # ← 第二个实例（原实现读不到）
+    st = s1.start("cid","uid","build_troubleshoot","帮我查构建")
+    s1.update(st, status="active", selected_object={"number":42})
+    s1.append_turn(st, "再看看提交")
+    seen = s2.get("cid","uid")           # 跨实例可见
+    claim1 = s2.claim_delivery(seen, "fp-1")
+    claim2 = s1.claim_delivery(s1.get("cid","uid"), "fp-1")   # 幂等
+    ...
+# 旧行为：TypeError: TaskStore.__init__() got an unexpected keyword argument 'db_path'
+# 新行为：cross=True idem=True follow=True gone=True
+```
+
+### 教训
+跨轮状态只有一个归属点。进程内状态"重启丢失是安全降级"是借口，不是设计。多 worker 共享是分布式运行时基本要求。
+
+---
+
+## 坑 8：记忆写入门禁可被绕过（提交 `3dded8e`）
+
+### 现象
+`check_memory_write` 只在两个**调用方**出现：
+- `reply_bot.py:1635`（LLM 工具 `memory_save`）
+- `memory_cli.py:177`（CLI `add`）
+
+而 `memory_router.write` 和任何直接调 `MemoryStore.save_candidate` 的代码路径**完全绕过**门禁。新增调用方必然忘记。
+
+### 改动前的调用点分布（grep 结果）
+```
+reply_bot.py:62   from agent_core.memory_guard import check_memory_write, detect_memory_conflicts
+reply_bot.py:1635 guard = check_memory_write(content, kind, anchor, ctx.get("evidence"))
+memory_cli.py:23  from agent_core.memory_guard import check_memory_write
+memory_cli.py:177 verdict = check_memory_write(args.content, args.kind, args.content, [])
+# ← agent_core/memory_router.py 完全没有 guard
+```
+
+### 关键设计难点
+guard 需要 `question`（用户原话）和 `evidence`（完整 dict，带 `result` 字段）。但：
+- `save_candidate` 只有 `content / kind / evidence_refs`（只有 id 列表，没有 `result`）；
+- `approve` 只有 `cid`。
+
+**所以不能简单把 guard 调用搬进去**——那会架空门禁（用 content 当 question，Fact 的逐字校验永远通过）。
+
+### 否决的备选方案
+- ❌ 在 `save_candidate` 里用 `content` 当 `question`——Fact 类 content 必然包含自己的字段值，"核验"永远通过，等于没门禁（假智能）。
+- ❌ 只在 `memory_router.write` 补一次 guard——第 4 个调用方出现时照样漏。
+
+### 修法（存储层唯一归属）
+
+```python
+# memory_store.py
+class MemoryGuardError(Exception): ...
+
+def save_candidate(..., anchor: str = "", evidence: list[dict] | None = None):
+    verdict = check_memory_write(content, kind, anchor, evidence)   # ← 唯一裁决
+    if not verdict.allowed:
+        raise MemoryGuardError(verdict.reason)
+    evidence_refs = verdict.evidence_refs      # 覆盖调用方传值，门禁结果唯一来源
+    confidence   = verdict.confidence
+    assertion_type = verdict.assertion_type
+    # 候选表新增 anchor / evidence_json 列（旧库 ALTER 迁移）
+    ...
+
+def approve(self, cid, ...):
+    cand = self._candidate(cid)
+    anchor = _field(cand, "anchor", "")
+    evidence = json.loads(_field(cand, "evidence_json", "[]"))
+    verdict = check_memory_write(cand["content"], cand["kind"], anchor, evidence)
+    if not verdict.allowed:
+        return False, f"记忆写入门禁拒绝：{verdict.reason}"   # ← 生效前复核
+```
+
+调用方改造：
+- `reply_bot`：删 guard 判断，改为传 `anchor=anchor, evidence=ctx.get("evidence")`，`except MemoryGuardError` 返回原文案；
+- `memory_cli add`：删 guard 判断，传 `anchor=args.content, evidence=[]`；
+- `memory_router.write`：增加 `anchor/evidence` 参数透传，自动受保护。
+
+### 黄金用例（失败基线 → 转绿）
+- `memory_write_guard_at_store`：未锚定 Fact 被 store 直接拒、approve 同样过门禁；
+- `memory_add_uses_guard`：patch `memory_store.check_memory_write`，验证所有写入路径都经过它（旧行为 patch `memory_cli.check_memory_write` 才能拦到，说明门禁在错的层）。
+
+### 边界情形
+- 存量库没有 anchor/evidence_json 列 → `_migrate_grounding_columns` 用 `ALTER TABLE` 补齐，默认空。旧条目 approve 时会因无锚点被拒——安全降级，符合"宁可不生效"。
+- `agent_override` 早有先例注释「显式声明，避免被当成幻觉参数留痕」——同一原则。
+
+### 教训
+"所有写入必经 X"必须在**存储层**保证，不能靠调用方自觉。
+
+---
+
+## 坑 9：`search_chat` 收到未声明参数 `time`（提交 `1eb828d`）
+
+### 现象
+日志反复告警：
+```
+[TOOL] search_chat 收到未在 params 中声明的参数: ['time']
+```
+
+### 完整日志证据链
+
+```
+[INTENT] source=llm intent=general mode=answer conf=0.6
+         goal=回顾今日群聊话题 slots={'time':'今天', ...}
+[TOOL]   search_chat 收到未在 params 中声明的参数: ['time']
+[PLAN]   采用意图阶段自主计划: 回顾今天群聊话题 steps=['search_chat']
+[TOOL]   search_chat 收到未在 params 中声明的参数: ['time']   ← 出现两次（plan 校验 + 执行校验）
+```
+
+### 改动前代码（registry.py）
+
+```python
+def validate_params(self, name, raw_args):
+    declared = dict(spec.get("params") or {})
+    for key, rule in declared.items():
+        value = args.get(key)
+        if rule.get("required") and (value is None or str(value).strip() == ""):
+            return False, f"参数校验失败：缺少必填参数 {key}…", args
+        ...
+    # 未声明参数不做剔除（可能存在工具读取未登记参数的情况，剔除会静默破坏行为），
+    # 但必须留痕：模型参数幻觉与 params 声明缺失都能从这条日志里看出来。
+    unknown = sorted(k for k in args if k not in declared)
+    if unknown:
+        print(f"[TOOL] {name} 收到未在 params 中声明的参数: {unknown}")
+    return True, "", args          # ← 原样返回，time 流进工具
+```
+
+调用链：模型在 `plan[].input` 写 `time` → `validate_params` 透传 → `plan.from_intent` 用它当 args → `search_chat`（只声明 keyword/days）收到 time。
+
+### 静态核查（关键证据）
+注释说"未声明参数可能是工具真的要读"。我写脚本遍历所有工具的 `run` 函数源码，提取实际读取的键，与 `params` 声明比对：
+
+```
+search_contact     -> gender
+search_web         -> q, search_depth
+gitlab_search_code -> keyword
+send_dm            -> dry_run
+create_todo        -> task
+submit_leave       -> images
+（其余 data.get("ok")/success/result 等是 API 响应字段，变量名巧合导致的误报）
+```
+
+**结论：注释的担忧属实，但根因是契约声明缺失，不是透传的理由。**
+
+### 否决的备选方案
+- ❌ 直接剔除所有未知参数而不补声明——会静默破坏上面 6 个工具的功能（正是注释警告的场景）。
+- ❌ 把 `time` 加进 `search_chat` 的 params——`_tool_search_chat` 根本不读 time，等于给幻觉发通行证。
+
+### 修法（改动前后对照）
+
+```python
+# 1) 补齐 6 处契约声明（别名也显式登记）
+"search_contact":  params += {"gender": {...}}
+"search_web":      query.aliases=("q",),  += {"q":..., "search_depth":...}
+"gitlab_search_code": query.aliases=("keyword",), += {"keyword":...}
+"send_dm":         += {"dry_run":...}
+"create_todo":     title.aliases=("task",), += {"task":...}
+"submit_leave":    += {"images":...}
+
+# 2) registry.py：required 认别名
+if rule.get("required"):
+    candidates = [value] + [args.get(a) for a in (rule.get("aliases") or ())]
+    if not any(v is not None and str(v).strip() for v in candidates):
+        return False, ...
+
+# 3) registry.py：唯一归属点剔除未知参数
+unknown = sorted(k for k in args if k not in declared)
+if unknown:
+    print(f"[TOOL] {name} 丢弃未声明参数（模型幻觉）: {unknown}")
+    args = {k: v for k, v in args.items() if k in declared}
+return True, "", args
+```
+
+### 黄金用例（失败基线 → 转绿）
+
+```python
+def _golden_unknown_tool_params_dropped():
+    ok, _, args  = reg.validate_params("search_chat", {"days":7, "time":"今天"})
+    ok2, _, alias = reg.validate_params("gitlab_search_code", {"keyword":"PlusTable"})
+    decision = {"plan":[{"tool":"search_chat","args":{"time":"今天"}}]}
+    plan = from_intent(decision, validator=reg.validate_params, ...)
+    # 旧：ok=False time_dropped=False plan_clean=False
+    # 新：ok=True  time_dropped=True  alias_kept=True  plan_clean=True
+```
+
+### 边界情形
+- `alias_kept=True`：已声明的别名（`keyword`）必须保留，否则补齐声明反而破坏合法调用。
+- 别名单独传时 required 也必须通过（`query` required=True 但 `keyword` 有值）——这是修法顺带发现的既有问题。
+
+### 教训
+契约声明必须与工具实际读取一致。"可能存在工具读未登记参数"是契约缺失的理由，不是透传的理由。参数该不该存在，只在 `registry.validate_params` 一处裁决。
+
+---
+
+# 第四类：向量与意图决策（12-14）
+
+## 坑 10：「回顾…聊了哪些话题」答成群成员列表（提交 `0613169`）
+
+### 现象（用户截图）
+用户 @ 机器人：「回顾一下今天群里聊了哪些话题」。机器人回复：
+
+```
+本群「创通前端小分队」，群主 叶智强，成员 4 人，机器人 5 个：
+Carter（邹京龙）（普通成员）、Soren（叶智强）（群主）、
+Felix（赖福彬）（普通成员）、Cole（梁家存）（普通成员）
+机器人：AI小钉、美女小助手、biubiubiu、智能小助手、前端监控小能手
+```
+
+用户明确判断：「按道理这里应该走意图大模型，我发现向量层是不智能的首要原因」。
+
+### 完整日志证据
+
+```
+行 23 [EVT] 邹京龙@vk8VbQ==: '@智能小助手 回顾一下今天群里聊了哪些话题'
+行 24 [MSG] 邹京龙: 回顾一下今天群里聊了哪些话题
+行 25 [ROUTE] 向量层命中 intent=group_members score=0.6501 margin=0.0228
+              backend=local 例句='当前群一共多少人'
+行 26 [CONF] score=0.6 band=mid reasons=['vector_similarity=0.650',
+              'margin_too_small', 'scale=vector calibrated=0.600 min_n=20']
+行 27 [INTENT-GATE] intent=group_members mode=execute missing=[] decision=continue
+行 28 [REPLY][GROUP-MEMBERS] -> 邹京龙 成功
+行 29 [TRACE] 2453ms intent=unknown tools=[] error=-
+行 30 [EVT] 智能小助手: '本群「创通前端小分队」…'
+```
+
+**注意第 27 行之后没有任何 `[INTENT] source=llm ...` 日志**——模型根本没被调用。向量结果被直接当最终意图。
+
+### 决定性对照实验
+我单独调用意图模型分析同一句（纯函数调用，未发群消息）：
+
+```
+ADMISSION defer vector_low_confidence        ← 修复后
+[INTENT] source=llm intent=general mode=answer conf=0.7
+         goal=回顾今日群聊话题 shape=text slots={'time':'今天',...}
+```
+
+| 裁决方 | 判断 |
+|---|---|
+| 向量层 | `group_members`，0.6501 / margin 0.0228，匹配「当前群一共多少人」 |
+| 意图大模型 | `general`，goal「回顾今日群聊话题」← 真实意图 |
+
+向量层把「聊了哪些话题」按字面相似匹配到「当前群一共多少人」——典型的"形似神不似"。
+
+### 逐层根因
+1. `semantic_router` 阈值极低：`EMBED_ACCEPT_THRESHOLD=0.62`、`EMBED_MARGIN_THRESHOLD=0.01`（注释说"在 64 条黄金集上扫描得出，错误放行 0"——但那 64 条里没有这种问法）。
+2. `intent_admission.check` 的 docstring 明说：`calibrated 预留给后续「band != high → defer」的联合判定；当前实现不单靠校准分数 defer——低分命中（如 0.765「谁没发言」）本来就是合法的快路径`。
+   → 于是 0.65 分 + 0.0228 margin（top1/top2 几乎并列）仍被 allow。
+3. `reply_bot:7162`：`if vr.get("accepted") and admission.action == ALLOW: intent = _intent_from_route(...)` —— 跳过 LLM。
+
+### 否决的备选方案
+- ❌ 在 `chat_evidence_need` 里再加「回顾/梳理/聊聊」动词枚举——用户明确批评：换个问法又错，永远枚举不全，还是向量思维。
+- ❌ 直接把 `EMBED_ACCEPT_THRESHOLD` 全局调到 0.9——会误伤合法的高价值快路径（如 0.765「谁没发言」），属于"拆除"而非"收紧"。
+- ❌ 关闭向量快路径全部走 LLM——违反 I5 对延迟优势的保护。
+
+### 修法（唯一归属点收紧门禁）
+
+```python
+# agent_core/intent_admission.py
+MIN_ADMIT_SCORE  = 0.75
+MIN_ADMIT_MARGIN = 0.06
+LOW_CONFIDENCE_REASON = "vector_low_confidence"
+
+def check(question, vr, calibrated=None):
+    ...
+    # 内容型问题判定保留在前（理由更具体、可观测）
+    need = chat_evidence_need(q, vr)
+    if need.mode == "transcript":
+        return AdmissionVerdict(DEFER, CONTENT_EVIDENCE_REASON, evidence)
+
+    # 低置信 / top1-top2 咬得太近 → 向量自己都不确定，不能替模型裁决
+    if score < MIN_ADMIT_SCORE or margin < MIN_ADMIT_MARGIN:
+        evidence["admission"] = {...}
+        return AdmissionVerdict(DEFER, LOW_CONFIDENCE_REASON, evidence)
+    return AdmissionVerdict(ALLOW, "accepted", evidence)
+```
+
+高置信命中仍 `allow`，I5 快路径只收紧门禁不拆除。
+
+### 黄金用例（失败基线 → 转绿）
+
+```python
+def _golden_low_confidence_vector_defers():
+    # 真实事故参数
+    low    = check(q, vr("group_members", 0.6501, 0.0228, "当前群一共多少人")).action
+    narrow = check(q, vr("group_members", 0.701,  0.05,   "群里几个人")).action
+    high   = check(q, vr("group_members", 1.0,    0.3,    "群里几个人")).action
+    # 旧：low=allow  narrow=allow  high=allow
+    # 新：low=defer  narrow=defer  high=allow
+```
+
+### 边界情形
+- `_admission_gate_matrix` 里「谁发言最多」score=1.0 margin=0.3 必须仍 `allow`——回归保护。
+- `vector_defers_content_questions` 里「总结陈潘的发言」score=0.633 margin=0.07，旧因内容型判定得 `content_evidence_required`；修法把内容型判定放在低置信之前，理由不变（都是 defer，但理由要可观测）。
+
+### 教训
+**向量只负责召回与打分，绝不裁决意图**。低分或 top1/top2 咬得太近时必须 defer。换一个问法就答错，根因几乎一定是某个"快路径"越权。
+
+---
+
+## 坑 11：多诉求消息只答第一问（提交 `05f47b7`）
+
+### 现象（用户截图 + 原话）
+用户 @ 机器人：「群里有几个机器人？根据他们的名字猜一下他们的性别和用途」。
+机器人只列了群成员和机器人名单，**完全没猜性别/用途**。用户指出两个问题：
+1. 两个诉求没有拆分；
+2. 回答也不准确。
+
+### 完整日志证据
+
+```
+86199 2026-12-12T17:36:05 [EVT] 赖福彬: '@智能小助手  群里有几个机器人？根据他们的名字猜一下他们的性别和用途'
+86200 [MSG] 赖福彬: 群里有几个机器人？根据他们的名字猜一下他们的性别和用途
+86201 [ROUTE] 向量层命中 intent=group_members score=0.701 margin=0.1518 例句='群里几个人'
+86202 [CONF] score=0.6 band=mid
+86203 [INTENT-GATE] intent=group_members mode=execute decision=continue
+86204 [REPLY][GROUP-MEMBERS] -> 赖福彬 成功
+86206 [EVT] 智能小助手: '本群「AI 应用开发交流」…成员 4 人，机器人 5 个：…'
+[journal turn.answered] question=该问 answer=群成员… intent="" ← 连意图都没记上
+```
+
+同一个问法在 17:28 也被 @ 过另一个机器人（biu++），17:47 又被引用追问「群里的机器人分别对应的主人是谁」——说明用户确实在追问这个话题。
+
+### 两层根因（第二个比第一个隐蔽）
+
+**第一层**（坑 10 已修）：向量抢答跳过 LLM。
+
+**第二层**（本次修的）：我修复向量门禁后，用纯函数调用复核这条：
+
+```
+ADMISSION defer vector_low_confidence       ← 现在会走 LLM 了
+[INTENT] source=llm intent=group_members conf=0.8 goal=查群内机器人数量
+sub_intents=[]                              ← 仍是单点意图
+sub_questions=[{'text':'群里有几个机器人','answer_type':'count'},
+               {'text':'根据名字猜性别和用途','answer_type':'text'}]   ← 模型其实拆对了！
+```
+
+**模型已经正确拆出两条 sub_questions，但意图决策层没有采用**：
+- `final_intent` 仍是 `group_members` → 确定性 handler 只答第一问；
+- `group_members` 不在 `ENFORCEABLE_INTENTS`（只有 dept_members/role_members/executives/contact_info/document_qa）→ coverage 也不补答第二问。
+
+### 否决的备选方案
+- ❌ 把 `group_members` 加进 `ENFORCEABLE_INTENTS`——它的 handler 是 `maybe_answer_group_members_intent`，只会重复列成员，根本答不了「猜性别和用途」。白名单解决不了创作类诉求。
+- ❌ 在 `_SENT_SPLIT_RE` 里加 `？` 让 coverage 切出第二句——切出来后补答机制仍然只能调 handler，还是答不了创作类诉求；而且会改变全局覆盖判定。
+- ❌ 写正则识别「根据…猜…用途」→ multi_task——换个问法又漏。
+
+### 修法（意图决策唯一裁决点）
+
+代码关键位置：`agent_core/intent_layer.py::resolve_intent_decision`，在 `repaired_slots` 构造之后、`tools = INTENT_TOOLS.get(...)` 之前：
+
+```python
+# 模型拆出了多条 sub_questions = 这条消息有多个独立诉求。
+# 单点 handler 只会答第一个，第二个被吞掉。sub_questions 是模型已经完成的
+# 理解，决策层直接采用它升级 multi_task，不靠问法关键词补拆。
+subs_from_model = [
+    str(sq.get("text") or "").strip()
+    for sq in (raw.get("sub_questions") or [])
+    if isinstance(sq, dict) and str(sq.get("text") or "").strip()
+]
+if (not need_clarify and final_intent != "multi_task"
+        and len(subs_from_model) >= 2):
+    conflicts.append(f"多条诉求({len(subs_from_model)})升级 multi_task: {final_intent}")
+    final_intent = "multi_task"
+    tasks = subs_from_model[:6]
+    repaired_slots["subtasks"] = tasks
+    handoff_subs = tuple(
+        {"intent": "general", "order": i, "depends_on": None}
+        for i in range(1, len(tasks) + 1))
+    answer_shape = "text"
+```
+
+`maybe_answer_multi_task` 拿 `slots.subtasks` 逐条处理：每条子问题先经 `_subtask_routing_intent` 走确定性路由（有 handler 用 handler），否则回 `answer_with_tools` 让 LLM 创作。最后按原顺序汇总。
+
+### 黄金用例（失败基线 → 转绿）
+
+```python
+def _golden_multi_subquestions_upgrade():
+    # raw 含两条 sub_questions，intent=group_members
+    # 旧：intent=group_members tasks=0
+    # 新：intent=multi_task   tasks=2
+```
+
+复核升级后的完整决策（纯函数调用，未发群消息）：
+```
+intent=multi_task route=planner shape=text
+subtasks=['群里有几个机器人', '根据他们的名字猜一下他们的性别和用途']
+conflicts=('多条诉求(2)升级 multi_task: group_members',)
+```
+
+### 事故回填
+`evals/answer_cases.json` 新增 `multi_task_group_bots_20261212`（trace `tc76b905f`），`must_cover=[["机器人"],["性别"],["用途"]]`，`must_not` 禁止原来那种"成员+机器人列表当完整答案"。
+
+### 边界情形
+- 单诉求问题（sub_questions 只有 1 条）不升级，避免把普通问题拆成 multi_task 增加延迟。
+- 模型 `need_clarify=true` 时不升级——先澄清，不把待澄清的问题硬拆。
+- 已判为 `multi_task` 的不再重复升级。
+- sub_questions 超过 6 条时截断（与 handler 的 `[:6]` 上限一致）。
+
+### 教训
+**模型给出的结构化拆分要尊重**。sub_questions 是模型已完成的理解，不要再用问法正则重新拆一遍——那既漏又重复。I2 覆盖必达：一条消息的每个诉求都要有归属。
+
+---
+
+# 第五类：环境（非代码）
+
+## 坑 12：本地 embedding 缓存丢失导致 3 个 golden 假失败
+
+### 现象
+某天跑全量 golden，突然 3 个向量路由用例失败：
+```
+golden_external_topic_route_reason: 预期 reason=external_scope_conflict 实际 below_threshold
+route_dept_scope_guard: 预期 accepted=True 实际 accepted=False reason=below_threshold
+route_dept_scope_reason: 预期 reason=dept_conflict 实际 below_threshold
+```
+同时日志刷屏：
+```
+fastembed.common.model_management: Could not download model from HuggingFace: timed out
+```
+
+### 排查过程（关键：先排除自己的改动）
+1. 检查 `~/.cache/fastembed`、`LOCALAPPDATA\fastembed` — **不存在**；
+2. 检查 `~/.cache/huggingface/hub` — 只有 `bge-m3`、`bge-reranker-v2-m3`，**没有 `bge-small-zh-v1.5`**；
+3. 读 `semantic_router.route`：embedding 不可用时回退 ngram，分数不够就 `below_threshold`；
+4. **对照实验**：临时移除我新加的 3 条 chitchat 示例并固定 `EMBEDDING_BACKEND=none` 重跑——3 个用例**仍然失败** → 证明与代码改动无关；
+5. 设 `HF_ENDPOINT=https://hf-mirror.com` 重新下载 → embedding 可用 → 全绿。
+
+### 修法
+无代码改动。本机恢复模型缓存即可：
+```powershell
+$env:HF_ENDPOINT='https://hf-mirror.com'
+python -c "from agent_core import embeddings; print(embeddings.available())"
+```
+
+### 教训
+**测试环境缺失外部模型会产生假失败**。先用对照实验排除自己的改动，再动代码。不要把环境问题"修"进业务代码。
+
+---
+
+# 被否决的错误修法（重点警示）
 
 这几条都真实发生过，用户明确否决，**禁止重新引入**：
 
-| 错误做法 | 为什么错 | 正确做法 |
-|---|---|---|
-| 在 handler 里加关键词/正则判断"要不要执行"（`_redpacket_worth_answer` 等） | 把 I5 复制 N 份，必然漏；同类判断越改越多 | 在 fast_path 注册表声明 intents/scopes/guard，一处裁决 |
-| 用 `PERSON_PROFILE_FIELDS` 白名单 + 隐私词黑名单解释「你老婆是谁」 | **假智能掩盖真智能**：用数据判断假装理解语义 | 补 few-shot 让模型真懂；代码只做"实体必须在原句出现"的结构校验 |
-| 在 `sanitize_outbound` 出站正则截断【消息原文】 | 出站打补丁，证据块仍进入 compose | 在 compose 前由 tool_evidence 唯一裁决，让证据块结构上不可达 |
-| 在 `chat_evidence_need` 再加一层「回顾/梳理」动词枚举 | 换个问法又错，永远枚举不全 | 收紧向量准入门禁，让低置信/歧义命中交回 LLM |
-| 因为"可能破坏行为"而透传未知工具参数 | 契约声明缺失不是透传的理由 | 补齐声明 + 唯一校验点剔除 + aliases 元数据 |
+| # | 错误做法 | 为什么错 | 正确做法 |
+|---|---|---|---|
+| 1 | 在 handler 里加关键词/正则判断"要不要执行"（`_redpacket_worth_answer` 等） | 把 I5 复制 N 份，必然漏；同类判断越改越多 | 在 fast_path 注册表声明 intents/scopes/guard，一处裁决 |
+| 2 | 用 `PERSON_PROFILE_FIELDS` 白名单 + 隐私词黑名单解释「你老婆是谁」 | **假智能掩盖真智能**：用数据判断假装理解语义 | 补 few-shot 让模型真懂；代码只做"实体必须在原句出现"的结构校验 |
+| 3 | 用 `_BOT_SELF_REFS = {"你","您"}` 自指集合做同样的判断 | 同上，且换个说法（「本人」「我」）照样漏 | 同上 |
+| 4 | 在 `sanitize_outbound` 出站正则截断【消息原文】 | 出站打补丁，证据块仍进入 compose | 在 compose 前由 tool_evidence 唯一裁决，让证据块结构上不可达 |
+| 5 | 在 `chat_evidence_need` 再加一层「回顾/梳理」动词枚举 | 换个问法又错，永远枚举不全 | 收紧向量准入门禁，让低置信/歧义命中交回 LLM |
+| 6 | 因为"可能破坏行为"而透传未知工具参数 | 契约声明缺失不是透传的理由 | 补齐声明 + 唯一校验点剔除 + aliases 元数据 |
+| 7 | 把 `group_members` 加进 `ENFORCEABLE_INTENTS` 来补答创作类诉求 | handler 只会重复列成员，答不了「猜性别和用途」 | 尊重模型 sub_questions，升级 multi_task 逐条走完整路由 |
+| 8 | 遇到 golden 失败就改业务代码"适配" | 可能是环境缺模型导致的假失败 | 先做对照实验排除自身改动，再动代码 |
 
-## 通用教训（跨坑提炼）
+---
+
+# 通用教训（跨坑提炼）
 
 1. **判断上移，唯一归属**：修复一个问题时，先问"该不变量应由哪个阶段统一保证？"。让同类判断**少一处**才是对的，**多一处**就是错的。
-2. **向量只召回不裁决**：低分/低 margin 的命中必须 defer；高置信才 allow。快路径只收紧门禁，不拆除。
+   自检三问：
+   - 这个 if 是不是在"某个已知 bug 的具体位置"加的？→ 是则属于补丁。
+   - 加完之后，同类判断在仓库里是不是变多了？→ 是则属于补丁。
+   - 如果有人明天写一个相似 handler，他会不会忘掉这个判断？→ 会则属于补丁。
+
+2. **向量只召回不裁决**：低分 / 低 margin 的命中必须 defer；高置信才 allow。快路径只收紧门禁，不拆除。
+
 3. **模型结构化输出要尊重**：sub_questions、typed slots 是模型已完成的理解；不要再写一遍正则去"识别"它。
+
 4. **失败降级不能越权**：模型/工具失败 → 如实说明，不得用降级结果冒充答案（I3/I4）。
+
 5. **写入门禁在存储层**："所有写入必经 X"不能靠调用方自觉。
-6. **黄金用例先行**：没有失败用例不动代码（AGENTS.md §2.2）。每条事故回填 `evals/answer_cases.json`（带 trace）。
-7. **禁止整体重写 `reply_bot.py`**：约 8000 行，只做定点抽取。
-8. **测试不要真实发群消息**：用黄金用例 + 纯函数调用复核；真实链路观测走日志分析。
+
+6. **出站层只做通用清洗**：脱敏、工具标记、提示词泄漏截断。业务语义（证据块该不该出现）在 compose 前裁决。
+
+7. **契约声明必须与实现一致**：工具读什么就声明什么；别名显式登记；required 认别名。
+
+8. **黄金用例先行**：没有失败用例不动代码（AGENTS.md §2.2）。每条事故回填 `evals/answer_cases.json`（带 trace）。成功标准："事故原文判 fail_forbidden，修复后答复 pass"双向验证。
+
+9. **禁止整体重写 `reply_bot.py`**：约 8000 行，只做定点抽取。
+
+10. **测试不要真实发群消息**：用黄金用例 + 纯函数调用复核；真实链路观测走 `agent_logs.sqlite` 日志分析。本仓库曾因联调脚本误发群消息造成干扰（见 `052e3da` 清理）。
+
+11. **临时文件即删**：`_tmp_*.py` / 联调脚本提交前必须清除。测试进程落在临时目录，不写生产库（`state_paths.state_path`）。
+
+12. **环境问题先做对照实验**：不要用业务代码去"适配"测试环境的缺失。
+
+---
+
+# 附：验证命令速查
+
+```powershell
+# 黄金用例（全量）
+python -X utf8 tests/run_verified.py --kinds unit --quiet
+
+# 单元测试
+python -X utf8 -m pytest tests -q --ignore=tests/properties
+
+# 静态门禁
+python -X utf8 evals/prompt_baseline.py --check
+python -X utf8 evals/check_exemplars.py
+python -X utf8 evals/check_labels.py
+python -X utf8 evals/check_confidence.py
+python -X utf8 evals/run_answer_evals.py selftest
+
+# 答案级评测
+python -X utf8 evals/run_answer_evals.py score --answers <jsonl>
+
+# 日志排查（只读，不发消息）
+python -X utf8 -c "import sqlite3; c=sqlite3.connect('agent_logs.sqlite'); ..."
+
+# embedding 环境恢复（如缺模型）
+$env:HF_ENDPOINT='https://hf-mirror.com'
+python -c "from agent_core import embeddings; print(embeddings.available())"
+```
