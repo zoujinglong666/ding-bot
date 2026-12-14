@@ -125,6 +125,9 @@ GATE_REASONS = frozenset({
     "empty", "no_examples", "not_whitelisted", "scope_conflict",
     "dept_conflict", "sensitive_role", "ambiguous", "unresolved_reference",
     "external_scope_conflict",
+    # top1/top2 咬得太近 = 向量自己都不确定；与准入层 margin<0.06 门禁同语义，
+    # 这种弃权不能反过来校准模型置信度（否则用不确定的向量压低正确判断）。
+    "margin_too_small",
 })
 
 

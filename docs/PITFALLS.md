@@ -27,6 +27,7 @@
 | 10 | 12-14 10:03 | 「回顾…聊了哪些话题」答成群成员列表 | 向量准入 | `0613169` |
 | 11 | 12-12 17:36 | 多诉求消息只答第一问 | 意图决策层 | `05f47b7` |
 | 12 | 12-14 | 本地 embedding 缓存丢失导致 3 个 golden 假失败 | 环境（非代码） | — |
+| 13 | 12-14 | 被 defer 的向量仍压低模型置信度（两处残留） | 校准资格 | 本次审查 |
 
 ---
 
@@ -953,6 +954,96 @@ conflicts=('多条诉求(2)升级 multi_task: group_members',)
 
 ### 教训
 **模型给出的结构化拆分要尊重**。sub_questions 是模型已完成的理解，不要再用问法正则重新拆一遍——那既漏又重复。I2 覆盖必达：一条消息的每个诉求都要有归属。
+
+---
+
+## 坑 13：被 defer 的向量仍压低模型置信度（审查发现的两处残留，本次修复）
+
+修完坑 10（向量低置信不再跳过 LLM）后，我对向量层做了一次全流程审查，又发现**两处**
+"向量已判定不可信、却仍影响模型判断"的残留。这两处都不改变最终意图，但会悄悄压低
+正确判断的置信度，属于隐性"不智能"。
+
+### 残留 A：准入层 DEFER 的向量仍参与 route_agreement 校准
+
+实测证据（纯函数调用，未发群消息）：
+
+```
+q = "回顾一下今天群里聊了哪些话题"
+vr = {intent: group_members, accepted: True, score: 0.6501, margin: 0.0228}
+admission = check(q, vr)                      → defer / vector_low_confidence
+semantic_router.agreement_eligible(vr)        → True     ← 问题所在
+
+calibrate(model{conf:0.7}, route_agreement="disagree") → 0.6
+calibrate(model{conf:0.7}, route_agreement=None)       → 0.7
+```
+
+根因：`reply_bot` 旧代码里
+```python
+if vr.get("intent") and (not vr.get("accepted") or
+                         admission.action == intent_admission.DEFER) \
+        and agreement_eligible(vr):
+    route_agreement = "agree" if vr["intent"] == intent.get("intent") else "disagree"
+```
+而 `agreement_eligible` 对 `accepted=True` **一律返回 True**。于是：向量结果已被准入层
+判定不可信（低置信 defer），却仍拿它的错误意图（`group_members`）去 disagree 模型的正确
+意图（`general`），把置信度从 0.7 压到 0.6。
+
+**否决的备选方案**：在 `reply_bot` 这个 if 里再加一个 `and admission.reason != ...` 条件
+——又在业务分支里加判断，违反"判断上移"。
+
+**修法（判断上移到唯一归属点）**：
+
+```python
+# agent_core/intent_admission.py
+def agreement_eligible_after_admission(vr, admission) -> bool:
+    if not vr or vr.get("accepted") or admission.action != DEFER:
+        return False
+    from agent_core import semantic_router  # 延迟导入避免循环依赖
+    return semantic_router.agreement_eligible(vr)
+
+# reply_bot：主链只读结果，不再自己拼条件
+if vr.get("intent") and intent_admission.agreement_eligible_after_admission(vr, admission):
+    route_agreement = ...
+```
+
+语义：只有**向量层自己弃权**（分数够但被语义门禁拦下）才提供弱参考；准入层 DEFER
+的结果已经不可信，不能再反过来压模型。高置信 ALLOW 直接采用，本就无需校准。
+
+### 残留 B：`margin_too_small` 弃权仍参与校准
+
+实测：`agreement_eligible({score:0.7, margin:0.008, accepted:False,
+reason:"margin_too_small"})` → **True**。
+
+而准入层对 accepted 结果的门禁是 `margin < 0.06 → defer`——两边语义直接矛盾：
+一边判定"top1/top2 咬得太近 = 不确定"，另一边又拿这个不确定的结果去校准模型。
+
+`GATE_REASONS`（不参与校准的弃权理由）原本含 `scope_conflict` / `ambiguous` /
+`unresolved_reference` 等 9 项，**唯独漏了 `margin_too_small`**。
+
+**修法**：把 `margin_too_small` 加入 `GATE_REASONS`（一行）。
+
+### 黄金用例（失败基线 → 转绿）
+
+- `deferred_vector_not_calibrating`：旧 `low=True ... conf=0.6` → 新 `low=False gate=True high=False conf=0.7`
+  （`gate=True` 保证"向量自己弃权且分数够"的合法弱参考不被误伤）
+- `low_margin_vector_not_calibrating`：旧 `direct=True after=True` → 新 `direct=False after=False`
+
+既有 `ip13_runtime_import_smoke` 因运行期符号从 `reply_bot.agreement_eligible` 换成
+`intent_admission.agreement_eligible_after_admission`，同步更新了检查目标，意图（防 NameError）不变。
+
+### 还审查了但确认无实际案例的项
+
+- **向量 allow 绕过 sub_questions**：坑 11 的 multi_task 升级依赖模型输出的 sub_questions；
+  若向量高分 allow，模型不被调用，sub_questions 为空，升级确会失效。但实测六类多诉求问法
+  （空格/编号/「先…再…」/问号串联）**全部被其他门禁 defer**（低分或 mode_conflict），
+  暂无漏网案例。保留为观察项，不新增正则补拆（那正是被否决的做法）。
+- **指代类问法**：「他们的联系方式」「上面那几个人的主管」「这些人的职位」等均被
+  `unresolved_reference` 门禁拦下（`accepted=False`），正常交回模型。
+- **ngram 后端**：accept 阈值 0.5 虽低，但准入层 `score<0.75` 会兜住，不会越权。
+
+### 教训
+**"不可信"必须是传递的**：一旦某层判定结果不可信，下游所有用途（采纳、校准、补答）
+都要一致地排除它。只堵"采纳"不堵"校准"，等于没堵干净。
 
 ---
 

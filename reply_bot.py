@@ -83,7 +83,7 @@ from agent_core.web_fetch import fetch_url
 from agent_core.verifier import redact_unsupported, verify_answer_evidence
 from agent_core.confidence import calibrate as calibrate_intent
 from agent_core import intent_admission
-from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS, agreement_eligible
+from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
 from agent_core.semantic_router import route as semantic_route
 from agent_core.semantic_router import warmup as semantic_router_warmup
 from agent_core.jev import jev_choice
@@ -7166,19 +7166,17 @@ async def _handle_event_impl(evt: dict, question: str):
               f"例句={vr.get('matched_example')!r}")
     else:
         # 模型意图优先：语义判断全部在 classify_intent_llm 完成。
-        # 向量 accepted 但准入层拦下时同样交回模型，并让向量 top 意图参与
-        # 一致性校准（与弃权路径共用同一判定，不新增分支逻辑）。
+        # 向量 accepted 但准入层拦下时同样交回模型。
         if vr.get("accepted"):
             print(f"[ROUTE] 向量准入拦截({admission.reason}) intent={vr.get('intent')} "
                   f"score={vr.get('score')} evidence={admission.evidence}")
         intent = await classify_intent_llm(
             question, sender, sender_id, deadline,
             context=_recent_context(chat_id, sender), chat_id=chat_id)
-        # 只有「分数够但被阈值/负例拦下」的弃权才参与一致性校准；
-        # 门禁弃权与低分弃权的判定统一在 agreement_eligible。
-        if vr.get("intent") and (not vr.get("accepted") or
-                                 admission.action == intent_admission.DEFER) \
-                and agreement_eligible(vr):
+        # 校准资格唯一归属 intent_admission：准入层已 DEFER 的向量不可信，
+        # 不能再拿它的 top 意图压低模型置信度（2026-12-14 审查修复）。
+        if vr.get("intent") and intent_admission.agreement_eligible_after_admission(
+                vr, admission):
             route_agreement = ("agree" if vr["intent"] == intent.get("intent")
                                else "disagree")
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 顶层={vr.get('intent')} "

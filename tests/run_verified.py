@@ -731,6 +731,47 @@ def _golden_multi_subquestions_upgrade() -> str:
     return f"intent={d.intent} tasks={len(tasks)}"
 
 
+def _golden_low_margin_vector_not_calibrating() -> str:
+    """P2 黄金：top1/top2 咬得太近而弃权的向量，不得参与模型置信度校准。"""
+    from agent_core import intent_admission, semantic_router
+
+    vr = {"intent": "group_members", "score": 0.7, "margin": 0.008,
+          "neg_margin": 0.1, "matched_example": "群里几个人",
+          "accepted": False, "candidates": [], "reason": "margin_too_small",
+          "backend": "local"}
+    direct = semantic_router.agreement_eligible(vr)
+    after = intent_admission.agreement_eligible_after_admission(
+        vr, intent_admission.check("群里几个人", vr))
+    return f"direct={direct} after={after}"
+
+
+def _golden_deferred_vector_not_calibrating() -> str:
+    """P2 黄金：被准入层 defer 的向量不得再压低模型置信度。"""
+    from agent_core import confidence, intent_admission
+
+    def vr(intent, score, margin, accepted, reason):
+        return {"intent": intent, "score": score, "margin": margin,
+                "neg_margin": 0.1, "matched_example": "群里几个人",
+                "accepted": accepted, "candidates": [], "reason": reason}
+
+    q = "回顾一下今天群里聊了哪些话题"
+    low = vr("group_members", 0.6501, 0.0228, True, "accepted")
+    gate = vr("speaker_stats", 0.65, 0.1, False, "below_threshold")
+    high = vr("group_members", 1.0, 0.675, True, "accepted")
+    eligible = intent_admission.agreement_eligible_after_admission
+    low_ok = eligible(low, intent_admission.check(q, low))
+    gate_ok = eligible(gate, intent_admission.check(q, gate))
+    high_ok = eligible(high, intent_admission.check(q, high))
+
+    # 低置信向量的错误意图若参与校准，会把正确模型判断从 0.7 压到 0.6
+    model = {"source": "llm", "confidence": 0.7,
+             "evidence": [{"id": "E1"}], "plan": [], "slots": {},
+             "next_action": "commit"}
+    agreement = "disagree" if low_ok else None
+    kept = confidence.calibrate(model, route_agreement=agreement)["score"]
+    return f"low={low_ok} gate={gate_ok} high={high_ok} conf={kept}"
+
+
 def _golden_low_confidence_vector_defers() -> str:
     """P2 黄金：向量低置信/歧义命中必须交回意图大模型，高置信仍保留快路径。"""
     from agent_core.intent_admission import check
@@ -1336,7 +1377,8 @@ def _ip13_runtime_import_smoke() -> str:
     import pathlib
 
     src = pathlib.Path(reply_bot.__file__).read_text(encoding="utf-8")
-    return (f"callable={callable(getattr(reply_bot, 'agreement_eligible', None))} "
+    fn = getattr(reply_bot.intent_admission, "agreement_eligible_after_admission", None)
+    return (f"callable={callable(fn)} "
             f"stale_module_ref={'semantic_router.' in src}")
 
 
@@ -3209,6 +3251,11 @@ def build_cases() -> list[Case]:
           repro="高置信 speaker_stats 应放行；通知句误召回 group_members 与外部话题应 defer"),
         C("multi_subquestions_upgrade", "多条 sub_questions 升级 multi_task，不漏答第二问",
           "intent=multi_task tasks=2", _golden_multi_subquestions_upgrade, match="eq"),
+        C("low_margin_vector_not_calibrating", "margin 太小而弃权的向量不参与校准",
+          "direct=False after=False", _golden_low_margin_vector_not_calibrating, match="eq"),
+        C("deferred_vector_not_calibrating", "被 defer 的向量不再压低模型置信度",
+          "low=False gate=True high=False conf=0.7",
+          _golden_deferred_vector_not_calibrating, match="eq"),
         C("low_confidence_vector_defers", "向量低置信/歧义命中交回模型，高置信保留快路径",
           "low=defer narrow=defer high=allow", _golden_low_confidence_vector_defers, match="eq"),
         C("vector_defers_content_questions", "D 类黄金：总结/按群发言创作必须交回意图模型",

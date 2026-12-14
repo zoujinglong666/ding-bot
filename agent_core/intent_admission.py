@@ -84,6 +84,20 @@ def _scope_conflict(question: str, vr: dict) -> tuple[bool, dict]:
     return False, {"explicit_scope": explicit, "vector_scope": vector_scope}
 
 
+def agreement_eligible_after_admission(vr: dict, admission: AdmissionVerdict) -> bool:
+    """向量结果是否可用于校准模型置信度。
+
+    只有「向量层自己弃权、且分数够」才提供弱参考（它看到了信号但不敢确定）。
+    一旦准入层 DEFER，说明该向量结果已被判定不可信，不能再用它反过来
+    压低模型的正确判断——否则一个低置信的错误意图会把模型置信度从 0.7
+    压到 0.6（2026-12-14 审查实测）。高置信 ALLOW 时直接采用，无需校准。
+    """
+    if not vr or vr.get("accepted") or admission.action != DEFER:
+        return False
+    from agent_core import semantic_router  # 延迟导入，避免模块循环依赖
+    return semantic_router.agreement_eligible(vr)
+
+
 def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionVerdict:
     """向量 accepted 结果的唯一准入裁决。
 
