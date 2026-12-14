@@ -4163,12 +4163,8 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
     tasks = [str(t).strip()[:240] for t in raw if isinstance(t, str) and t.strip()][:6]
     if len(tasks) < 2:
         return False
-    await compose_turn(
-        Turn(chat_id, sender, sender_id, question,
-             f"收到，这条消息里有 {len(tasks)} 个子问题，我会拆开逐个处理，最后按原顺序汇总。",
-             "MULTI-INTRO"),
-        send=send_reply, record=None, notice=lambda text: text,
-        safe_log=_safe_log_text, display_name=display_name)
+    # I1 单出口：子问题只收集结果，全部处理完后拼成一条统一发送，
+    # 不先发「收到」、也不逐个发——用户要的是一次拿到按原顺序汇总的答案。
     results: list[str] = []
     total = len(tasks)
     for idx, task in enumerate(tasks, 1):
@@ -4215,13 +4211,11 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
                       text_after]
             answer = "\n\n".join(x for x in blocks if x)
         one = f"**{idx}/{total} {task}**\n{answer or '（没有生成答案）'}"
-        await compose_turn(
-            Turn(chat_id, sender, sender_id, question, one, "MULTI-TASK"),
-            send=send_reply, record=None, notice=lambda text: text,
-            safe_log=_safe_log_text, display_name=display_name)
         results.append(one)
-    final = f"✅ 已按原顺序回答完 {total} 个子问题。"
-    # I1：最终答复走 compose，历史只在投递成功后写入
+    # 一次汇总发送：保留原顺序与逐题编号；标题只是说明，不额外发"已完成"尾巴。
+    final = (f"这条消息里有 {total} 个子问题，按原顺序回答如下：\n\n"
+             + "\n\n".join(results))
+    # I1：唯一出口走 compose，历史只在投递成功后写入
     sent = await compose_turn(
         Turn(chat_id, sender, sender_id, question, final, "MULTI-TASK"),
         send=send_reply, record=record_history,

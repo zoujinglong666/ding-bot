@@ -1866,6 +1866,39 @@ def _golden_multi_task_routes_subtask() -> str:
             f"planner={bool(seen.get('planner'))} sent={seen.get('sent')}")
 
 
+def _golden_multi_task_single_send() -> str:
+    """P2 黄金：多任务所有子问题汇总后只发一条，按原顺序，不逐条刷屏。"""
+    intent = {
+        "intent": "multi_task", "source": "llm", "answer_shape": "text",
+        "slots": {"subtasks": ["先查 A", "再写一首歌"]},
+        "sub_intents": [{"intent": "general", "order": 1},
+                        {"intent": "general", "order": 2}],
+    }
+    sent: list[str] = []
+
+    async def fake_send(_cid, text):
+        sent.append(text)
+        return True
+
+    async def fake_answer(*args, **kwargs):
+        return "答案", False
+
+    async def fake_dispatch(*args, **kwargs):
+        return None, None
+
+    with patch.object(reply_bot, "send_reply", fake_send), \
+            patch.object(reply_bot, "answer_with_tools", fake_answer), \
+            patch.object(reply_bot, "dispatch_intent", fake_dispatch), \
+            patch.object(reply_bot, "record_history", lambda *a, **k: None):
+        ok = _run(reply_bot.maybe_answer_multi_task(
+            "cid", "邹京龙", "oid", "q", intent, time.monotonic() + 60, False))
+    joined = "\n".join(sent)
+    return (f"ok={ok} sends={len(sent)} "
+            f"both={'先查 A' in joined and '再写一首歌' in joined} "
+            f"order={joined.find('先查 A') < joined.find('再写一首歌')} "
+            f"no_intro={'收到，这条消息里有' not in joined}")
+
+
 def _golden_leave_draft_persisted() -> str:
     """P2 黄金：请假草稿落跨轮状态库，另一实例可见（重启不丢）。"""
     import leave_flow
@@ -3368,9 +3401,12 @@ def build_cases() -> list[Case]:
           "P0 黄金：多任务子问题必须还原成有确定性 handler 的意图，槽位不得乱继承",
           "first=role_members slots=['dept', 'role'] second=None third=None",
           _golden_subtask_routing, match="eq"),
+        C("multi_task_single_send", "多任务汇总为一条发送，不逐条刷屏",
+          "ok=True sends=1 both=True order=True no_intro=True",
+          _golden_multi_task_single_send, match="eq"),
         C("golden_multi_task_routes_subtask",
           "P0 黄金：多任务里可确定性回答的子问题不得交给通用规划器",
-          "ok=True handler=role_members planner=True sent=4",
+          "ok=True handler=role_members planner=True sent=1",
           _golden_multi_task_routes_subtask, match="eq"),
         C("plan_ref_matrix",
           "P0 黄金：上一步结构化字段可被引用；引用不到必须留痕，不得静默丢弃",
