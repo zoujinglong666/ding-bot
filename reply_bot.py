@@ -7293,6 +7293,11 @@ async def _handle_event_impl(evt: dict, question: str):
             clarify = f"{display_name(sender, sender_id)}，{clarify_question}"
             await reply_with_history(clarify, "CLARIFY")
             return
+    # 艾特全群：模型判成 action/mention_all，必须真的构造全员@消息并发送，
+    # 不能只回一句「正在执行」空话（2026-12-14 事故）。
+    if _is_mention_all(intent, question):
+        if await _do_mention_all(chat_id, sender, sender_id):
+            return
     # 多问题：Plan-and-Solve，拆成子任务逐个处理，最后按原顺序汇总。
     if intent.get("intent") == "multi_task" and await maybe_answer_multi_task(
             chat_id, sender, sender_id, question, intent, deadline, admin):
@@ -8661,6 +8666,67 @@ async def _resolve_group_ids(gids: list[str]) -> list[str]:
             print(f"[WARN] 群 ID「{gid}」无法解析，保留短 ID 用于事件过滤")
             resolved.append(gid)
     return resolved
+
+
+def _is_mention_all(intent: dict, question: str) -> bool:
+    """是否「艾特群里每个人」动作：只读结构化 action 槽位，不靠问法正则。"""
+    slots = intent.get("slots") if isinstance(intent, dict) else {}
+    slots = slots if isinstance(slots, dict) else {}
+    action = str(slots.get("action") or "").strip().lower()
+    return action == "mention_all"
+
+
+async def _do_mention_all(chat_id: str, sender: str, sender_id: str) -> bool:
+    """取群成员 → 构造全员@正文 → 经出站真at通道发送；失败如实说明。"""
+    if not chat_id:
+        return False
+    print("[AT] 艾特全群：读取群成员")
+    try:
+        full = await resolve_full_cid(chat_id)
+        _ci, users, _bots, ok = await _group_roster(full)
+    except Exception as e:
+        print(f"[AT] 艾特全群成员读取失败: {e}")
+        users, ok = [], False
+    failure = ""
+    if not ok or not users:
+        failure = "群成员查询失败，暂时没法艾特大家，请稍后再试 🙂"
+    else:
+        text = _mention_all_text(users)
+        if not text:
+            failure = "没读到可艾特的群成员，请稍后再试 🙂"
+    if failure:
+        await send_reply(chat_id, failure)
+        record_history(chat_id, f"{display_name(sender, sender_id)} 问：艾特群里每个人",
+                       failure, sender)
+        print(f"[REPLY][AT-ALL] {failure[:20]}")
+        return True
+    # 出站 send_reply 会把 @名字 转成钉钉真 at；记录只写这次投递
+    sent = await send_reply(chat_id, text)
+    if sent:
+        record_history(chat_id,
+                       f"{display_name(sender, sender_id)} 问：艾特群里每个人",
+                       text, sender)
+        print(f"[REPLY][AT-ALL] {len(users)} 人 -> 成功")
+    else:
+        fail2 = "消息发送失败，艾特没成功，请稍后再试 🙂"
+        await send_reply(chat_id, fail2)
+        record_history(chat_id, f"{display_name(sender, sender_id)} 问：艾特群里每个人",
+                       fail2, sender)
+    return True
+
+
+def _mention_all_text(members: list[dict]) -> str:
+    """构造「艾特全群」正文：只用成员真实昵称/姓名，逐个 @，交给出站转真 at。"""
+    names = []
+    for m in members or []:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("nick") or m.get("name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        return ""
+    return "各位注意：" + " ".join(f"@{n}" for n in names)
 
 
 async def _at_members_provider(chat_id: str) -> list[dict]:

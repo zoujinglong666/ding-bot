@@ -1950,6 +1950,22 @@ def _golden_leave_draft_persisted() -> str:
     return f"ok={ok}"
 
 
+def _golden_mention_all_message() -> str:
+    """P2 黄金：艾特全群构造的文本含所有群成员@名，且经出站转真at覆盖全员。"""
+    from agent_core.bot_identity import resolve_at_mentions
+    from reply_bot import _mention_all_text
+
+    members = [
+        {"name": "Carter（邹京龙）", "nick": "邹京龙", "openDingtalkId": "OID-ZOU"},
+        {"name": "Felix（赖福彬）", "nick": "赖福彬", "openDingtalkId": "OID-LAI"},
+    ]
+    text = _mention_all_text(members)
+    body, ids = resolve_at_mentions(text, members)
+    return (f"text={text} at_count={len(ids)} "
+            f"all_at={'@邹京龙' in text and '@赖福彬' in text} "
+            f"all_real={'<@OID-ZOU>' in body and '<@OID-LAI>' in body}")
+
+
 def _golden_outbound_real_at() -> str:
     """P2 黄金：出站把文本 @群成员名 转成真 at 占位符 + 标识，不误伤机器人名/无关@。"""
     from agent_core.bot_identity import resolve_at_mentions
@@ -3178,6 +3194,9 @@ def build_cases() -> list[Case]:
           "grounded=True exemplar=chitchat", _golden_bot_self_reference_grounded, match="eq"),
         C("v2_task_store_unified", "V2 任务状态跨实例可见且行为等价",
           "cross=True idem=True follow=True gone=True", _golden_v2_task_store_unified, match="eq"),
+        C("mention_all_message", "艾特全群构造的文本覆盖所有成员且出站全转真at",
+          "text=各位注意：@邹京龙 @赖福彬 at_count=2 all_at=True all_real=True",
+          _golden_mention_all_message, match="eq"),
         C("outbound_real_at", "出站文本@群成员转真at占位符，机器人名不误伤",
           "ids=OID-ZOU,OID-LAI placeholder=True no_fake_zou=True bot_kept=True",
           _golden_outbound_real_at, match="eq"),
