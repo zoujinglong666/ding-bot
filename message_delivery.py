@@ -1,20 +1,24 @@
-import aiohttp
 import asyncio
 import base64 as b64lib
 import contextvars
 import hashlib
 import hmac
+import json
 import re
 import time
 import urllib.parse
 from dataclasses import dataclass
 
+import aiohttp
+
 import dm_entry
+from agent_core.bot_identity import resolve_at_mentions
 from dws_client import (
     mask_sensitive,
     run_dws,
     same_group,
 )
+from group_config import ROBOT_NAMES
 from group_config import GROUP_CONFIGS, GroupConfig
 
 
@@ -260,21 +264,67 @@ async def send_direct(chat_id: str, text: str) -> bool:
     return ok_all
 
 
-async def send_reply(chat_id: str, text: str) -> bool:
-    """统一出口：私聊控制台走登录身份发送，群聊走机器人 webhook。
+# 真 at 的群成员来源：由启动层注入（惰性拉取 + 缓存），测试可直接替换。
+# 默认 None 表示不启用真 at（保持旧行为），避免任何隐式网络调用。
+_at_member_provider = None
 
-    请假等隐私流程只在私聊里出方案，所以这里必须先分流，不能把私聊内容
-    落回到默认群 webhook（否则加了口子还是泄露）。
+
+def set_at_member_provider(provider) -> None:
+    """注入「群 id -> 群成员列表」的异步提供者；None 关闭真 at。"""
+    global _at_member_provider
+    _at_member_provider = provider
+
+
+async def _send_group_with_at(chat_id: str, body: str, at_ids: list[str]) -> bool:
+    """用登录身份 + DWS 真 at 参数发送一条 markdown 消息（含 <@id> 占位符）。"""
+    if not at_ids:
+        return False
+    cmd = ["chat", "+messages-send", "--as", "user", "--group", chat_id,
+           "--markdown", body[:4000], "--at-open-dingtalk-ids", ",".join(at_ids),
+           "--yes", "-f", "json"]
+    try:
+        out = await run_dws(cmd, timeout=45)
+    except Exception as e:
+        print(f"[AT] 真at发送异常: {e}")
+        return False
+    compact = (out or "").replace(" ", "")
+    ok = ('"ok":true' in compact or '"messageId"' in compact
+          or '"processQueryKey"' in compact or '"failedCount":0' in compact)
+    if ok:
+        scope = _SEND_SCOPE.get()
+        if scope:
+            _SCOPE_SENT[scope] = _SCOPE_SENT.get(scope, 0) + 1
+        return True
+    print(f"[AT] 真at发送失败: {str(out)[:200]}")
+    return False
+
+
+async def send_reply(chat_id: str, text: str) -> bool:
+    """统一出口：私聊走登录身份；群聊默认 webhook，含真@时用登录身份+DWS at 参数。
+
+    假艾特（文本 `@张三`）只显示文字、对方收不到通知。这里把 @群成员名 解析成
+    DWS 真 at（`<@openDingTalkId>` 占位符 + --at-open-dingtalk-ids），让被@的人
+    真收到提醒；群成员解析不到或没有 @ 时保持原 webhook 流程不变。
     """
     if dm_entry.is_direct(chat_id):
         return await send_direct(chat_id, text)
+    text = sanitize_outbound(strip_evidence_marks(mask_sensitive(text or "")))
+    if not text.strip():
+        text = "（空回复）"
+    # 真 at：仅当正文 @ 了可解析的群成员时才切换发送通道
+    if _at_member_provider is not None:
+        try:
+            members = await _at_member_provider(chat_id)
+        except Exception as e:
+            print(f"[AT] 群成员读取失败，回退普通发送: {e}")
+            members = []
+        at_body, at_ids = resolve_at_mentions(text, members, robot_names=ROBOT_NAMES)
+        if at_ids:
+            return await _send_group_with_at(chat_id, at_body, at_ids)
     webhook = _active_webhook(chat_id)
     if not webhook or "access_token=" not in webhook:
         print("[ERROR] 群未配置机器人 webhook（ROBOT_ACCESS_TOKEN）")
         return False
-    text = sanitize_outbound(strip_evidence_marks(mask_sensitive(text or "")))
-    if not text.strip():
-        text = "（空回复）"
     chunks = _split_text(text)
     results = []
     for idx, chunk in enumerate(chunks):

@@ -1950,6 +1950,23 @@ def _golden_leave_draft_persisted() -> str:
     return f"ok={ok}"
 
 
+def _golden_outbound_real_at() -> str:
+    """P2 黄金：出站把文本 @群成员名 转成真 at 占位符 + 标识，不误伤机器人名/无关@。"""
+    from agent_core.bot_identity import resolve_at_mentions
+
+    members = [
+        {"name": "Carter（邹京龙）", "nick": "邹京龙", "openDingtalkId": "OID-ZOU"},
+        {"name": "Felix（赖福彬）", "nick": "赖福彬", "openDingtalkId": "OID-LAI"},
+        {"name": "智能小助手2", "nick": "智能小助手2", "openDingtalkId": "OID-BOT"},
+    ]
+    text = "@邹京龙 你问的是这个，@赖福彬 也看下；@智能小助手2 不用真at"
+    body, ids = resolve_at_mentions(text, members, robot_names=["智能小助手2"])
+    return (f"ids={','.join(ids)} "
+            f"placeholder={'<@OID-ZOU>' in body and '<@OID-LAI>' in body} "
+            f"no_fake_zou={'@邹京龙' not in body} "
+            f"bot_kept={'@智能小助手2' in body}")
+
+
 def _golden_evidence_stripped_before_compose() -> str:
     """P2 黄金：证据块在 compose 前由 tool_evidence 唯一裁决，不是出站正则截断。"""
     import message_delivery
@@ -3161,6 +3178,9 @@ def build_cases() -> list[Case]:
           "grounded=True exemplar=chitchat", _golden_bot_self_reference_grounded, match="eq"),
         C("v2_task_store_unified", "V2 任务状态跨实例可见且行为等价",
           "cross=True idem=True follow=True gone=True", _golden_v2_task_store_unified, match="eq"),
+        C("outbound_real_at", "出站文本@群成员转真at占位符，机器人名不误伤",
+          "ids=OID-ZOU,OID-LAI placeholder=True no_fake_zou=True bot_kept=True",
+          _golden_outbound_real_at, match="eq"),
         C("evidence_stripped_before_compose", "证据块在 compose 前剥离，出站层不再正则截断",
           "ok=True", _golden_evidence_stripped_before_compose, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",

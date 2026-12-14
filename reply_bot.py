@@ -1013,6 +1013,8 @@ OUTBOX_DEDUPE_WINDOW_SECONDS = max(
 V2_OUTBOX_RECONCILE_SECONDS = max(60, int(os.getenv("V2_OUTBOX_RECONCILE_SECONDS", "300") or 300))
 V2_MULTI_IMAGE_ENABLED = os.getenv("V2_MULTI_IMAGE_ENABLED", "1") != "0"
 v2_task_store = TaskStore()
+# 出站真 at 的群成员缓存：{chat_id: (fetched_at, users)}，60s 过期
+_AT_MEMBERS_CACHE: dict[str, tuple[float, list[dict]]] = {}
 # ==================== 群级长期记忆（P1/P2） ====================
 _MEMORY_STORE = None
 _MEMORY_ROUTER = None
@@ -8661,8 +8663,29 @@ async def _resolve_group_ids(gids: list[str]) -> list[str]:
     return resolved
 
 
+async def _at_members_provider(chat_id: str) -> list[dict]:
+    """真 at 用：取群成员（人类），60s 缓存；解析失败返回空列表回退普通发送。"""
+    now = time.monotonic()
+    cached = _AT_MEMBERS_CACHE.get(chat_id)
+    if cached and now - cached[0] < 60:
+        return cached[1]
+    try:
+        full = await resolve_full_cid(chat_id)
+        _ci, users, _bots, ok = await _group_roster(full)
+        if not ok:
+            return []
+        _AT_MEMBERS_CACHE[chat_id] = (now, users)
+        return users
+    except Exception as e:
+        print(f"[AT] 群成员读取失败: {e}")
+        return []
+
+
 def main():
     global BOT_GROUP_ID, GROUP_IDS, _bound_group
+    # 出站真 at：注入群成员来源，@群成员名 才会被转成钉钉真 at
+    from message_delivery import set_at_member_provider
+    set_at_member_provider(_at_members_provider)
     if not os.getenv("AGNES_API_KEY"):
         raise SystemExit("请先在 .env 中填写 AGNES_API_KEY")
     webhooks = [ROBOT_WEBHOOK, *(cfg.webhook for cfg in EXTRA_GROUP_DELIVERIES.values())]

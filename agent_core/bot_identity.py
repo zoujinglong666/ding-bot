@@ -25,6 +25,51 @@ _DECORATION_RE = re.compile(r"^[\W_]+|[\W_]+$")
 _ROLE_SUFFIX_RE = re.compile(r"(机器人|robot|bot|小助手)$", re.IGNORECASE)
 
 
+def resolve_at_mentions(
+    text: str, members: Iterable[dict], *, robot_names: Iterable[str] = (),
+) -> tuple[str, list[str]]:
+    """把出站文本里的「@群成员名」转成钉钉真 at 占位符 `<@openDingTalkId>`。
+
+    只替换能在 members 里精确匹配到名字/昵称、且不是机器人的人；机器人名保留
+    文本 @（出站层另有去 @ 防自触发逻辑），解析不到的人也保留原文本不猜测。
+    返回 (替换后的正文, at 标识列表)。占位符格式由 DWS --as user 真 at 约定。
+    """
+    body = str(text or "")
+    members = [m for m in (members or []) if isinstance(m, dict)]
+    bots = {normalize_bot_name(n) for n in (robot_names or []) if n}
+    indices: list[tuple[int, int, str]] = []  # (start, end, oid)
+    for m in members:
+        oid = str(_pick(m, "openDingtalkId", "openDingTalkId", "userId") or "").strip()
+        if not oid:
+            continue
+        names = {str(_pick(m, "name", "nick", "memberNick", "memberEmpName") or "").strip()}
+        names |= {str(_pick(m, "nick", "memberNick") or "").strip()}
+        names = {n for n in names if n}
+        if any(normalize_bot_name(n) in bots for n in names):
+            continue  # 机器人不算被 at 的人
+        for name in sorted(names, key=len, reverse=True):
+            token = "@" + name
+            start = 0
+            while True:
+                i = body.find(token, start)
+                if i < 0:
+                    break
+                end = i + len(token)
+                # 避免与更长的名字重复占位（如同时有"邹京龙"和"邹京龙2"）
+                if (i, end, oid) not in indices and not any(
+                        s < i and e >= end for s, e, _ in indices):
+                    indices.append((i, end, oid))
+                start = end
+    result, last, ids = [], 0, []
+    for start, end, oid in sorted(indices):
+        result.append(body[last:start])
+        result.append(f"<@{oid}>")
+        ids.append(oid)
+        last = end
+    result.append(body[last:])
+    return "".join(result), list(dict.fromkeys(ids))
+
+
 def _pick(obj: Any, *keys: str) -> Any:
     if not isinstance(obj, dict):
         return None

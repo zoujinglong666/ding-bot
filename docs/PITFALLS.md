@@ -1016,6 +1016,45 @@ sent = await compose_turn(
 
 ---
 
+## 优化记录：出站真 @（文本假艾特 → 钉钉真 at）
+
+### 现象
+机器人回复里写 `@邹京龙` 只是纯文本，对方收不到通知。群里其他机器人（biu++）也是文本 @。
+用户要求：「艾特人的时候 我希望是真艾特 而不是文本艾特的假艾特」。
+
+### 技术调查（dry-run 验证，不发真消息）
+- 群成员接口 `+chat-members-list` 的 users 带 `openDingtalkId`（真 at 需要的标识）；
+- 钉钉 webhook markdown **不支持 at**，必须走 DWS `+messages-send`；
+- `--as user --markdown "<@openDingTalkId> …" --at-open-dingtalk-ids <id>` 验证通过：
+  正文占位符与 at 参数一致，真 at 生效；
+- `--as bot --robot-code normal` 虽然支持 at 参数，但 dry-run 显示它把正文 `<@id>` 改成
+  纯文本 `@id`、且 at 字段拼写异常（`atOpendingtalkIds`），真 at 不可靠 → 采用 user 身份
+  （项目既有 `_tool_send_group_message` 也是 `--as user` 发群消息，身份一致）。
+
+### 修法（唯一归属点，不侵入 compose_turn 的 30+ 调用点）
+- `agent_core.bot_identity.resolve_at_mentions(text, members, robot_names=)` 纯函数：
+  把 `@群成员名/昵称` 转成 `<@openDingTalkId>` 占位符并收集 at 标识；
+  机器人名不转（保留文本 @ 由出站层去 @ 防自触发）、解析不到的人不猜测；
+- `message_delivery`：`set_at_member_provider()` 注入群成员来源（默认 None 关闭真 at），
+  `send_reply` 检测到 at 标识时走 `_send_group_with_at()`（DWS `--as user --markdown`
+  + `--at-open-dingtalk-ids`），无 at 时保持原 webhook 流程；
+- `reply_bot` 启动注入 `_at_members_provider`（`resolve_full_cid` + `_group_roster`，60s 缓存）。
+
+### 黄金用例
+`outbound_real_at`：`@邹京龙`/`@赖福彬` 转 `<@OID>` 占位符 + ids，`@智能小助手2` 保留文本不误伤。
+端到端（临时脚本已删）：有 at → DWS 真 at 通道，无 at → webhook，已验证。
+
+### 边界情形
+- 无群成员 provider / 读取失败 → 回退普通 webhook，不影响既有发送；
+- 群成员解析不到的人 → 保留文本 @，不编造标识；
+- 多群：provider 按 chat_id 分别缓存，不串群；
+- 身份：真 at 消息以登录用户身份发（与项目既有 user 身份发群消息一致），牺牲机器人显示身份换 at 生效。
+
+### 教训
+**「看起来 @ 了」不等于「真通知到人了」**。文本 @ 是装饰，真 at 是消息结构里的字段。要真 at 必须用通道支持的 at 参数 + 正文占位符，且占位符与参数标识必须同源。
+
+---
+
 ## 坑 13：被 defer 的向量仍压低模型置信度（审查发现的两处残留，本次修复）
 
 修完坑 10（向量低置信不再跳过 LLM）后，我对向量层做了一次全流程审查，又发现**两处**
