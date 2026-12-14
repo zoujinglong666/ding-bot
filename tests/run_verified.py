@@ -2020,6 +2020,27 @@ def _golden_plan_typed_artifact() -> str:
     return f"step={art.step} dept={art.fields.get('部门')}"
 
 
+def _golden_unknown_tool_params_dropped() -> str:
+    """P2 黄金：参数契约唯一归属点剔除未声明参数，模型幻觉不流进工具。"""
+    import reply_bot
+    from agent_core.tools.registry import ToolRegistry
+    from agent_core.planning import plan as plan_mod
+
+    reg = ToolRegistry(reply_bot.TOOL_REGISTRY)
+    ok, _msg, args = reg.validate_params("search_chat", {"days": 7, "time": "今天"})
+    # 已声明的别名/真实参数必须保留，否则补齐声明会把合法参数误删
+    ok2, _, alias_args = reg.validate_params(
+        "gitlab_search_code", {"keyword": "PlusTable"})
+    decision = {"plan": [{"tool": "search_chat", "args": {"time": "今天"}}]}
+    normalized = plan_mod.from_intent(
+        decision, validator=reg.validate_params, is_registered=reg.has,
+        allowed_tools={"search_chat"})
+    plan_args = normalized.steps[0].args if normalized else {}
+    return (f"ok={ok and ok2} time_dropped={'time' not in args} "
+            f"alias_kept={'keyword' in alias_args} "
+            f"plan_clean={'time' not in plan_args}")
+
+
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
@@ -2967,6 +2988,9 @@ def build_cases() -> list[Case]:
           _golden_proactive_lookup_uses_raw, match="eq"),
         C("plan_typed_artifact", "工具结果输出 typed artifact",
           "step=1 dept=前端组", _golden_plan_typed_artifact, match="eq"),
+        C("unknown_tool_params_dropped", "未声明参数在唯一校验点剔除、已声明别名保留",
+          "ok=True time_dropped=True alias_kept=True plan_clean=True",
+          _golden_unknown_tool_params_dropped, match="eq"),
         C("plan_bounded_replan", "失败回灌重规划有硬上限",
           "attempts=['bad', 'retry1', 'retry2'] success=1",
           _golden_plan_bounded_replan, match="eq"),

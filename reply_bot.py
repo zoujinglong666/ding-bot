@@ -1823,7 +1823,8 @@ TOOL_REGISTRY: dict[str, dict] = {
         "desc": "查人/部门成员/某职位的人（仅公开字段）",
         "params": {"name": {"required": False, "type": "str"},
                    "dept": {"required": False, "type": "str"},
-                   "role": {"required": False, "type": "str"}},
+                   "role": {"required": False, "type": "str"},
+                   "gender": {"required": False, "type": "str"}},
         "run": _tool_search_contact,
         "cache": None,  # 含个人信息的查询结果不缓存（PRD §5.9）
     },
@@ -1863,7 +1864,10 @@ TOOL_REGISTRY: dict[str, dict] = {
     },
     "search_web": {
         "desc": "联网搜索实时/外部信息（新闻、天气、股价、汇率、最新动态、百科）",
-        "params": {"query": {"required": True, "type": "str"},
+        "params": {"query": {"required": True, "type": "str", "aliases": ("q",)},
+                   # 别名/工具级选项显式声明，避免被当成幻觉参数（run 确实读取）
+                   "q": {"required": False, "type": "str"},
+                   "search_depth": {"required": False, "type": "str"},
                    "days": {"required": False, "type": "int"},
                    "max_results": {"required": False, "type": "int"}},
         "run": _tool_search_web,
@@ -1897,7 +1901,8 @@ TOOL_REGISTRY: dict[str, dict] = {
     },
     "gitlab_search_code": {
         "desc": "在 GitLab test 分支搜索代码（默认限定 src/，按组件名/关键字定位源码文件）",
-        "params": {"query": {"required": True, "type": "str"},
+        "params": {"query": {"required": True, "type": "str", "aliases": ("keyword",)},
+                   "keyword": {"required": False, "type": "str"},  # query 的别名
                    "path": {"required": False, "type": "str"},
                    "max_hits": {"required": False, "type": "int"}},
         "run": _tool_gitlab_search_code,
@@ -1908,7 +1913,8 @@ TOOL_REGISTRY: dict[str, dict] = {
         "desc": "给指定同事发私聊消息（仅管理员）",
         "params": {"name": {"required": True, "type": "str"},
                    "text": {"required": True, "type": "str"},
-                   "basis": {"required": False, "type": "dict"}},
+                   "basis": {"required": False, "type": "dict"},
+                   "dry_run": {"required": False, "type": "int"}},
         "run": _tool_send_dm,
         "cache": None,
     },
@@ -1949,7 +1955,8 @@ TOOL_REGISTRY: dict[str, dict] = {
     },
     "create_todo": {
         "desc": "创建钉钉待办（指定 assignee 按姓名指派，否则给自己建，仅管理员）",
-        "params": {"title": {"required": True, "type": "str"},
+        "params": {"title": {"required": True, "type": "str", "aliases": ("task",)},
+                   "task": {"required": False, "type": "str"},  # title 的别名
                    "due": {"required": False, "type": "str"},
                    "assignee": {"required": False, "type": "str"},
                    "dry_run": {"required": False, "type": "int"}},
@@ -1998,6 +2005,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "half_day": {"required": False, "type": "int"},
                    "confirm": {"required": False, "type": "int"},
                    "cancel": {"required": False, "type": "int"},
+                   "images": {"required": False, "type": "str"},  # 病假条图片路径
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_submit_leave,
         "cache": None,

@@ -23,8 +23,12 @@ class ToolRegistry:
         declared = dict(spec.get("params") or {})
         for key, rule in declared.items():
             value = args.get(key)
-            if rule.get("required") and (value is None or str(value).strip() == ""):
-                return False, f"参数校验失败：缺少必填参数 {key}（{spec.get('desc', '')}）。请重新输出 [TOOL] 指令并带上 {key}", args
+            if rule.get("required"):
+                # 工具按「主参数 or 别名」读取；required 也必须认别名，
+                # 否则模型用登记的别名反而被判缺参（alias 本身已是契约的一部分）。
+                candidates = [value] + [args.get(a) for a in (rule.get("aliases") or ())]
+                if not any(v is not None and str(v).strip() for v in candidates):
+                    return False, f"参数校验失败：缺少必填参数 {key}（{spec.get('desc', '')}）。请重新输出 [TOOL] 指令并带上 {key}", args
             if value is not None and rule.get("type") == "int":
                 try:
                     args[key] = int(value)
@@ -32,9 +36,10 @@ class ToolRegistry:
                     return False, f"参数校验失败：{key} 必须是整数，收到「{value}」。请修正后重新输出 [TOOL] 指令", args
             elif value is not None and rule.get("type") == "str" and not isinstance(value, str):
                 args[key] = str(value)
-        # 未声明参数不做剔除（可能存在工具读取未登记参数的情况，剔除会静默破坏行为），
-        # 但必须留痕：模型参数幻觉与 params 声明缺失都能从这条日志里看出来。
+        # 未声明参数在唯一契约点剔除：工具实际读取的参数（含别名）都已在
+        # params 声明，留下的只可能是模型幻觉。仍留痕，便于追查幻觉来源。
         unknown = sorted(k for k in args if k not in declared)
         if unknown:
-            print(f"[TOOL] {name} 收到未在 params 中声明的参数: {unknown}")
+            print(f"[TOOL] {name} 丢弃未声明参数（模型幻觉）: {unknown}")
+            args = {k: v for k, v in args.items() if k in declared}
         return True, "", args
