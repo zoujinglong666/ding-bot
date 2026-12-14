@@ -25,7 +25,7 @@ import aiohttp
 from dotenv import load_dotenv
 
 from memory_store import KINDS as MEMORY_KINDS
-from memory_store import MemoryStore
+from memory_store import MemoryGuardError, MemoryStore
 
 load_dotenv(override=True)
 
@@ -59,7 +59,7 @@ from agent_core.gateway.inbound import InboundGateway
 from agent_core.journal import emit as journal_emit, new_id as journal_new_id
 from agent_core.journal import reset_context as journal_reset_context
 from agent_core.journal import set_context as journal_set_context
-from agent_core.memory_guard import check_memory_write, detect_memory_conflicts
+from agent_core.memory_guard import detect_memory_conflicts
 from agent_core.memory_router import MemoryRouter
 from agent_core.outbox import OUTBOX, make_key
 from agent_core.policy_gate import POLICY_GATE
@@ -1631,17 +1631,14 @@ async def _tool_memory_save(args: dict, ctx: dict) -> str:
     source = (f"{who} {_now_str()}"
               + (f"；用户原话：{anchor}" if anchor else "")
               + (f"；{note}" if note else ""))[:300]
-    # 幻觉传递防护：写入前校验 content 是否锚定用户原话/本轮工具证据
-    guard = check_memory_write(content, kind, anchor, ctx.get("evidence"))
-    if not guard.allowed:
-        print(f"[MEMORY-GUARD] 拒绝写入: {guard.reason}")
-        return f"记忆写入被拒绝：{guard.reason}"
+    # 门禁唯一归属在 store 层：这里只把用户原话与工具证据交给它，不自行裁决。
     try:
         cid, created = get_memory().save_candidate(
             ns, kind, topic, content[:500], scope, source, who,
-            evidence_refs=guard.evidence_refs,
-            confidence=guard.confidence,
-            assertion_type=guard.assertion_type)
+            anchor=anchor, evidence=ctx.get("evidence"))
+    except MemoryGuardError as e:
+        print(f"[MEMORY-GUARD] 拒绝写入: {e.reason}")
+        return f"记忆写入被拒绝：{e.reason}"
     except Exception as e:
         print(f"[MEMORY] 写入失败: {e}")
         return f"记忆写入失败：{e}"
@@ -2567,7 +2564,8 @@ async def _send_turn_answer(chat_id: str, answer: str, question: str,
         Turn(chat_id=chat_id, sender=sender, sender_id=sender_id,
              question=question, answer=answer, tag=tag),
         send=send_reply, record=record_history, notice=_with_model_error_notice,
-        safe_log=_safe_log_text, display_name=display_name)
+        safe_log=_safe_log_text, display_name=display_name,
+        polish=lambda text: _enforce_chat_evidence(text, [], question))
     print(f"[REPLY][{tag}] -> {sender}: {'成功' if sent else '失败'}")
     return sent
 
@@ -8233,7 +8231,8 @@ async def _send_proactive_reply(chat_id: str, question: str, trigger_kind: str,
         sent = await compose_turn(
             Turn(chat_id, ROBOT_NAME, "", question, answer, "PROACTIVE"),
             send=send_reply, record=_record_proactive,
-            notice=lambda x: x, safe_log=_safe_log_text, display_name=display_name)
+            notice=lambda x: x, safe_log=_safe_log_text, display_name=display_name,
+            polish=lambda text: _enforce_chat_evidence(text, [], question))
         return sent
     except Exception as exc:
         _note_model_error(exc)
@@ -8312,7 +8311,8 @@ async def _handle_proactive_lookup(chat_id: str, message: str, sender: str,
             Turn(chat_id, str(sender or ""), str(sender_id or ""),
                  message, answer, "PROACTIVE-LOOKUP"),
             send=send_reply, record=_record_lookup,
-            notice=lambda x: x, safe_log=_safe_log_text, display_name=display_name)
+            notice=lambda x: x, safe_log=_safe_log_text, display_name=display_name,
+            polish=lambda text: _enforce_chat_evidence(text, [], message))
         journal_emit("proactive.lookup", chat_id=chat_id, sender=str(sender or ""),
                      sender_id=str(sender_id or ""), tool_used=bool(tool_used), sent=sent)
         return sent

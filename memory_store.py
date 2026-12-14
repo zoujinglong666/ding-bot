@@ -19,11 +19,20 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from agent_core.memory_guard import MemoryGuardResult, check_memory_write
 from agent_core.state_paths import state_path
 
 JsonDict = dict[str, object]
 
 KINDS = ("Fact", "Preference", "Decision", "Task")
+
+
+class MemoryGuardError(Exception):
+    """写入被门禁拒绝；调用方据此向用户说明原因，不自行判门禁。"""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 STATUS_CN = {
     "active": "生效",
@@ -79,7 +88,9 @@ CREATE TABLE IF NOT EXISTS candidates(
     assertion_type TEXT NOT NULL DEFAULT 'user_statement',
     source_kind TEXT NOT NULL DEFAULT 'user_statement',
     salience REAL NOT NULL DEFAULT 0.5,
-    valid_until REAL NOT NULL DEFAULT 0
+    valid_until REAL NOT NULL DEFAULT 0,
+    anchor TEXT NOT NULL DEFAULT '',
+    evidence_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_candidates_ns ON candidates(namespace, status);
 
@@ -254,7 +265,13 @@ class MemoryStore:
             ("verified_at", "REAL NOT NULL DEFAULT 0"),
             ("dream_state", "TEXT NOT NULL DEFAULT 'none'"),
         )
-        for table, columns in (("atoms", common + atom_only), ("candidates", common)):
+        # 门禁溯源列：候选必须记住写入时的用户原话与工具证据，approve 时复核
+        candidate_only = (
+            ("anchor", "TEXT NOT NULL DEFAULT ''"),
+            ("evidence_json", "TEXT NOT NULL DEFAULT '[]'"),
+        )
+        for table, columns in (("atoms", common + atom_only),
+                               ("candidates", common + candidate_only)):
             cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
             for col, ddl in columns:
                 if col not in cols:
@@ -299,8 +316,14 @@ class MemoryStore:
                        assertion_type: str = "user_statement",
                        source_kind: str = "user_statement",
                        salience: float = 0.5,
-                       valid_until: float = 0) -> tuple[str, bool]:
-        """写入候选；返回 (候选ID, 是否新建)。相同内容不重复入队。"""
+                       valid_until: float = 0,
+                       anchor: str = "",
+                       evidence: list[dict] | None = None) -> tuple[str, bool]:
+        """写入候选；返回 (候选ID, 是否新建)。相同内容不重复入队。
+
+        写入门禁只在 store 层裁决：任何调用方（reply_bot / memory_cli /
+        memory_router / 直接调用）都必须提供 anchor 与 evidence，未锚定即拒绝。
+        """
         kind = kind if kind in KINDS else "Fact"
         topic = _norm(topic)[:60] or _norm(content)[:20]
         content = _norm(content)[:500]
@@ -308,6 +331,14 @@ class MemoryStore:
         ns = _norm(namespace)
         if not ns or not content:
             raise ValueError("namespace 和 content 不能为空")
+        verdict: MemoryGuardResult = check_memory_write(
+            content, kind, anchor, evidence)
+        if not verdict.allowed:
+            raise MemoryGuardError(verdict.reason)
+        # 门禁结果唯一来源：覆盖调用方传入的溯源字段，避免门禁与字段值各判各的。
+        evidence_refs = verdict.evidence_refs
+        confidence = verdict.confidence
+        assertion_type = verdict.assertion_type
         with self._lock:
             dup = self._conn.execute(
                 "SELECT id FROM candidates WHERE namespace=? AND kind=? AND topic=?"
@@ -319,11 +350,12 @@ class MemoryStore:
             self._conn.execute(
                 "INSERT INTO candidates(id, namespace, kind, topic, content, scope, source,"
                 " status, created_by, created_at, evidence_refs, confidence, assertion_type,"
-                " source_kind, salience, valid_until)"
-                " VALUES(?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
+                " source_kind, salience, valid_until, anchor, evidence_json)"
+                " VALUES(?,?,?,?,?,?,?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (cid, ns, kind, topic, content, scope, source, actor, _now(),
                  json.dumps(list(evidence_refs or []), ensure_ascii=False),
-                 confidence, assertion_type, source_kind, float(salience), float(valid_until)))
+                 confidence, assertion_type, source_kind, float(salience), float(valid_until),
+                 str(anchor or ""), json.dumps(list(evidence or []), ensure_ascii=False)))
             self._journal(ns, cid, "candidate_create", after={
                 "kind": kind, "topic": topic, "content": content, "scope": scope,
             }, actor=actor)
@@ -358,11 +390,24 @@ class MemoryStore:
             "SELECT * FROM candidates WHERE id=?", (cid,)).fetchone()
 
     def approve(self, cid: str, actor: str = "", reason: str = "") -> tuple[bool, str]:
-        """审核通过：同名 topic 的旧 Atom 标记为已替代，新 Atom 生效"""
+        """审核通过：同名 topic 的旧 Atom 标记为已替代，新 Atom 生效。
+
+        与 save_candidate 共用同一个门禁：生效前按候选保存的锚点/证据复核，
+        防止绕过写入校验的旧条目或被改坏的内容混进长期记忆。
+        """
         with self._lock:
             cand = self._candidate(cid)
             if not cand:
                 return False, f"候选 {cid} 不存在"
+            anchor = str(_field(cand, "anchor", "") or "")
+            try:
+                evidence = json.loads(str(_field(cand, "evidence_json", "[]") or "[]"))
+            except (TypeError, ValueError):
+                evidence = []
+            verdict = check_memory_write(
+                str(cand["content"] or ""), str(cand["kind"] or ""), anchor, evidence)
+            if not verdict.allowed:
+                return False, f"记忆写入门禁拒绝：{verdict.reason}"
             if cand["status"] != "pending":
                 return False, f"候选 {cid} 已是「{STATUS_CN.get(cand['status'], cand['status'])}」状态"
             ns, kind, topic = cand["namespace"], cand["kind"], cand["topic"]

@@ -6,12 +6,13 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import time
-from dataclasses import dataclass, field
-from threading import RLock
+from dataclasses import asdict, dataclass, field
 
 from agent_core.rules import get as get_rule
+from agent_core.turn_state import StateDict
 
 FOLLOWUP_RE = get_rule("task_followup")
 NEW_TASK_RE = get_rule("task_new")
@@ -49,32 +50,44 @@ class TaskState:
         }
 
 
-class TaskStore:
-    """进程内任务表；生产重启后丢失是安全降级（不会误投递）。"""
+def _key_str(chat_id: str, user_id: str) -> str:
+    """(会话, 用户) 二元组 → StateDict 的稳定字符串键。"""
+    return json.dumps([str(chat_id or ""), str(user_id or "")], ensure_ascii=False)
 
-    def __init__(self, ttl_seconds: int | None = None):
+
+def _to_state(data: dict | None) -> TaskState | None:
+    """StateDict 里的 JSON dict 还原成 TaskState（key 从 list 转回 tuple）。"""
+    if not data:
+        return None
+    row = dict(data)
+    row["key"] = tuple(row.get("key") or ())
+    return TaskState(**row)
+
+
+class TaskStore:
+    """V2 任务表：统一落在 StateDict（sqlite + TTL + 锁），多实例/多 worker 共享。
+
+    本类不再持有自己的 dict、锁与过期判断；复合读-改-写复用 StateDict.locked()，
+    TTL 由 StateDict 统一裁决。公开 API 与旧实现完全一致，调用方无需改动。
+    """
+
+    def __init__(self, ttl_seconds: int | None = None, db_path: str | None = None):
         self.ttl = int(ttl_seconds or os.getenv("V2_TASK_TTL_SECONDS", "1800") or 1800)
-        self._states: dict[tuple[str, str], TaskState] = {}
-        self._lock = RLock()
+        self._store = StateDict("v2_task", db_path=db_path)
 
     @staticmethod
     def make_key(chat_id: str, user_id: str) -> tuple[str, str]:
         # sender_open_dingtalk_id 缺失时退回昵称，至少保证同群不同人不串任务
         return (str(chat_id or ""), str(user_id or ""))
 
-    def _alive(self, state: TaskState) -> bool:
-        return time.time() - state.updated_at <= self.ttl
+    def _load(self, key: tuple[str, str]) -> TaskState | None:
+        return _to_state(self._store.get(_key_str(*key)))
+
+    def _save(self, state: TaskState) -> None:
+        self._store.set(_key_str(*state.key), asdict(state), ttl=self.ttl)
 
     def get(self, chat_id: str, user_id: str) -> TaskState | None:
-        key = self.make_key(chat_id, user_id)
-        with self._lock:
-            state = self._states.get(key)
-            if state is None:
-                return None
-            if not self._alive(state):
-                self._states.pop(key, None)
-                return None
-            return state
+        return self._load(self.make_key(chat_id, user_id))
 
     def resolve_turn(self, chat_id: str, user_id: str, question: str) -> tuple[TaskState | None, str]:
         """判断这条消息是「补充当前任务」还是「开始新任务」。
@@ -100,19 +113,19 @@ class TaskStore:
         """开启新任务：覆盖同一 key 的旧状态，避免沿用上一次的构建号。"""
         key = self.make_key(chat_id, user_id)
         now = time.time()
-        with self._lock:
-            state = TaskState(key=key, category=category, created_at=now, updated_at=now,
-                              turns=[str(question or "")[:500]])
-            self._states[key] = state
-            return state
+        state = TaskState(key=key, category=category, created_at=now, updated_at=now,
+                          turns=[str(question or "")[:500]])
+        with self._store.locked():
+            self._save(state)
+        return state
 
     def update(self, state: TaskState, **fields) -> TaskState:
-        with self._lock:
+        with self._store.locked():
             for name, value in fields.items():
                 if hasattr(state, name):
                     setattr(state, name, value)
             state.updated_at = time.time()
-            self._states[state.key] = state
+            self._save(state)
             return state
 
     def append_turn(self, state: TaskState, question: str) -> None:
@@ -127,7 +140,7 @@ class TaskStore:
 
     def claim_delivery(self, state: TaskState, fingerprint: str) -> bool:
         """写操作投递占位：同一指纹或投递状态未知的任务不再重试。"""
-        with self._lock:
+        with self._store.locked():
             delivery = dict(state.delivery)
             if delivery.get("locked") or delivery.get("fingerprint") == fingerprint:
                 return False
@@ -138,11 +151,12 @@ class TaskStore:
             })
             state.delivery = delivery
             state.updated_at = time.time()
+            self._save(state)
             return True
 
     def mark_delivery(self, state: TaskState, receipt: str, ok: bool) -> dict:
         """成功才解锁；超时/失败一律锁住，后续消息不会触发重复投递。"""
-        with self._lock:
+        with self._store.locked():
             delivery = dict(state.delivery)
             delivery.update({
                 "receipt": receipt,
@@ -151,8 +165,8 @@ class TaskStore:
             })
             state.delivery = delivery
             state.updated_at = time.time()
+            self._save(state)
             return delivery
 
     def drop(self, chat_id: str, user_id: str) -> None:
-        with self._lock:
-            self._states.pop(self.make_key(chat_id, user_id), None)
+        self._store.pop(_key_str(chat_id, user_id), None)

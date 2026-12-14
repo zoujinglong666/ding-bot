@@ -31,6 +31,12 @@ class StateDict(MutableMapping):
         self._init_db()
 
     @contextmanager
+    def locked(self):
+        """复合读-改-写用的统一锁（唯一一份，调用方不再自建锁）。"""
+        with self._lock:
+            yield
+
+    @contextmanager
     def _conn(self):
         conn = sqlite3.connect(self.db_path, timeout=10)
         try:

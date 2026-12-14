@@ -1799,15 +1799,30 @@ def _golden_leave_draft_persisted() -> str:
     return f"ok={ok}"
 
 
-def _golden_outbound_no_raw_quotes() -> str:
-    """P2 黄金：出站回复不得把工具原文块【消息原文】发给群里。"""
+def _golden_evidence_stripped_before_compose() -> str:
+    """P2 黄金：证据块在 compose 前由 tool_evidence 唯一裁决，不是出站正则截断。"""
     import message_delivery
+    from agent_core.turn import Turn, compose_turn
+    from tool_evidence import _enforce_chat_evidence
 
     raw = ("邹哥，两场会都记着呢 📅\n\n【消息原文】\n"
-           "- 时间: 2026-12-12 16:31:30｜发言人：智能小助手｜原文：查邹京龙的日程，我这边查不到。\n"
-           "- 时间：2026-12-12 16:29:03｜发言人：智能小助手｜原文：我确实有些事做不了\n")
-    cleaned = message_delivery.sanitize_outbound(raw)
-    ok = "【消息原文】" not in cleaned and "时间:" not in cleaned and "原文：" not in cleaned
+           "- 时间: 2026-12-12 16:31:30｜发言人：智能小助手｜原文：查邹京龙的日程，我这边查不到。")
+    sent: list[str] = []
+
+    async def fake_send(_cid: str, text: str) -> bool:
+        sent.append(text)
+        return True
+
+    _run(compose_turn(
+        Turn("cid", "邹京龙", "oid", "只能我查", raw, "PROACTIVE"),
+        send=fake_send, record=None, notice=lambda x: x,
+        safe_log=lambda _a, b: b, display_name=lambda a, _b: a,
+        polish=lambda t: _enforce_chat_evidence(t, [], "只能我查")))
+    cleaned = sent[0] if sent else ""
+    # 出站 sanitize 不再负责剥证据块（那层只做脱敏/工具标记清理）
+    sanitize_still_strips = "【消息原文】" not in message_delivery.sanitize_outbound(raw)
+    ok = ("【消息原文】" not in cleaned and "原文：" not in cleaned
+          and not sanitize_still_strips)
     return f"ok={ok}"
 
 
@@ -1842,6 +1857,35 @@ def _golden_rag_summary_uses_all_messages() -> str:
     return f"fewer={rows_seen[0] < rows_seen[1]} loose={rows_seen[1]}"
 
 
+def _golden_v2_task_store_unified() -> str:
+    """P2 黄金：TaskStore 迁到统一 StateDict 后行为等价，且跨实例可见。"""
+    import os
+    import tempfile
+    import v2_task_state
+
+    with tempfile.TemporaryDirectory() as td:
+        db = os.path.join(td, "turn_state.sqlite")
+        s1 = v2_task_state.TaskStore(db_path=db)
+        s2 = v2_task_state.TaskStore(db_path=db)
+        st = s1.start("cid", "uid", "build_troubleshoot", "帮我查构建")
+        s1.update(st, status="active", selected_object={"number": 42})
+        s1.append_turn(st, "再看看提交")
+        # 跨实例可见：原进程内 dict 的第二个实例读不到
+        seen = s2.get("cid", "uid")
+        cross = bool(seen and seen.selected_object == {"number": 42}
+                     and len(seen.turns) == 2)
+        # 投递幂等等价：同一指纹只能 claim 一次
+        claim1 = s2.claim_delivery(seen, "fp-1")
+        claim2 = s1.claim_delivery(s1.get("cid", "uid"), "fp-1")
+        idem = claim1 is True and claim2 is False
+        # resolve_turn 等价：短补充句接续当前任务
+        _, turn = s2.resolve_turn("cid", "uid", "继续")
+        follow = turn == "followup"
+        s1.drop("cid", "uid")
+        gone = s2.get("cid", "uid") is None
+    return f"cross={cross} idem={idem} follow={follow} gone={gone}"
+
+
 def _golden_bot_self_reference_grounded() -> str:
     """P2 黄金：第二人称「你」不能被解析成提问人，未在原句出现的人名要丢弃。"""
     from agent_core.preprocess import normalize_slots
@@ -1872,11 +1916,11 @@ def _golden_memory_recall_scores_all() -> str:
             key = "特殊关键词XYZ"
             # 先建一条高相关但最老的条目，随后灌 205 条无关条目
             cid, _ = store.save_candidate(ns, "Fact", key, f"{key} 深圳天气很热",
-                                          "", "test", "admin")
+                                          "", "test", "admin", anchor=f"{key} 深圳天气很热")
             store.approve(cid, "test", "")
             for i in range(205):
                 cid, _ = store.save_candidate(ns, "Fact", f"普通{i}", f"无关内容{i}",
-                                              "", "test", "admin")
+                                              "", "test", "admin", anchor=f"无关内容{i}")
                 store.approve(cid, "test", "")
             # 强制把高相关条目变成最老的一条：旧实现 LIMIT 200 必然漏掉
             store._conn.execute(
@@ -1889,10 +1933,11 @@ def _golden_memory_recall_scores_all() -> str:
 
 
 def _golden_memory_add_uses_guard() -> str:
-    """P2 黄金：memory_cli add 也必须经过 memory_guard 写入门禁。"""
+    """P2 黄金：所有写入路径都经过 store 层唯一门禁（不再由调用方各自判断）。"""
     import os
     import tempfile
     import memory_cli
+    import memory_store
 
     calls: list[tuple] = []
     from agent_core.memory_guard import MemoryGuardResult
@@ -1906,7 +1951,7 @@ def _golden_memory_add_uses_guard() -> str:
         os.environ["MEMORY_DB_PATH"] = os.path.join(td, "memory.sqlite")
         try:
             with __import__("unittest.mock", fromlist=["patch"]).patch.object(
-                    memory_cli, "check_memory_write", side_effect=fake_guard):
+                    memory_store, "check_memory_write", side_effect=fake_guard):
                 memory_cli.main(["add", "--ns", "golden", "--content", "用户偏好：简洁回答",
                                  "--by", "test"])
         finally:
@@ -1915,6 +1960,29 @@ def _golden_memory_add_uses_guard() -> str:
             else:
                 os.environ.pop("MEMORY_DB_PATH", None)
     return f"guard={len(calls)}"
+
+
+def _golden_memory_write_guard_at_store() -> str:
+    """P2 黄金：未锚定的 Fact 在 store 层就被拒，approve 同样过门禁。"""
+    import os
+    import tempfile
+    from memory_store import MemoryStore, MemoryGuardError
+
+    with tempfile.TemporaryDirectory() as td:
+        store = MemoryStore(os.path.join(td, "memory.sqlite"))
+        try:
+            blocked = False
+            try:
+                store.save_candidate("ns", "Fact", "t", "张三 职位：幻觉架构师")
+            except MemoryGuardError:
+                blocked = True
+            cid, _ = store.save_candidate(
+                "ns", "Fact", "t2", "张三 职位：前端架构师",
+                anchor="张三 职位：前端架构师")
+            ok, _ = store.approve(cid)
+        finally:
+            store.close()
+    return f"blocked={blocked} ok={ok}"
 
 
 def _golden_turn_state_store() -> str:
@@ -2908,14 +2976,18 @@ def build_cases() -> list[Case]:
           "ok=True", _golden_leave_draft_persisted, match="eq"),
         C("memory_recall_scores_all", "记忆召回先全量打分再截断",
           "hit=True", _golden_memory_recall_scores_all, match="eq"),
-        C("memory_add_uses_guard", "memory_cli add 必经写入门禁",
+        C("memory_add_uses_guard", "所有写入路径必经 store 层唯一门禁",
           "guard=1", _golden_memory_add_uses_guard, match="eq"),
+        C("memory_write_guard_at_store", "未锚定 Fact 在 store 层被拒、approve 同样过门禁",
+          "blocked=True ok=True", _golden_memory_write_guard_at_store, match="eq"),
         C("rag_summary_uses_all_messages", "总结类检索不过滤抽象词，覆盖全部近期消息",
           "fewer=True loose=3", _golden_rag_summary_uses_all_messages, match="eq"),
         C("bot_self_reference_grounded", "你老婆是谁：人名须在原句出现、示例指向闲聊",
           "grounded=True exemplar=chitchat", _golden_bot_self_reference_grounded, match="eq"),
-        C("outbound_no_raw_quotes", "出站回复不带【消息原文】工具块",
-          "ok=True", _golden_outbound_no_raw_quotes, match="eq"),
+        C("v2_task_store_unified", "V2 任务状态跨实例可见且行为等价",
+          "cross=True idem=True follow=True gone=True", _golden_v2_task_store_unified, match="eq"),
+        C("evidence_stripped_before_compose", "证据块在 compose 前剥离，出站层不再正则截断",
+          "ok=True", _golden_evidence_stripped_before_compose, match="eq"),
         C("plan_contract_rejects_bad_args", "计划参数执行前必须过参数契约",
           "None", _golden_plan_contract_rejects_bad_args, match="eq"),
         C("plan_self_reference_flagged", "自指部门必须在计划层标记，供执行前统一解析",

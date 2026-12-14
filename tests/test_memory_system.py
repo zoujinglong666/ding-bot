@@ -38,7 +38,7 @@ class TestLayeredMemory(unittest.TestCase):
             cid, created = store.save_candidate(
                 "cid-test", "Fact", "负责人", "负责人：人员甲",
                 source_kind="user_statement", salience=0.9,
-                confidence="grounded")
+                confidence="grounded", anchor="负责人：人员甲")
             self.assertTrue(created)
             ok, _ = store.approve(cid, actor="admin")
             self.assertTrue(ok)
@@ -87,7 +87,8 @@ class TestLayeredMemory(unittest.TestCase):
 
     def test_router_layers_and_audit(self) -> None:
         with _TempStore() as store:
-            cid, _ = store.save_candidate("cid-test", "Fact", "口径", "群成员统计按本群口径")
+            cid, _ = store.save_candidate("cid-test", "Fact", "口径", "群成员统计按本群口径",
+                                          anchor="群成员统计按本群口径")
             store.approve(cid, actor="admin")
             store.save_episode("cid-test", "feedback", "用户纠正统计范围")
             router = MemoryRouter(store)

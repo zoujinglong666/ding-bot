@@ -48,12 +48,14 @@ class MemoryRouter:
               scope: str = "", source: str = "", created_by: str = "",
               source_kind: str = "user_statement", salience: float = 0.5,
               evidence_refs: list[str] | None = None,
-              confidence: str = "asserted") -> str:
+              confidence: str = "asserted",
+              anchor: str = "", evidence: list[dict] | None = None) -> str:
         cid = self.store.save_candidate(
             namespace, kind, topic, content,
             scope=scope, source=source, actor=created_by,
             evidence_refs=evidence_refs, confidence=confidence,
             source_kind=source_kind, salience=salience,
+            anchor=anchor, evidence=evidence,
         )
         emit("memory.write_candidate", namespace=namespace, kind=kind,
              candidate_id=cid, source_kind=source_kind)

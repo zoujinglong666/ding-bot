@@ -30,8 +30,17 @@ NameFn = Callable[[str, str], str]
 async def compose_turn(
     turn: Turn, *, send: SendFn, record: RecordFn | None, notice: NoticeFn,
     safe_log: SafeLogFn, display_name: NameFn,
+    polish: Callable[[str], str] | None = None,
 ) -> bool:
-    text = notice(turn.answer)
+    """发送前的唯一文本处理点：polish 由调用方注入证据裁决等规则。
+
+    证据块不在出站层用正则截断，而是在进入 compose 时由 tool_evidence
+    的唯一归属点处理；本模块只负责按时序编排，不内置任何关键词判断。
+    """
+    text = turn.answer
+    if polish is not None:
+        text = polish(text)
+    text = notice(text)
     sent = bool(await send(turn.chat_id, text))
     if sent and record is not None:
         safe_q = safe_log(turn.chat_id, turn.question)
