@@ -145,6 +145,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 ### 已知陷阱
 
+- **完整踩坑实录见 `docs/PITFALLS.md`**（现象 → 日志 → 根因 → 修法 → 黄金用例 → 教训，含被否决的错误修法）。改任何意图/路由/覆盖/发送代码前先查该文档，避免重新引入已清理的问题。
 - `verify_task_completion` 对 `list` 型偏严：两人名单不带列表符号会被判"漏答"，会导致重复作答。
 - `_SUB_SPLIT_RE` 只切「以及/并且/还有/另外/同时/顺便/；」，不切空格与顿号；直接扩展会影响全局覆盖判定，需配黄金用例。
 - `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
@@ -181,8 +182,14 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已收敛：异常说明/发送/成功后写历史 → agent_core.turn.compose_turn（主链 _send_turn_answer）
   已实跑：typed contract 门禁从 GATED_INTENTS 影子扩展为全意图 clarify/reject（INTENT_GATE_ENFORCE_ALL）
   已迁移：澄清挂起/请假草稿/禅道待确认 → agent_core.turn_state.StateDict（sqlite+TTL+锁）
-  待迁移：v2_task_state.TaskStore（独立 RLock/TTL，需保持其行为等价）
-  已统一：memory_store.recall 全量打分再截断；memory_cli add 经 memory_guard；embedding 语义相似可选（MEMORY_EMBEDDING=1）
+  已迁移：v2_task_state.TaskStore → StateDict（公开 API 零改动，复合操作复用 locked()；跨实例可见）
+  已统一：memory_store.recall 全量打分再截断；check_memory_write 下移到 save_candidate/approve 内部
+          （含 memory_router 等所有写入路径；候选表带 anchor/evidence_json 溯源列）；
+          embedding 语义相似可选（MEMORY_EMBEDDING=1）
+  已收敛：证据块 → compose 前由 tool_evidence 唯一裁决（compose_turn.polish），出站层不再正则截断
+  已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
+  已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
+  已修：工具参数契约 registry.validate_params 剔除未声明参数 + aliases 元数据（required 认别名）
 ```
 
 迁移顺序（**不可跳步**）：
