@@ -208,7 +208,7 @@ _HINT_TEXT: dict[str, str] = {
     "group_members": "本群成员或群人数",
     "whole_org": "全集团/全公司的总人数或全员名单",
     "contact_info": "手机号、邮箱、联系方式",
-    "work_chat_export": "管理员按人+时间范围导出工作聊天记录，只保留工作相关",
+    "work_chat_export": "管理员按人+时间范围导出下班后（18:30 之后）工作聊天记录，只保留工作相关",
     "knowledge": "公司制度、流程、规定类问答",
     "minutes": "会议纪要、评审结论",
     "document_qa": "具体某份文档的查找、总结、导出",

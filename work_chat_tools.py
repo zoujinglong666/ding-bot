@@ -24,6 +24,9 @@ MAX_TOTAL_DAYS = 183     # 总范围上限：循环分段后最多支持近半�
 MAX_MESSAGES = 1500
 BATCH_SIZE = 20
 JUDGE_TIMEOUT = 60.0
+# 本功能只导出「下班后」的记录：18:30 是功能定义，不是每次请求可选参数。
+EVENING_HOUR = 18
+EVENING_MINUTE = 30
 
 JUDGE_SYSTEM = """<role>你是工作聊天记录判定器。只判断消息是否属于工作沟通，不做总结、不编造。</role>
 <rules>
@@ -245,22 +248,25 @@ async def _fetch_window(who: str, start_dt: datetime,
 
 async def _postprocess(rows: list[WorkMessage], complete: bool, who: str,
                        start_dt: datetime, end_dt: datetime,
-                       workdays_only: bool = False,
-                       evening_only: bool = False) -> tuple[list[WorkMessage], bool]:
-    """工作日/下班后过滤、总量截断、prev 补齐、会话名解析。"""
-    if workdays_only or evening_only:
-        kept: list[WorkMessage] = []
-        for row in rows:
-            dt = _parse_ts(row.ts)
-            if dt is None:
-                kept.append(row)  # 时间不可解析时不静默丢弃
-                continue
-            if workdays_only and dt.weekday() >= 5:
-                continue
-            if evening_only and (dt.hour < 18 or (dt.hour == 18 and dt.minute < 30)):
-                continue
-            kept.append(row)
-        rows = kept
+                       workdays_only: bool = False) -> tuple[list[WorkMessage], bool]:
+    """下班后过滤、工作日过滤、总量截断、prev 补齐、会话名解析。
+
+    本功能只导出**下班后**（18:30 之后）的聊天记录，这是功能定义而不是可选开关：
+    判断只在这里做一次，调用方不再各带一个 evening 参数（否则「有人说要全天」的
+    请求又会把白天的私人闲聊混进来）。
+    """
+    kept: list[WorkMessage] = []
+    for row in rows:
+        dt = _parse_ts(row.ts)
+        if dt is None:
+            kept.append(row)  # 时间不可解析时不静默丢弃
+            continue
+        if workdays_only and dt.weekday() >= 5:
+            continue
+        if (dt.hour, dt.minute) < (EVENING_HOUR, EVENING_MINUTE):
+            continue
+        kept.append(row)
+    rows = kept
     if len(rows) > MAX_MESSAGES:
         rows = rows[:MAX_MESSAGES]
         complete = False
@@ -289,13 +295,15 @@ async def _postprocess(rows: list[WorkMessage], complete: bool, who: str,
 
 
 async def fetch_work_messages(person: str, start: str, end: str,
-                              workdays_only: bool = False,
-                              evening_only: bool = False) -> tuple[list[WorkMessage], bool]:
-    """DWS 按发送者 + 时间范围拉消息（单窗口 ≤31 天）；返回 (消息列表, 是否完整)。"""
+                              workdays_only: bool = False) -> tuple[list[WorkMessage], bool]:
+    """DWS 按发送者 + 时间范围拉消息（单窗口 ≤31 天）；返回 (消息列表, 是否完整)。
+
+    只保留每天 18:30 之后的记录（功能定义，见 _postprocess）。
+    """
     who, start_dt, end_dt = _validate_range(person, start, end, MAX_RANGE_DAYS)
     rows, complete = await _fetch_window(who, start_dt, end_dt)
     return await _postprocess(rows, complete, who, start_dt, end_dt,
-                              workdays_only=workdays_only, evening_only=evening_only)
+                              workdays_only=workdays_only)
 
 
 async def _llm_judge(batch: list[WorkMessage]) -> tuple[dict[int, dict], str]:
@@ -386,14 +394,15 @@ def format_work_records(rows: list[WorkMessage], person: str,
                 if m.is_work is None or (m.is_work is True and m.confidence < 0.6)]
     lines: list[str] = []
     if work:
-        lines.append(f"{person} 的工作聊天记录（共 {len(work)} 条）：")
+        lines.append(f"{person} 的工作聊天记录（每天 18:30 之后，共 {len(work)} 条）：")
         for m in work:
             bits = [f"{_fmt_ts(m.ts)}", f"[{m.conversation}]", m.text]
             if m.category:
                 bits.append(f"（{m.category}）")
             lines.append("- " + " ".join(bits))
     else:
-        lines.append(f"{person} 在该时间范围内没有判定为工作相关的聊天记录。")
+        lines.append(f"{person} 在该时间范围内没有判定为工作相关的聊天记录"
+                     "（只统计每天 18:30 之后的消息）。")
     if unjudged:
         lines.append(f"\n另有 {len(unjudged)} 条消息模型未能判定，未计入工作记录。")
     if errors:
@@ -404,10 +413,10 @@ def format_work_records(rows: list[WorkMessage], person: str,
 
 
 async def collect_work_chat(person: str, start: str, end: str,
-                            workdays_only: bool = False,
-                            evening_only: bool = False) -> str:
+                            workdays_only: bool = False) -> str:
     """供管理员 handler 调用：取数 + 判定 + 格式化。
 
+    只导出每天 18:30 之后的记录（功能定义，见 _postprocess）。
     范围 ≤31 天时单窗口同步拉取；更长（如近半年）自动按 31 天切窗口循环
     拉取，跨窗口按 messageId 去重，单段失败不中断整体，只在结果尾部注明。
     """
@@ -441,12 +450,11 @@ async def collect_work_chat(person: str, start: str, end: str,
         merged.sort(key=lambda r: r.ts or "")
         rows, complete = merged, complete
     rows, complete = await _postprocess(
-        rows, complete, who, start_dt, end_dt,
-        workdays_only=workdays_only, evening_only=evening_only)
+        rows, complete, who, start_dt, end_dt, workdays_only=workdays_only)
     if not rows:
         if errors:
             raise RuntimeError("；".join(errors)[:200])
-        return f"{who} 在该时间范围内没有聊天记录。"
+        return f"{who} 在该时间范围内没有 18:30 之后的聊天记录。"
     judged, judge_errors = await judge_work_messages(rows)
     errors.extend(judge_errors)
     return format_work_records(judged, who, errors, complete)

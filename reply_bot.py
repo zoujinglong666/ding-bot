@@ -6268,7 +6268,6 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
     if len(end) <= 10:
         end = f"{end} 23:59:59"
     workdays_only = str(data.get("workdays") or "").strip().lower() in ("1", "true", "yes")
-    evening_only = str(data.get("evening_only") or "").strip().lower() in ("1", "true", "yes")
     try:
         windows = segment_count(start, end)
     except ValueError as e:
@@ -6283,8 +6282,7 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
         async def _export_bg() -> None:
             try:
                 result = await collect_work_chat(
-                    person, start, end,
-                    workdays_only=workdays_only, evening_only=evening_only)
+                    person, start, end, workdays_only=workdays_only)
                 # 显式旁路单出口：结果是在**另一时刻**产出的独立推送，本轮 turn 早已结束，
                 # 没有可写的本轮历史；直接投递，不经过 compose。
                 await send_reply(chat_id,
@@ -6305,8 +6303,7 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
         budget = min(240.0, max(60.0, _remaining(deadline)))
         return await asyncio.wait_for(
             collect_work_chat(person, start, end,
-                              workdays_only=workdays_only,
-                              evening_only=evening_only),
+                              workdays_only=workdays_only),
             timeout=budget)
     except TimeoutError:
         return "聊天记录查询超时了，请缩小时间范围后重试。"

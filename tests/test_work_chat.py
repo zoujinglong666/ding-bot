@@ -2,6 +2,7 @@
 import asyncio
 import json
 import unittest
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import reply_bot
@@ -30,7 +31,7 @@ class WorkChatTest(unittest.TestCase):
                           AsyncMock(return_value=_dws_payload())) as run:
             rows, complete = asyncio.run(work_chat_tools.fetch_work_messages(
                 "张三", "2026-12-01 18:30:00", "2026-12-01 23:59:59",
-                workdays_only=True, evening_only=True))
+                workdays_only=True))
         self.assertTrue(complete)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0].message_id, "m1")
@@ -102,6 +103,52 @@ class WorkChatTest(unittest.TestCase):
         self.assertEqual(out, "OK")
         collect.assert_awaited_once()
 
+    def test_only_evening_messages_kept(self):
+        """工作记录只导出 18:30 之后的消息：白天（哪怕明确给了整天范围）一律不计入。"""
+        msgs = [
+            {"messageId": "d1", "senderName": "张三", "conversationTitle": "项目群",
+             "createdAt": "2026-12-01 10:00:00", "text": "上午的需求评审纪要我已经发群里了"},
+            {"messageId": "e1", "senderName": "张三", "conversationTitle": "项目群",
+             "createdAt": "2026-12-01 20:15:00", "text": "晚上的排期调整已经同步给测试"},
+        ]
+
+        def fake_judge(rows):
+            marked = [work_chat_tools.WorkMessage(
+                index=m.index, message_id=m.message_id, ts=m.ts, sender=m.sender,
+                conversation=m.conversation, text=m.text, prev=m.prev,
+                is_work=True, category="项目", reason="工作", confidence=0.9)
+                for m in rows]
+            return marked, []
+
+        with patch.object(work_chat_tools, "run_dws_json",
+                          AsyncMock(return_value=self._payload(msgs))), \
+                patch.object(work_chat_tools, "_conversation_names",
+                             AsyncMock(return_value={})), \
+                patch.object(work_chat_tools, "judge_work_messages",
+                             AsyncMock(side_effect=fake_judge)) as judge:
+            out = asyncio.run(work_chat_tools.collect_work_chat(
+                "张三", "2026-12-01 00:00:00", "2026-12-01 23:59:59"))
+        self.assertIn("晚上的排期调整", out)
+        self.assertNotIn("上午的需求评审", out)
+        self.assertIn("共 1 条", out)
+        judged_rows = judge.await_args.args[0]
+        self.assertEqual([m.message_id for m in judged_rows], ["e1"])
+
+    def test_evening_cutoff_boundary(self):
+        """边界：18:29 不算，18:30 起算。"""
+        rows = [
+            work_chat_tools.WorkMessage(1, "b1", "2026-12-01 18:29:59", "张三",
+                                        "项目群", "差一分钟"),
+            work_chat_tools.WorkMessage(2, "b2", "2026-12-01 18:30:00", "张三",
+                                        "项目群", "刚好到点"),
+        ]
+        with patch.object(work_chat_tools, "_conversation_names",
+                          AsyncMock(return_value={})):
+            kept, _complete = asyncio.run(work_chat_tools._postprocess(
+                rows, True, "张三", datetime(2026, 12, 1, 0, 0),
+                datetime(2026, 12, 1, 23, 59)))
+        self.assertEqual([m.message_id for m in kept], ["b2"])
+
     # ==================== 近半年循环分段（2026-12-15 新增） ====================
 
     def test_segment_count(self):
@@ -122,15 +169,15 @@ class WorkChatTest(unittest.TestCase):
         """两段窗口共享同一条 messageId 时只保留一条；单段失败不中断整体。"""
         window_a = [
             {"messageId": "a1", "senderName": "张三", "conversationTitle": "项目群",
-             "createdAt": "2026-06-20 10:00:00", "text": "需求评审通过"},
+             "createdAt": "2026-06-20 20:00:00", "text": "需求评审通过"},
             {"messageId": "shared", "senderName": "张三", "conversationTitle": "项目群",
-             "createdAt": "2026-07-01 09:00:00", "text": "边界消息"},
+             "createdAt": "2026-07-01 21:00:00", "text": "边界消息"},
         ]
         window_b = [
             {"messageId": "shared", "senderName": "张三", "conversationTitle": "项目群",
-             "createdAt": "2026-07-01 09:00:00", "text": "边界消息"},
+             "createdAt": "2026-07-01 21:00:00", "text": "边界消息"},
             {"messageId": "b1", "senderName": "张三", "conversationTitle": "项目群",
-             "createdAt": "2026-07-20 15:00:00", "text": "提测完成"},
+             "createdAt": "2026-07-20 19:30:00", "text": "提测完成"},
         ]
 
         async def fake_run_dws_json(cmd, timeout=60):
@@ -165,7 +212,7 @@ class WorkChatTest(unittest.TestCase):
         """一段拉取失败时不得输出「没有聊天记录」，需注明失败段并保留其余段。"""
         window_b = [
             {"messageId": "b1", "senderName": "张三", "conversationTitle": "项目群",
-             "createdAt": "2026-07-20 15:00:00", "text": "提测完成"},
+             "createdAt": "2026-07-20 19:30:00", "text": "提测完成"},
         ]
 
         async def fake_run_dws_json(cmd, timeout=60):

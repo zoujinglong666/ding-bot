@@ -586,7 +586,7 @@ calendar 查日程/会议
 minutes 查会议纪要
 knowledge 制度/流程/政策/建议类问答
 contact_info 查某人联系方式
-work_chat_export 管理员按人+时间导出工作聊天；slots 必给 person/start/end，可选 workdays/evening_only
+work_chat_export 管理员按人+时间导出下班后工作聊天；slots 必给 person/start/end，可选 workdays
 action 要求执行操作
 unspoken 查谁没发言/潜水，只找未发言者，不总结发言内容
 speaker_stats 统计谁发言最多/最少/排名，针对已发言者，与 unspoken 相反
@@ -618,7 +618,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list。
 15 sub_questions 覆盖每个诉求，answer_type=count|list|link|boolean|text。
 15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。不要用关键词猜，按需求语义填。
-15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true，18:30 后填 evening_only=true。
+15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
 16 关键槽位缺失且无法可靠推出 → next_action=ask_clarify、need_clarify=true，clarify_question 只问一个点。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
 18 写操作（发消息/创建/删除/触发构建）先确认对象再 commit。
@@ -682,7 +682,7 @@ _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
              "action", "branch", "source", "gender", "casual_mode", "content_need",
-             "start", "end", "workdays", "evening_only")
+             "start", "end", "workdays")
 
 
 
@@ -1090,7 +1090,7 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         slots["content_need"] = _cn
     else:
         slots.pop("content_need", None)
-    for _key in ("workdays", "evening_only"):
+    for _key in ("workdays",):
         _val = str(slots.get(_key) or "").strip().lower()
         if _val in {"true", "1", "yes"}:
             slots[_key] = "true"
