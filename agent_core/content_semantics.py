@@ -37,6 +37,13 @@ _ROLE_RE = re.compile(r"(群主|管理员|主管|经理|老板|总监|CEO|CTO|CF
 _BUILD_INTENTS = frozenset({
     "trigger_build", "build", "build_status", "build_troubleshoot", "jenkins_log",
 })
+# 打卡是固定命令（不是语义猜测）：整句只有「打卡/打个卡/上班打卡/帮我打卡」这类
+# 纯指令时才命中；带疑问或其它诉求（「今天打卡了吗」「打卡率怎么统计」）一律不抢答。
+# 打开的是钉钉官方考勤页，由用户自己点按打卡——机器人不代替本人打卡。
+_CLOCK_CMD_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙|我要|我想|我|直接)\s*)?"
+    r"(?:(?:今天|现在|上班|下班|考勤)\s*)?"
+    r"打(?:个|一下)?卡\s*[!！。.]?\s*$")
 _MERGE_CMD_RE = re.compile(
     r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
     r"(?:(?:创建|新建|发起|提交|生成|开|提|合并)\s*(?:一个\s*)?)?"
@@ -99,6 +106,9 @@ def _detect_command(ask: str, raw_intent: str = "") -> str:
     m = _MERGE_CMD_RE.match(ask)
     if m:
         return f"gitlab:mr:{m.group('source')}:{m.group('target')}"
+    # 打卡：固定命令，只回打卡入口链接，不在服务端代替考勤。
+    if _CLOCK_CMD_RE.match(ask):
+        return "attendance:clock"
     # 构建：先信模型的结构化意图，模型只给 general/action 时才做语义兜底。
     if str(raw_intent or "") in _BUILD_INTENTS:
         return "build"

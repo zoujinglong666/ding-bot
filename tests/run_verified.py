@@ -84,6 +84,45 @@ def _mr_ambiguous_actual() -> str:
     return "ALL_EMPTY" if got == {""} else f"实际集合={got}"
 
 
+# ---------------------------------------------------------------- 打卡入口命令
+
+def _clock_cmd_actual() -> str:
+    cases = ("打卡", "打个卡", "帮我打卡", "我要打卡", "上班打卡", "下班打卡", "打卡！")
+    got = {analyze_content(t).command for t in cases}
+    return "ALL_OK" if got == {"attendance:clock"} else f"实际集合={got}"
+
+
+def _clock_non_cmd_actual() -> str:
+    cases = ("今天打卡了吗", "打卡率怎么统计", "打卡记录在哪看",
+             "打卡有什么用", "别打卡")
+    got = {analyze_content(t).command for t in cases}
+    return "ALL_EMPTY" if got == {""} else f"实际集合={got}"
+
+
+def _clock_reply_actual() -> str:
+    sent: list[str] = []
+
+    async def fake_send(chat_id: str, text: str) -> bool:
+        sent.append(text)
+        return True
+
+    async def run() -> bool:
+        sem = analyze_content("打卡")
+        with patch.object(reply_bot, "send_reply", fake_send), \
+                patch.object(reply_bot, "record_history"):
+            return await reply_bot.maybe_handle_clock_command(
+                "cid", "测试用户", "u1", "打卡", sem)
+
+    handled = _run(run())
+    if not handled or len(sent) != 1:
+        return f"handled={handled} sent={len(sent)}"
+    text = sent[0]
+    if (reply_bot.ATTENDANCE_DEEPLINK in text
+            and reply_bot.ATTENDANCE_PAGE_URL in text):
+        return "OK"
+    return f"缺链接: {text[:80]}"
+
+
 # ---------------------------------------------------------------- MR 创建
 
 def _mr_create_success() -> str:
@@ -3114,6 +3153,15 @@ def build_cases() -> list[Case]:
         C("mr_cmd_reject_ambiguous", "4 条易误判语句必须返回空命令",
           "ALL_EMPTY", _mr_ambiguous_actual, match="eq",
           repro="见 _mr_ambiguous_actual 的 4 条输入"),
+        C("clock_cmd_variants", "「打卡」7 种说法都识别为打卡入口命令",
+          "ALL_OK", _clock_cmd_actual, match="eq",
+          repro="python -c \"from agent_core.content_semantics import analyze_content; print(analyze_content('帮我打卡').command)\""),
+        C("clock_cmd_reject_question", "提问/否定句不能被打卡命令抢答",
+          "ALL_EMPTY", _clock_non_cmd_actual, match="eq",
+          repro="见 _clock_non_cmd_actual 的 5 条输入"),
+        C("clock_reply_single_link", "打卡命令只回一条消息，含深链与 https 兜底链接",
+          "OK", _clock_reply_actual,
+          repro="见 _clock_reply_actual（mock 发送，不发真消息）"),
         C("mr_create_success", "新建 MR：走 POST 且带正确标题/不 squash/不删源分支",
           "ok=True created=True", _mr_create_success,
           repro="见 _mr_create_success（模拟 GitLab 返回）"),

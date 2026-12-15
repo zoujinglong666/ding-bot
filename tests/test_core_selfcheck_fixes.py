@@ -37,6 +37,7 @@ CID_B = "cid-self-b"
 
 class _Semantics:
     risk_flags: set[str] = set()
+    command: str = ""
     decision = SimpleNamespace(as_log_dict=lambda: {})
 
     def as_log_dict(self) -> dict:

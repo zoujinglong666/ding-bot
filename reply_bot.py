@@ -6350,6 +6350,33 @@ async def maybe_handle_merge_command(chat_id: str, sender: str, sender_id: str,
     return True
 
 
+# 钉钉打卡入口：官方考勤页 + 把 https 页面交给钉钉客户端打开的深链。
+# 深链只是「路由」——真正打卡仍由用户本人在考勤页点按，机器人不代替考勤。
+ATTENDANCE_PAGE_URL = "https://attend.dingtalk.com/attend/index.html"
+ATTENDANCE_DEEPLINK = (
+    "dingtalk://dingtalkclient/page/link?url="
+    "https%3A%2F%2Fattend.dingtalk.com%2Fattend%2Findex.html")
+
+
+async def maybe_handle_clock_command(chat_id: str, sender: str, sender_id: str,
+                                     question: str,
+                                     semantics: ContentSemantics | None = None) -> bool:
+    """「打卡」固定命令：回一条可点击的打卡入口，不做任何考勤写操作。"""
+    command = semantics.command if semantics else ""
+    if command != "attendance:clock":
+        return False
+    text = ("📌 打卡入口：点下面的链接直达钉钉考勤页\n"
+            f"[👉 打开钉钉打卡]({ATTENDANCE_DEEPLINK})\n\n"
+            f"手机端如果没跳转，点这里：{ATTENDANCE_PAGE_URL}")
+    await compose_turn(
+        Turn(chat_id, sender, sender_id, question, text, "CLOCK"),
+        send=send_reply, record=record_history,
+        notice=_with_model_error_notice,
+        safe_log=_safe_log_text, display_name=display_name)
+    print(f"[CLOCK] 发送打卡入口 -> {sender}")
+    return True
+
+
 async def handle_event(evt: dict, question: str):
     """请求级 trace 包装：生成 trace_id、计时、记录指标；业务逻辑在 _handle_event_impl"""
     global _LAST_EVENT_TS
@@ -7173,6 +7200,8 @@ async def _handle_event_impl(evt: dict, question: str):
     if await maybe_handle_proxy_command(chat_id, sender, sender_id, question, admin, semantics):
         return
     if await maybe_handle_merge_command(chat_id, sender, sender_id, question, admin, semantics):
+        return
+    if await maybe_handle_clock_command(chat_id, sender, sender_id, question, semantics):
         return
     # 输入规整：图片先解析成文本，让意图识别和后续回答看到完整问题。
     img_desc = None
