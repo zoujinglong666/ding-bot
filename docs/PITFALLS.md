@@ -1606,9 +1606,9 @@ return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
 - `pending_write_cancel`：回「取消」不执行，记录收尾为 `cancelled`；
 - `tests/test_context_carry.py`：11 例（私聊引用、切分口径、`_ask_text` 跳过引用、
   澄清门禁、`build_log` 阈值边界）；
-- `tests/test_pending_action.py`：19 例（应答词整句锚定、挂起不执行、确认/取消/重复确认、
+- `tests/test_pending_action.py`：23 例（应答词整句锚定、挂起不执行、确认/取消/重复确认、
   别人的确认无效、不覆盖旧动作、`dry_run` 不挂起、契约声明、ReAct 答案 = 确认问句、
-  群聊/私聊的免 @ 免 `/` 放行）。
+  群聊/私聊的免 @ 免 `/` 放行、群里不复述私聊收件人与正文、引用块里的「确认」照常放行）。
 
 ### 边界情形
 - 引用一条**没有文字**的消息（图片/文件）：`_quoted_context` 返回空串，行为退回改动前；

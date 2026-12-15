@@ -58,7 +58,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 1. **先复现**：用真实事故构造黄金用例写进 `tests/run_verified.py`，跑出失败基线。没有失败用例不动代码。
 2. **定位归属层**：这个 bug 属于哪个阶段（入站 / 意图 / 执行 / 覆盖 / 发送）？只能改那一层。
 3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
-4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 114 例）。
+4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 229 例；pytest 873 例）。
 5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
 6. **重启验证**：重启 `reply_bot.py`，确认真实链路生效。
 
@@ -259,7 +259,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 ## 7. 验证与交付
 
 ```powershell
-# 单元用例（基线：122 例全 PASS）
+# 单元用例（基线：229 例全 PASS）
 python -X utf8 tests/run_verified.py --kinds unit
 
 # 语法/导入自检
