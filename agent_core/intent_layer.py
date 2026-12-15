@@ -308,6 +308,10 @@ def resolve_intent_decision(
     confidence = max(0.0, min(1.0, confidence))
     need_clarify = bool(raw.get("need_clarify"))
     clarify_question = str(raw.get("clarify_question") or "").strip()
+    if need_clarify and not clarify_question:
+        # 要澄清却没问题：主链只能继续往下走，于是被别的快路径抢答
+        # （2026-12-15 私聊「确认」被构建日志快路径答成 Jenkins 控制台日志）。
+        clarify_question = "能补充一下你想让我做什么吗？"
 
     explicit_scope = _question_explicit_scope(question)
     scope = explicit_scope or _infer_scope(question, raw_intent, model_scope, goal)

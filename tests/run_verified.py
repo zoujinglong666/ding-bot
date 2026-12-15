@@ -135,7 +135,7 @@ def _clock_group_bare_actual() -> str:
 
     gw = InboundGateway(
         ["cid-1"], "智能小助手", lambda a, b: a == b, lambda eid: True,
-        lambda evt: "",
+        lambda q, evt: q,
         lambda content: (content.split("@智能小助手", 1)[1].strip()
                          if "@智能小助手" in content else None),
         lambda text: text, lambda evt: False,
@@ -148,6 +148,79 @@ def _clock_group_bare_actual() -> str:
     if ok and question == "打卡" and not denied:
         return "OK"
     return f"ok={ok} question={question} denied={denied}"
+
+
+# ---------------------------------------------------------------- 引用上下文接续
+
+def _dm_quote_actual() -> str:
+    """私聊引用消息：被引用原文必须进入 question（与群聊同一口径）。"""
+    import dm_entry
+
+    dm_entry.clear()
+    dm_entry.register("cid-dm-quote", "oid-admin")
+    enqueued: list = []
+    try:
+        with patch.object(reply_bot, "ADMIN_IDS", ["oid-admin"]), \
+                patch.object(reply_bot, "OWNER_IDS", []), \
+                patch.object(reply_bot, "enqueue_event",
+                             lambda _queue, item: enqueued.append(item)):
+            reply_bot._handle_direct_stream_event({
+                "type": "user_im_message_receive_o2o_all",
+                "content": "/这条什么意思",
+                "sender": "邹京龙",
+                "sender_open_dingtalk_id": "oid-admin",
+                "conversation_id": "cid-dm-quote",
+                "message_id": "mid-golden-dm-quote",
+                "quoted_message": {"content": "明天上线前把接口文档补齐", "sender": "陈潘"},
+            }, None)
+    finally:
+        dm_entry.clear()
+    if len(enqueued) != 1:
+        return f"入队={len(enqueued)}"
+    question = str(enqueued[0][1])
+    if "接口文档补齐" not in question or not question.rstrip().endswith("这条什么意思"):
+        return f"question={question[:80]}"
+    return "OK"
+
+
+def _quote_not_request_actual() -> str:
+    """引用原文只是上下文：不参与子问题切分、不变成剩余子句。"""
+    import agent_intent
+
+    question = ("[引用@陈潘] 需求评审还有提测以及上线都要在周五之前完成\n"
+                "帮我查一下今天谁发言最多")
+    subs = agent_intent._fallback_sub_questions(question)
+    model_subs = agent_intent._normalize_sub_questions(
+        [{"text": "需求评审"}, {"text": "提测"}, {"text": "上线"}], question)
+    rest = agent_intent._clauses_after(
+        "[引用@陈潘] 谁没说话，另外把绩效文档找出来\n今天谁发言最多",
+        re.compile("谁发言最多"))
+    if (len(subs) != 1
+            or [s["text"] for s in model_subs] != ["帮我查一下今天谁发言最多"]
+            or rest):
+        return f"fallback={subs} model={model_subs} rest={rest!r}"
+    return "OK"
+
+
+def _clarify_before_fast_path_actual() -> str:
+    """要澄清的决策必须带问句，且任何快路径不得抢答（「确认」不能贴构建日志）。"""
+    from agent_core.fast_path import model_allows_fast_path
+    from agent_core.intent_layer import resolve_intent_decision
+
+    decision = resolve_intent_decision("确认", {
+        "intent": "general", "raw_intent": "general", "confidence": 0.3,
+        "need_clarify": True, "clarify_question": "", "source": "llm"})
+    blocked = model_allows_fast_path(
+        "pipeline_log",
+        {"source": "llm", "intent": "general", "need_clarify": True},
+        "unknown", "确认")
+    normal = model_allows_fast_path(
+        "pipeline_log",
+        {"source": "llm", "intent": "general"}, "unknown", "看下构建日志")
+    if not decision.clarify_question.strip() or blocked or not normal:
+        return (f"clarify={decision.clarify_question!r} "
+                f"blocked={blocked} normal={normal}")
+    return "OK"
 
 
 # ---------------------------------------------------------------- 打卡定时提醒
@@ -3283,6 +3356,15 @@ def build_cases() -> list[Case]:
         C("clock_reminder_evening_wording", "18:30 的提醒说的是下班打卡",
           "OK", _clock_reminder_evening_actual, match="eq",
           repro="见 _clock_reminder_evening_actual"),
+        C("dm_quote_context_carried", "私聊引用消息：被引用原文进入 question",
+          "OK", _dm_quote_actual, match="eq",
+          repro="见 _dm_quote_actual（mock enqueue_event，不发真消息）"),
+        C("quote_not_request", "引用原文不是本轮诉求：不切子问题、不当剩余子句",
+          "OK", _quote_not_request_actual, match="eq",
+          repro="见 _quote_not_request_actual：引用块内「还有/以及」不得触发切分"),
+        C("clarify_before_fast_path", "要澄清的决策必须带问句，快路径不得抢答「确认」",
+          "OK", _clarify_before_fast_path_actual, match="eq",
+          repro="见 _clarify_before_fast_path_actual：need_clarify 时 pipeline_log 必须被拒"),
         C("mr_create_success", "新建 MR：走 POST 且带正确标题/不 squash/不删源分支",
           "ok=True created=True", _mr_create_success,
           repro="见 _mr_create_success（模拟 GitLab 返回）"),

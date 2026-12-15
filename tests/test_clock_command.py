@@ -63,7 +63,7 @@ class ClockGroupTriggerTest(unittest.TestCase):
             ["cid-1"], "智能小助手",
             lambda a, b: a == b,
             lambda event_id: True,
-            lambda evt: "",
+            lambda q, evt: q,
             lambda content: (content.split("@智能小助手", 1)[1].strip()
                              if "@智能小助手" in content else None),
             lambda text: text,

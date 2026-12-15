@@ -13,7 +13,7 @@ class InboundGateway:
         robot_name: str,
         same_group: Callable[[str, str], bool],
         mark_seen: Callable[[str], bool],
-        quoted_context: Callable[[dict], str],
+        quoted_question: Callable[[str, dict], str],
         extract_question: Callable[[str], str | None],
         clean_text: Callable[[str], str],
         is_redpacket_msg: Callable[[dict], bool],
@@ -26,7 +26,7 @@ class InboundGateway:
         self.robot_name = robot_name
         self.same_group = same_group
         self.mark_seen = mark_seen
-        self.quoted_context = quoted_context
+        self.quoted_question = quoted_question
         self.extract_question = extract_question
         self.clean_text = clean_text
         self.is_redpacket_msg = is_redpacket_msg
@@ -54,9 +54,9 @@ class InboundGateway:
         if self.robot_name in sender or any(s in sender for s in self.skip_senders):
             return False, None
         content = str(evt.get("content") or "")
-        qctx = self.quoted_context(evt)
         # 关键：是否触发只看「当前消息正文」。引用/回复的原消息里即使含 @机器人，
         # 也不能把本条消息当成新一轮 @ 触发，否则回复任何含 @ 的历史消息都会自触发。
+        # 引用原文只在确定要处理之后，由 quoted_question 前置到问题里。
         question = self.extract_question(content)
         if question is None:
             # 固定命令（如「打卡」）不需要 @ 机器人：它是无副作用的只读指令，
@@ -75,8 +75,6 @@ class InboundGateway:
                 return False, None
             if self.is_redpacket_msg(evt):
                 return False, None
-            return True, self.clean_text(f"{qctx}\n{content}" if qctx else content)
+            return True, self.quoted_question(cleaned, evt)
         # 正文确实 @ 了机器人：把引用上下文拼到问题前，供理解「上面那条/这些」
-        if qctx:
-            question = f"{qctx}\n{question}"
-        return True, question
+        return True, self.quoted_question(question, evt)

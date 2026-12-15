@@ -128,6 +128,13 @@ def model_allows_fast_path(
     # 各 handler 的前置条件（slots/文本）只是第二道防线，不再是第一道。
     if not intent_decision:
         return False
+    # 决策本身要求澄清、或已判定认不出来（弃权）时，任何确定性路径都不许抢答：
+    # 「确认」「好的」这类应答句没有新诉求，快路径用 embedding 兜底去猜，
+    # 会把无关的构建日志/名单当成答案（2026-12-15 私聊「确认」事故）。
+    if (intent_decision.get("need_clarify")
+            or intent_decision.get("clarify_question")
+            or intent_decision.get("abstain_kind")):
+        return False
     if not is_trusted_source(intent_decision.get("source")):
         return _untrusted_allowed(spec, question)
     if str(intent_decision.get("intent") or "") not in spec.intents:

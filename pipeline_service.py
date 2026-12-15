@@ -324,7 +324,11 @@ def _is_log_question(question: str, intent: dict | None = None) -> bool:
         return True
     if name and name not in ("action", "general", "build"):
         return False
-    return classify(_ask_text(question), "build_log", min_score=0.55,
+    # 阈值 0.62：短应答句（「确认」「执行」「确定」）在 0.55~0.61 区间会擦到
+    # build_log 的 yes 示例，于是把最近一次构建的整段控制台日志当成答案发出去
+    # （2026-12-15 私聊事故：「确认」→ Jenkins #2951 日志）。真正的日志问法
+    # （「看下构建日志」「昨天那次构建怎么挂的」）都在 0.65 以上。
+    return classify(_ask_text(question), "build_log", min_score=0.62,
                     default="no").label == "yes"
 
 

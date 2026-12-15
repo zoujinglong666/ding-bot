@@ -287,10 +287,11 @@ from chat_analytics_tools import (
     extract_correction_hint, render_outsider_ranking,
 )
 from chat_tools import (
-    IMG_MEDIA_RE, MEDIA_TOKEN_RE, _card_option_from_ctx, _day_messages, _fetch_chat_msgs, _group_roster, _is_redpacket_msg, _quoted_context,
+    IMG_MEDIA_RE, MEDIA_TOKEN_RE, _card_option_from_ctx, _day_messages, _fetch_chat_msgs, _group_roster, _is_redpacket_msg,
     _resolve_dm_name, _tool_list_group_members, _tool_read_message_thread,
     _tool_search_chat, _tool_send_group_message, clean_text,
     extract_question, maybe_answer_group_owner, resolve_full_cid, send_clarify_card,
+    with_quoted_context,
 )
 from directory_tools import (
     _dept_children,
@@ -406,7 +407,7 @@ def _inbound_gateway() -> InboundGateway:
         return _gateway_cache
     skip_senders = [s.strip() for s in skip_raw.split(",") if s.strip()]
     _gateway_cache = InboundGateway(
-        GROUP_IDS, ROBOT_NAME, same_group, mark_seen, _quoted_context,
+        GROUP_IDS, ROBOT_NAME, same_group, mark_seen, with_quoted_context,
         extract_question, clean_text, _is_redpacket_msg,
         skip_senders=skip_senders, proxy_chat=PROXY_CHAT, bound_group=_bound_group,
         fixed_command=fixed_group_command)
@@ -8139,6 +8140,8 @@ def _handle_direct_stream_event(evt: dict, queue: asyncio.Queue) -> None:
     stream_mid = str(evt.get("message_id") or "").strip()
     if stream_mid and not mark_message_seen(stream_mid):
         return
+    # 引用原文与群聊同一口径前置：私聊此前只取 content，模型看不到「这条」指什么。
+    question = with_quoted_context(question, evt)
     if question and not mark_content_seen(cid, str(evt.get("sender") or ""), question):
         print(f"[DEDUP] 私聊命令重复，已忽略: {question[:30]}")
         return

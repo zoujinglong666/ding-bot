@@ -141,6 +141,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
 | 打卡入口与定时提醒 | `content_semantics.fixed_group_command`（群聊免@固定命令）+ `agent_core/clock_reminder.py`（时刻/宽限/ledger）+ `reply_bot.maybe_handle_clock_command` / `clock_reminder_tick` |
+| 引用上下文（群聊/私聊唯一入口） | `chat_tools.with_quoted_context`（拼进问题）+ `agent_intent.strip_quoted`（切子问题/指令匹配前剥掉）；引用块只占首行 |
 | 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
 | 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
 
@@ -148,7 +149,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 - **完整踩坑实录见 `docs/PITFALLS.md`**（现象 → 日志 → 根因 → 修法 → 黄金用例 → 教训，含被否决的错误修法）。改任何意图/路由/覆盖/发送代码前先查该文档，避免重新引入已清理的问题。
 - `verify_task_completion` 对 `list` 型偏严：两人名单不带列表符号会被判"漏答"，会导致重复作答。
-- `_SUB_SPLIT_RE` 只切「以及/并且/还有/另外/同时/顺便/；」，不切空格与顿号；直接扩展会影响全局覆盖判定，需配黄金用例。
+- `_SUB_SPLIT_RE` 只切「以及/并且/还有/另外/同时/顺便/；」，不切空格与顿号；且只作用在 `strip_quoted(question)`（本轮诉求）上——引用块里别人的多诉求不能被切成本轮子问题。
+- 意图层 `need_clarify=true` 必须带 `clarify_question`（缺省补默认问句），否则澄清分支会被空字符串跳过，落到下游快路径抢答（2026-12-15「确认」被贴 Jenkins 日志）。
 - `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
 - `PROJECT_GUIDE.md` 为 GBK 编码。
 - 单文件 `reply_bot.py` 约 8000 行，**禁止整体重写**；只做定点抽取（先抽 `Turn`，再抽阶段）。
@@ -186,6 +188,11 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   agent_core/rules.py 语义启发式登记表    → 删除；规则先验不再参与业务判断
   reply_bot.maybe_handle_compound 独立执行器 → 模型 multi_task/plan，统一 coverage/compose
   agent_intent._infer_answer_type 按措辞猜题型 → 模型 answer_type，缺失按 text（不猜）
+  引用块在各层各自解释（切子问题/匹配指令/拼问题）
+                                        → agent_intent.strip_quoted + chat_tools.with_quoted_context 唯一口径
+  群聊网关拼引用、私聊入口不拼            → 同一 with_quoted_context（群聊/私聊共用）
+  need_clarify 无问句时澄清分支被空串跳过 → intent_layer 补默认问句
+  快路径只看 source/intent/scope         → fast_path 门禁同时拒绝 need_clarify/abstain 决策
 
 待清理（只减不增）：
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn

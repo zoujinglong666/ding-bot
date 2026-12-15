@@ -723,4 +723,20 @@ def _quoted_context(evt: dict) -> str:
     qtext = qtext.replace("[媒体]", "").strip()
     if not qtext:
         return ""
+    # 压成一行：引用块固定占 problem 的首行，agent_intent.strip_quoted 才能可靠剥离
+    # （引用原文里本来就有换行时，多行引用会被误当成用户本轮的多条诉求）。
+    qtext = re.sub(r"\s*\n+\s*", " ", qtext)
     return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
+
+
+def with_quoted_context(question: str, evt: dict) -> str:
+    """把被引用原文前置到本轮提问前（群聊 InboundGateway 与私聊入口共用的唯一入口）。
+
+    群聊此前在网关里拼、私聊干脆不拼，导致同一个「引用」在两条入口上行为不一致；
+    拼接规则只保留这一处。没有引用、或本轮没有正文时原样返回。
+    """
+    qctx = _quoted_context(evt)
+    q = str(question or "").strip()
+    if not qctx or not q:
+        return q
+    return f"{qctx}\n{q}"

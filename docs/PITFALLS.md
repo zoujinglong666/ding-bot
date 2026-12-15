@@ -34,6 +34,7 @@
 | 17 | 12-15 | 词表冒充语义（日志/构建/人名/缓存） | 语义兜底唯一入口 | 本次审查 |
 | 18 | 12-15 | 打卡入口只在私聊生效、链接露出明文 URL | 入站网关 + 出站格式 | `6c4e796` → `c2f289b` |
 | 19 | 12-15 | 每日打卡提醒用内存 sleep 拼时刻，重启即丢/重复 | 排期与去重状态层 | 本次审查 |
+| 20 | 12-15 12:32 | 私聊回「确认」，机器人贴出 Jenkins 控制台日志 | 意图澄清 + 快路径门禁 | 本次审查 |
 
 ---
 
@@ -1528,6 +1529,103 @@ python -c "from agent_core import embeddings; print(embeddings.available())"
 
 ---
 
+## 坑 20：私聊回「确认」，机器人贴出整段 Jenkins 日志（引用与澄清的接续缺失）
+
+### 现象（用户原话）
+「私聊窗口里上下文理解能力很差，引用的内容似乎没有被理解。」
+
+### 完整日志证据（`agent_logs.sqlite`）
+
+```
+12:32:05  turn.answered  Q=私聊陈潘告诉他今天晚上打球
+                         A=邹京龙，确认要向陈潘发送「今天晚上打球」这条消息吗？
+12:32:28  content.analyzed command=build, intent=general        ← 用户只发了「确认」
+12:32:32  intent.decided  intent=general route=clarify confidence=0.3
+                          tools=[memory_search,search_chat,search_web,...]
+12:32:36  turn.completed  tools=[]            ← 一个工具都没调
+12:32:36  turn.answered  Q=确认
+                         A=Jenkins #2951 控制台日志（状态：SUCCESS）```[warn] Export ...
+```
+
+`tools=[]` 是关键：这不是模型查了构建再答，而是**确定性快路径直接把最近一次构建的
+控制台日志当成答案发了出去**。
+
+### 逐层根因（三条互不相同，都在同一轮里发作）
+
+1. **意图层：要澄清却没有问句。** 模型给了 `need_clarify=true`、`clarify_question=""`，
+   `intent_layer` 算出 `route=clarify`，主链 `if decision.need_clarify: if clarify_question: ...`
+   因为问句为空整段被跳过，于是继续往下跑所有快路径。
+2. **快路径门禁：把「要澄清」的决策当成可信来源放行。** `model_allows_fast_path` 只看
+   source/intent/scope，`pipeline_log`（intents 含 `general`）通过 → `maybe_answer_pipeline_log`
+   → `_is_log_question("确认")` 走 embedding 兜底，`build_log` 打分 0.56 擦过
+   `min_score=0.55` 阈值 → 判成「要看构建日志」→ 贴日志。
+3. **入站层：私聊的引用原文被丢掉，而且引用原文又被当成本轮诉求。**
+   - 群聊 `InboundGateway` 会把 `[引用@某人] 原文` 前置到问题前；私聊
+     `_handle_direct_stream_event` 只取 `content`，引用直接消失——模型永远看不到「这条」指什么；
+   - 反过来，`_fallback_sub_questions` / `_clauses_after` 在**包含引用块的整段文本**上按
+     「以及/并且/还有」切分，引用别人的一条多诉求长消息就被拆成本轮的子问题
+     （日志里多次出现「这条消息里有 3 个子问题，按原顺序回答如下：1/3 [引用@...」）。
+
+另外还暴露一个更深的结构缺口：机器人自己说「确认要向陈潘发送吗？」**只是模型话术**，
+系统没有任何待确认动作状态，所以用户回「确认」时无处落地（见文末「待迁移」）。
+
+### 否决的备选方案
+- ❌ 在 `_is_log_question` 里加「如果问题只有两个字就 return」——字数不是语义，换个说法照样漏；
+- ❌ 给「确认/执行/好的」建关键词黑名单——词表永远漏（「确定」「继续」「冲」都算应答句）；
+- ❌ 只改提示词让模型别问「确认吗」——prompt 解决"没想到"，解决不了"流程没关"；
+- ❌ 私聊里复制一份 `f"{qctx}\n{question}"`——引用拼法会有两份，下次只改一处就又分叉。
+
+### 修法（每件事都收到唯一归属点）
+
+| 不变量 | 归属点 | 改动 |
+|---|---|---|
+| 引用只当上下文 | `agent_intent.strip_quoted` / `_ask_text` | 新增剥离引用块的唯一口径；`_fallback_sub_questions`、`_clauses_after`、`_ask_text` 全部改读它 |
+| 引用必须进问题 | `chat_tools.with_quoted_context(question, evt)` | 群聊网关 + 私聊入口共用同一拼接函数；私聊入口补上引用；`_quoted_context` 把引用压成一行，保证可剥离 |
+| 引用不是诉求 | `agent_intent._in_quote_only` | 模型给的子问题若只出现在引用块里、本轮诉求没提，直接丢弃 |
+| 要澄清必须先有问句 | `agent_core/intent_layer.py` | `need_clarify` 且无 `clarify_question` 时补默认问句，杜绝「澄清分支被空字符串跳过」 |
+| 要澄清就没人能抢答 | `agent_core/fast_path.py::model_allows_fast_path` | `need_clarify` / `clarify_question` / `abstain_kind` 任一为真 → 所有快路径 deny |
+| 日志问法必须够具体 | `pipeline_service._is_log_question` | embedding 兜底阈值 0.55→0.62（「确认」0.56、「执行」0.554 被挡；真日志问法 ≥0.65） |
+
+`_quoted_context` 里同时把引用正文的换行压成空格：
+
+```python
+qtext = re.sub(r"\s*\n+\s*", " ", qtext)
+return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
+```
+
+否则引用原文本身带换行时，"引用块只占首行"这个前提不成立，`strip_quoted` 又会漏。
+
+### 黄金用例
+- `dm_quote_context_carried`：私聊引用消息入队后，`question` 同时含被引用原文与「这条什么意思」；
+- `quote_not_request`：引用块内的「还有/以及」不切子问题；模型从引用里抠出的子问题被丢弃；
+  引用里的诉求不算「剩余子句」；
+- `clarify_before_fast_path`：`need_clarify` 且无问句时决策必带兜底问句，
+  且 `pipeline_log` 对「确认」必须 deny、对「看下构建日志」仍放行；
+- `tests/test_context_carry.py`：11 例（私聊引用、切分口径、`_ask_text` 跳过引用、
+  澄清门禁、`build_log` 阈值边界）。
+
+### 边界情形
+- 引用一条**没有文字**的消息（图片/文件）：`_quoted_context` 返回空串，行为退回改动前；
+- 用户自己写的一行字恰好以「[引用」开头：会被当引用块剥掉，影响仅限于命令匹配，可接受；
+- 私聊 `_media_only`（补图）时问题为空：`with_quoted_context` 原样返回空串，不会凭空造出问题；
+- 澄清卡片回灌（`_skip_clarify`）不影响正常快路径：放行条件只看 `need_clarify/abstain`。
+
+### 教训
+**「引用」和「本轮诉求」是两种东西，不能拼成一个字符串就当成一句话用。**
+引用要进问题（否则模型看不见指代对象），但不能进切分与指令匹配（否则别人的话变成你的诉求）。
+**「我不确定」必须有一个可执行的下一步**——只要澄清分支可能被空字符串跳过，
+下游就一定会有某个快路径替它回答，而它答的完全不是用户问的。
+
+### 待迁移（本次不做，已记录）
+写操作待确认状态机：`send_dm` / `send_group_message` / `trigger_build` 这类写操作，
+模型现在可以自由输出「确认要…吗？」这句话，但系统没有 pending 动作可续。
+正确形态是：写操作走工具调用 → 工具层在缺确认时写 `StateDict` 挂起并给出确认问句
+→ 下一轮「确认/执行」先命中挂起项执行，没有挂起项就如实说「现在没有待确认的操作」。
+在它落地之前，本轮「确认」会得到一句澄清问句（`clarify_before_fast_path`），
+至少不会再拿无关的构建日志冒充答案。
+
+---
+
 # 被否决的错误修法（重点警示）
 
 这几条都真实发生过，用户明确否决，**禁止重新引入**：
@@ -1543,6 +1641,7 @@ python -c "from agent_core import embeddings; print(embeddings.available())"
 | 7 | 把 `group_members` 加进 `ENFORCEABLE_INTENTS` 来补答创作类诉求 | handler 只会重复列成员，答不了「猜性别和用途」 | 尊重模型 sub_questions，升级 multi_task 逐条走完整路由 |
 | 8 | 遇到 golden 失败就改业务代码"适配" | 可能是环境缺模型导致的假失败 | 先做对照实验排除自身改动，再动代码 |
 | 9 | 用 `asyncio.sleep(间隔)` 在内存里拼每日定时提醒 | 重启即丢、无「今天发过没有」记录，补发/去重都无从谈起 | 配置时刻 + 轮询 + 落盘 ledger（`agent_core/clock_reminder.py`） |
+| 10 | 在 `_is_log_question` 里加"问题太短就 return"或给「确认/执行」建关键词黑名单 | 字数与词表都不是语义，换「确定/继续/收到」照样漏 | 澄清决策一律 deny 快路径 + 收紧 embedding 兜底阈值（`fast_path.py` / `pipeline_service.py`） |
 
 ---
 

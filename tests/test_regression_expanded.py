@@ -323,7 +323,7 @@ class InboundGatewayTest(unittest.TestCase):
             ["cid-1"], "智能小助手",
             lambda a, b: a == b,
             lambda event_id: event_id not in self.seen,
-            lambda evt: "【引用】" if evt.get("quote") else "",
+            lambda q, evt: f"【引用】\n{q}" if evt.get("quote") else q,
             lambda content: content.split("@智能小助手", 1)[1].strip()
             if "@智能小助手" in content else None,
             lambda text: text,

@@ -701,8 +701,8 @@ def _infer_answer_type(text: str) -> str:
 
 
 def _fallback_sub_questions(question: str) -> list[dict]:
-    """大模型没给子问题时，按并列连词拆成最小子问题集合"""
-    q = (question or "").strip()
+    """大模型没给子问题时，按并列连词把「本轮诉求」拆成最小子问题集合"""
+    q = strip_quoted(question)
     if not q:
         return []
     parts = [p.strip(" ，,、。；;！!？?") for p in _SUB_SPLIT_RE.split(q)]
@@ -720,8 +720,9 @@ def _clauses_after(question: str, matched_re: re.Pattern) -> str:
 
     用于「谁没说话，另外把绩效文档找出来」这类多诉求消息：快路径只该答自己那一条，
     其余诉求必须交回管线，不能被一次 return 吞掉。
+    只看本轮诉求（引用块内别人的话不是本轮诉求）。
     """
-    clauses = [p.strip(" ，,。；;！!？?") for p in _SUB_SPLIT_RE.split(question or "")]
+    clauses = [p.strip(" ，,。；;！!？?") for p in _SUB_SPLIT_RE.split(strip_quoted(question))]
     clauses = [p for p in clauses if p]
     if not any(matched_re.search(p) for p in clauses):
         return ""
@@ -753,6 +754,9 @@ def _normalize_sub_questions(raw, question: str) -> list[dict]:
             else:
                 continue
             if not text or _sub_invents_filter(text, question):
+                continue
+            if _in_quote_only(text, question):
+                # 模型把引用内容当成了本轮诉求：引用只是上下文，不能变成子问题。
                 continue
             if at not in _ALLOWED_ANSWER_TYPES:
                 at = _infer_answer_type(text)
@@ -1202,9 +1206,32 @@ def _name_query(name: str) -> str:
     return base or str(name or "").strip()
 
 
+# 入站层把被引用的原文前置成一行：[引用@某人] 原文 / 【引用】原文。
+# 它只是理解「这条/上面那条」的上下文，不是本轮诉求本身——命令匹配、子问题切分、
+# 剩余子句提取都必须先剥掉，否则引用别人的一条多诉求长消息会被拆成本轮的子问题。
+QUOTED_BLOCK_RE = re.compile(r"^\s*[\[【]引用[^\]】\n]*[\]】][^\n]*\n?")
+
+
+def strip_quoted(question: str) -> str:
+    """去掉引用块，返回本轮真实诉求（引用上下文处理的唯一口径）。"""
+    return QUOTED_BLOCK_RE.sub("", str(question or ""), count=1).strip()
+
+
+def _in_quote_only(text: str, question: str) -> bool:
+    """子问题只出现在引用块里、本轮诉求没提 → 那是被引用内容的诉求，不是本轮的。"""
+    text = str(text or "").strip()
+    if not text:
+        return False
+    ask = strip_quoted(question)
+    if ask == str(question or "").strip():
+        return False  # 没有引用块
+    return text in str(question or "") and text not in ask
+
+
 def _ask_text(q: str) -> str:
-    """取消息最后一行作为真实提问（引用的上下文会被前置成多行）"""
-    lines = [x.strip() for x in (q or "").splitlines() if x.strip()]
-    return lines[-1] if lines else (q or "").strip()
+    """取本轮真实诉求的最后一行（引用上下文已由 strip_quoted 剥掉）"""
+    ask = strip_quoted(q)
+    lines = [x.strip() for x in ask.splitlines() if x.strip()]
+    return lines[-1] if lines else ask
 # 职级从高到低；钉钉职位字段里没有 CEO，用中文职务兜底
 _TOP_LEADER_ROLES = ["董事长", "总裁", "首席执行官", "总经理", "创始人"]
