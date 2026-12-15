@@ -40,6 +40,9 @@ from agent_core import relevance as relevance_mod
 from agent_core import session as session_mod
 from agent_core import speak_gate as speak_gate_mod
 from agent_core.code_sandbox import CalculationError, run as run_calculation
+from agent_core.clock_reminder import (
+    ReminderLedger, due_slots, is_reminder_day, parse_slots, slot_is_morning,
+)
 from agent_core.content_semantics import ContentSemantics, analyze_content, fixed_group_command
 from agent_core.context import compact_history
 from agent_core.delivery.coverage import resolve_gaps as resolve_coverage_gaps
@@ -6378,6 +6381,104 @@ async def maybe_handle_clock_command(chat_id: str, sender: str, sender_id: str,
     return True
 
 
+# ---------------------------------------------------------------- 打卡定时提醒
+# 08:55 / 18:30 到点在白名单群里自动弹一条打卡入口。
+# 时刻、宽限、轮询间隔都是配置；「该不该发」由 agent_core.clock_reminder 回答，
+# 文案与发送仍只有 compose_turn 一个出口（I1）。
+def _env_int(name: str, default: int, minimum: int = 0) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+CLOCK_REMINDER_ENABLED = os.getenv("CLOCK_REMINDER_ENABLED", "1") != "0"
+CLOCK_REMINDER_SLOTS = parse_slots(os.getenv("CLOCK_REMINDER_TIMES", ""))
+CLOCK_REMINDER_GRACE_MIN = _env_int("CLOCK_REMINDER_GRACE_MIN", 10)
+CLOCK_REMINDER_POLL_SEC = _env_int("CLOCK_REMINDER_POLL_SEC", 30, minimum=5)
+# 默认每天都提醒；设 CLOCK_REMINDER_WEEKDAYS_ONLY=1 只在周一到周五提醒。
+CLOCK_REMINDER_WEEKDAYS_ONLY = os.getenv("CLOCK_REMINDER_WEEKDAYS_ONLY", "0") == "1"
+
+_CLOCK_LEDGER: ReminderLedger | None = None
+
+
+def _clock_ledger() -> ReminderLedger:
+    """「今天这个时刻这个群发过没有」的唯一记录点（落盘，重启不重复）。"""
+    global _CLOCK_LEDGER
+    if _CLOCK_LEDGER is None:
+        _CLOCK_LEDGER = ReminderLedger(
+            state_path("clock_reminder.json", "CLOCK_REMINDER_STATE"))
+    return _CLOCK_LEDGER
+
+
+def clock_reminder_text(slot: str) -> str:
+    """提醒文案：早上说上班打卡，晚上说下班打卡；链接只显示文字。"""
+    head = ("🌅 早上好，快到上班时间啦，记得打卡"
+            if slot_is_morning(slot) else
+            "🌇 下班时间到，走之前记得打卡")
+    return (f"{head}\n"
+            f"[👉 点我打开钉钉打卡]({ATTENDANCE_DEEPLINK})\n\n"
+            f"打不开？[点这里打开考勤页]({ATTENDANCE_PAGE_URL})")
+
+
+def _clock_reminder_chats() -> list[str]:
+    """提醒投递目标：白名单全部群；未配置时退回自动绑定的那个群。"""
+    if GROUP_IDS:
+        return list(GROUP_IDS)
+    return [_bound_group] if _bound_group else []
+
+
+async def clock_reminder_tick(now: datetime | None = None,
+                              chats: list[str] | None = None) -> list[str]:
+    """扫一遍时钟：到点且今天没发过的群各发一条。返回本次真正发出的群。"""
+    if not CLOCK_REMINDER_ENABLED:
+        return []
+    now = now or datetime.now()
+    if not is_reminder_day(now, CLOCK_REMINDER_WEEKDAYS_ONLY):
+        return []
+    slots = due_slots(now, CLOCK_REMINDER_SLOTS, CLOCK_REMINDER_GRACE_MIN)
+    if not slots:
+        return []
+    targets = _clock_reminder_chats() if chats is None else list(chats)
+    if not targets:
+        return []
+    ledger = _clock_ledger()
+    sent_chats: list[str] = []
+    for slot in slots:
+        text = clock_reminder_text(slot)
+        for chat_id in targets:
+            key = ledger.key(now.date(), slot, chat_id)
+            if ledger.has(key):
+                continue
+            ok = await compose_turn(
+                Turn(chat_id, "打卡提醒", "", slot, text, "CLOCK-REMINDER"),
+                send=send_reply, record=None,
+                notice=lambda x: x,
+                safe_log=_safe_log_text, display_name=display_name)
+            if not ok:
+                # 发送失败不记已发，下一轮继续重试（仍在宽限窗口内才算数）
+                continue
+            ledger.mark(key, now)
+            sent_chats.append(chat_id)
+            journal_emit("clock.reminder.sent", chat_id=chat_id, slot=slot,
+                         sent=True)
+            print(f"[CLOCK-REMINDER] {slot} -> {str(chat_id)[-8:]}")
+    return sent_chats
+
+
+async def clock_reminder_loop() -> None:
+    """常驻扫描：到点前不做事，到点后宽限窗口内补发一次。"""
+    mode = "周一至周五" if CLOCK_REMINDER_WEEKDAYS_ONLY else "每天"
+    print(f"[BOOT] 打卡提醒已启用：{mode} {', '.join(CLOCK_REMINDER_SLOTS)}"
+          f"（宽限 {CLOCK_REMINDER_GRACE_MIN} 分钟，轮询 {CLOCK_REMINDER_POLL_SEC}s）")
+    while True:
+        try:
+            await clock_reminder_tick()
+        except Exception as exc:
+            print(f"[CLOCK-REMINDER] 扫描失败: {type(exc).__name__}: {exc}")
+        await asyncio.sleep(CLOCK_REMINDER_POLL_SEC)
+
+
 async def handle_event(evt: dict, question: str):
     """请求级 trace 包装：生成 trace_id、计时、记录指标；业务逻辑在 _handle_event_impl"""
     global _LAST_EVENT_TS
@@ -8758,6 +8859,8 @@ async def app():
               f"{'开' if PROACTIVE_CHAT_ENABLED else '关'}（PROACTIVE_CHAT_ENABLED）")
     else:
         print("[BOOT] 主动触发已关闭（PROACTIVE_ENABLED=0）")
+    if PROACTIVE_ENABLED and CLOCK_REMINDER_ENABLED:
+        spawn(supervise("打卡提醒", clock_reminder_loop))
     if V2_OUTBOX_ENABLED:
         spawn(supervise("写操作回执对账", outbox_reconcile_loop))
     if JENKINS_ENABLED:

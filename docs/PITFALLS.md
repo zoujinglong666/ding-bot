@@ -32,6 +32,8 @@
 | 15 | 12-14 14:43 | 「谁吃过鱼」被模型/向量判成查成员 | 意图示例 + 取证裁决 | `af06014` |
 | 16 | 12-15 | 内容型问题被塞进名单工具，handler 抢答 | 取证门禁位置 | `786f23a` |
 | 17 | 12-15 | 词表冒充语义（日志/构建/人名/缓存） | 语义兜底唯一入口 | 本次审查 |
+| 18 | 12-15 | 打卡入口只在私聊生效、链接露出明文 URL | 入站网关 + 出站格式 | `6c4e796` → `c2f289b` |
+| 19 | 12-15 | 每日打卡提醒用内存 sleep 拼时刻，重启即丢/重复 | 排期与去重状态层 | 本次审查 |
 
 ---
 
@@ -1448,6 +1450,84 @@ python -c "from agent_core import embeddings; print(embeddings.available())"
 
 ---
 
+## 优化记录：「打卡」入口与每日定时提醒
+
+### 现象（用户原话，分三次提出）
+1. 「我说打卡 你就弹出链接，我一点击就可以到打卡界面」；
+2. 「群聊也要支持 然后美化一下链接 不要展示URL」；
+3. 「然后每天早上8点55和下午的18点30自动在群里弹出打卡提醒」。
+
+前两次的坑在于**入口范围与出站格式**，第三次的坑在于**排期归属**——文档一起记，避免下次又在 handler 里各写一份。
+
+### 为什么不做成「语义意图」
+打卡是**固定命令**，不是需要理解的请求：整句就是指令时执行，其余情况一律不猜。
+把它塞进意图模型只会引入两类误判——「今天打卡了吗」被判成打卡动作，
+以及「打卡率怎么统计」被模型当成动词。因此判据放在确定性命令层，不参与意图竞争。
+
+### 修法一：识别与触发（唯一归属点）
+- `content_semantics._CLOCK_CMD_RE`：**整句锚定**（`^…$`）的纯指令白名单，`_detect_command` 产出
+  `attendance:clock`；疑问句/否定句（「今天打卡了吗」「打卡率怎么统计」「别打卡」「不想打卡」）不命中；
+- `content_semantics.fixed_group_command(text)`：群聊**免 @**的固定命令入口，只放行上面这条；
+- `InboundGateway(fixed_command=...)`：`extract_question` 返回 None（没 @ 机器人）时先问固定命令，
+  命中才入队，**其余普通发言照旧丢弃**——`PROACTIVE_CHAT_ENABLED` 的语义没有被放宽；
+- `reply_bot.maybe_handle_clock_command` 在 proxy/merge 之后、图片解析与请假流之前执行，
+  只产出文本、由 `compose_turn` 单出口发送（I1）。
+
+### 修法二：链接美化与通道
+- 两条链接都写成 `[文字](链接)`：`dingtalk://dingtalkclient/page/link?url=<编码后的考勤页>` 走客户端内部路由，
+  另附 https 兜底（PC 端/深链未渲染时仍可点）；
+- 私聊发送从 `--text` 改为 `--markdown`（继续配 `--body-stdin` 规避 32K 与换行问题），
+  否则私聊会露明文 URL；
+- 出站清洗（`sanitize_outbound`/`mask_sensitive`）不碰这两类链接（无手机号/邮箱/身份证形态），已验证。
+
+### 修法三：每日定时提醒的排期归属
+**旧路子的错**：`_run_reminder` 用 `asyncio.sleep(interval*60)` 拼时间，状态只在
+`active_reminders` 内存里——重启就丢、补发不了，也不存在「今天这个时刻发过没有」的记录。
+
+现在把「该不该发」收敛到 `agent_core/clock_reminder.py`（纯函数，可单测）：
+- `parse_slots("08:55,18:30")`：配置解析，非法项丢弃、全非法回落默认，避免一个逗号把提醒静默关掉；
+- `due_slots(now, slots, grace_minutes)`：只回答「现在是否落在 `[时刻, 时刻+宽限]` 内」——
+  宽限 10 分钟用于重启/抖动补发，超过宽限就作废，**不在半夜补发白天的提醒**；
+- `slot_is_morning(slot)`：12 点前说「上班打卡」，之后说「下班打卡」；
+- `ReminderLedger(path)`：`日期#时刻#群` 键的**写穿透**记录（`state_path("clock_reminder.json")`），
+  发送成功才 mark ——重启不重复、发送失败下轮继续重试；只保留最近 3 天，文件不膨胀。
+
+`reply_bot.clock_reminder_tick(now=None, chats=None)` 负责把它变成一次发送：
+到点 → 对每个目标群（白名单全部群，未配置时退回绑定群）先查 ledger → `compose_turn` 发一条
+→ 成功才写 ledger + `journal_events(clock.reminder.sent)`。`clock_reminder_loop` 每 30s 扫一次，
+随 `PROACTIVE_ENABLED`（定时/提醒总开关）在 `app()` 里注册。
+
+### 否决的备选方案
+- ❌ 让模型生成提醒文案：一句固定提醒没必要付模型延迟与不确定性，且模型失败会变成「没有提醒」；
+- ❌ 用 `asyncio.sleep` 睡到明天 08:55：进程重启即丢，跨天睡眠还会被系统休眠影响；
+- ❌ 记录存在内存 dict：重启后同一天再发一次（用户眼里就是刷屏）；
+- ❌ 每次扫描直接发、不做去重：30s 轮询会把同一条提醒发几十遍；
+- ❌ 把「打卡」塞进意图模型 / 加关键词「考勤」：见上文「为什么不做成语义意图」。
+
+### 黄金用例
+- `clock_cmd_variants` / `clock_cmd_reject_question`：7 种指令命中、5 种提问/否定不命中；
+- `clock_group_bare_trigger`：群聊免 @ 触发，普通发言不惊动；
+- `clock_reply_single_link`：只发一条、含深链与 https、可见文字不含明文 URL；
+- `clock_reminder_slot_window`：08:54 不发、08:55/09:05 在窗口、09:06 作废、18:30 命中；
+- `clock_reminder_once_per_slot`：同日同刻重复扫描只发一次（落盘 ledger），URL 不露；
+- `clock_reminder_evening_wording`：18:30 说的是「下班打卡」；
+- `tests/test_clock_reminder.py` 另有：配置解析、宽限矩阵、周末开关、ledger 跨实例与损坏文件容错、发送失败重试。
+
+### 边界情形
+- 进程在 08:55 之后 10 分钟内重启 → 补发一次；超过 10 分钟 → 当天作废（宁缺不扰）；
+- 两个群 → 各自键独立，一个群失败不影响另一个群；
+- 想改成只工作日提醒：`CLOCK_REMINDER_WEEKDAYS_ONLY=1`；
+- 想改时刻：`CLOCK_REMINDER_TIMES=08:50,18:25`；整体关掉：`CLOCK_REMINDER_ENABLED=0`；
+- 「打卡」被构建语义抢答过（实测旧示例下「别打卡」会判成 build）→ 给 `build_request`
+  示例集补了「帮我打个卡/别打卡/今天打卡了吗/打卡有什么用」负例。
+
+### 教训
+**「固定时刻」是配置问题，不是语义问题**；**「发过没有」是状态问题，不是判断问题**。
+两者都必须有唯一归属点（`clock_reminder.parse_slots/due_slots` + `ReminderLedger`），
+否则一轮重构之后，提醒就会变成"有时候发两次、有时候一次都不发"。
+
+---
+
 # 被否决的错误修法（重点警示）
 
 这几条都真实发生过，用户明确否决，**禁止重新引入**：
@@ -1462,6 +1542,7 @@ python -c "from agent_core import embeddings; print(embeddings.available())"
 | 6 | 因为"可能破坏行为"而透传未知工具参数 | 契约声明缺失不是透传的理由 | 补齐声明 + 唯一校验点剔除 + aliases 元数据 |
 | 7 | 把 `group_members` 加进 `ENFORCEABLE_INTENTS` 来补答创作类诉求 | handler 只会重复列成员，答不了「猜性别和用途」 | 尊重模型 sub_questions，升级 multi_task 逐条走完整路由 |
 | 8 | 遇到 golden 失败就改业务代码"适配" | 可能是环境缺模型导致的假失败 | 先做对照实验排除自身改动，再动代码 |
+| 9 | 用 `asyncio.sleep(间隔)` 在内存里拼每日定时提醒 | 重启即丢、无「今天发过没有」记录，补发/去重都无从谈起 | 配置时刻 + 轮询 + 落盘 ledger（`agent_core/clock_reminder.py`） |
 
 ---
 

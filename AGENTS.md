@@ -140,6 +140,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 模型异常策略 | `reply_bot.py` `_note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
+| 打卡入口与定时提醒 | `content_semantics.fixed_group_command`（群聊免@固定命令）+ `agent_core/clock_reminder.py`（时刻/宽限/ledger）+ `reply_bot.maybe_handle_clock_command` / `clock_reminder_tick` |
 | 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
 | 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
 

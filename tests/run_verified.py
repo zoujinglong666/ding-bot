@@ -19,6 +19,7 @@ import re
 import sys
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -147,6 +148,88 @@ def _clock_group_bare_actual() -> str:
     if ok and question == "打卡" and not denied:
         return "OK"
     return f"ok={ok} question={question} denied={denied}"
+
+
+# ---------------------------------------------------------------- 打卡定时提醒
+
+def _clock_slots_actual() -> str:
+    from agent_core.clock_reminder import due_slots
+    got = {
+        "08:54": due_slots(datetime(2026, 12, 15, 8, 54), ("08:55", "18:30"), 10),
+        "08:55": due_slots(datetime(2026, 12, 15, 8, 55), ("08:55", "18:30"), 10),
+        "09:05": due_slots(datetime(2026, 12, 15, 9, 5), ("08:55", "18:30"), 10),
+        "09:06": due_slots(datetime(2026, 12, 15, 9, 6), ("08:55", "18:30"), 10),
+        "18:30": due_slots(datetime(2026, 12, 15, 18, 30), ("08:55", "18:30"), 10),
+    }
+    want = {"08:54": (), "08:55": ("08:55",), "09:05": ("08:55",),
+            "09:06": (), "18:30": ("18:30",)}
+    return "OK" if got == want else f"实际={got}"
+
+
+def _clock_reminder_actual() -> str:
+    from tempfile import TemporaryDirectory
+    from agent_core.clock_reminder import ReminderLedger
+
+    old = getattr(reply_bot, "_CLOCK_LEDGER", None)
+    sent: list[tuple[str, str]] = []
+
+    async def fake_send(chat_id: str, text: str) -> bool:
+        sent.append((chat_id, text))
+        return True
+
+    async def go(now: datetime):
+        with patch.object(reply_bot, "send_reply", fake_send):
+            return await reply_bot.clock_reminder_tick(
+                now=now, chats=["cid-a", "cid-b"])
+
+    with TemporaryDirectory() as tmp:
+        reply_bot._CLOCK_LEDGER = ReminderLedger(Path(tmp) / "clock.json")
+        try:
+            first = _run(go(datetime(2026, 12, 15, 8, 55)))
+            second = _run(go(datetime(2026, 12, 15, 8, 58)))
+        finally:
+            reply_bot._CLOCK_LEDGER = old
+    if sorted(first) != ["cid-a", "cid-b"] or second:
+        return f"首次={first} 重扫={second} 条数={len(sent)}"
+    if len(sent) != 2:
+        return f"消息数={len(sent)}"
+    for _, text in sent:
+        if (reply_bot.ATTENDANCE_DEEPLINK not in text
+                or reply_bot.ATTENDANCE_PAGE_URL not in text):
+            return f"缺链接: {text[:60]}"
+        visible = re.sub(r"\]\([^)]*\)", "]", text)
+        if "http" in visible or "dingtalk://" in visible:
+            return f"URL 未隐藏: {visible[:60]}"
+        if "上班" not in text:
+            return f"早上文案错: {text[:40]}"
+    return "OK"
+
+
+def _clock_reminder_evening_actual() -> str:
+    from tempfile import TemporaryDirectory
+    from agent_core.clock_reminder import ReminderLedger
+
+    old = getattr(reply_bot, "_CLOCK_LEDGER", None)
+    sent: list[str] = []
+
+    async def fake_send(chat_id: str, text: str) -> bool:
+        sent.append(text)
+        return True
+
+    async def go():
+        with patch.object(reply_bot, "send_reply", fake_send):
+            return await reply_bot.clock_reminder_tick(
+                now=datetime(2026, 12, 15, 18, 30), chats=["cid-a"])
+
+    with TemporaryDirectory() as tmp:
+        reply_bot._CLOCK_LEDGER = ReminderLedger(Path(tmp) / "clock.json")
+        try:
+            got = _run(go())
+        finally:
+            reply_bot._CLOCK_LEDGER = old
+    if got != ["cid-a"] or len(sent) != 1:
+        return f"got={got} 条数={len(sent)}"
+    return "OK" if "下班" in sent[0] else f"文案错: {sent[0][:40]}"
 
 
 # ---------------------------------------------------------------- MR 创建
@@ -3191,6 +3274,15 @@ def build_cases() -> list[Case]:
         C("clock_group_bare_trigger", "群聊不 @ 也能用「打卡」触发，普通发言不惊动",
           "OK", _clock_group_bare_actual, match="eq",
           repro="见 _clock_group_bare_actual（InboundGateway 固定命令白名单）"),
+        C("clock_reminder_slot_window", "08:55/18:30 只在宽限窗口内发，过期不补发",
+          "OK", _clock_slots_actual, match="eq",
+          repro="见 _clock_slots_actual：08:54 不发、09:05 仍在窗口、09:06 作废"),
+        C("clock_reminder_once_per_slot", "同一天同一时刻重复扫描只发一次，且不露 URL",
+          "OK", _clock_reminder_actual, match="eq",
+          repro="见 _clock_reminder_actual（落盘 ledger + mock 发送）"),
+        C("clock_reminder_evening_wording", "18:30 的提醒说的是下班打卡",
+          "OK", _clock_reminder_evening_actual, match="eq",
+          repro="见 _clock_reminder_evening_actual"),
         C("mr_create_success", "新建 MR：走 POST 且带正确标题/不 squash/不删源分支",
           "ok=True created=True", _mr_create_success,
           repro="见 _mr_create_success（模拟 GitLab 返回）"),
