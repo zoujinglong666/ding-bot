@@ -346,7 +346,7 @@ from pipeline_service import (
 from product_links import (
     _extract_url, maybe_answer_product_link, product_links_prompt_block,
 )
-from work_chat_tools import collect_work_chat
+from work_chat_tools import collect_work_chat, segment_count
 from tool_evidence import (
     NO_EVIDENCE_ANSWER, TOOL_GUARD_PREFIX, _DM_ROLE_RE,
     _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
@@ -6236,6 +6236,11 @@ async def maybe_answer_group_members_intent(
         return None
 
 
+# 长时段工作记录导出：每会话同时只跑一个后台任务；持强引用防 Task 被 GC
+_WORKCHAT_RUNNING: set[str] = set()
+_WORKCHAT_BG_TASKS: set[asyncio.Task] = set()
+
+
 async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
                                  deadline: float | None = None,
                                  sender_id: str = "",
@@ -6264,6 +6269,38 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
         end = f"{end} 23:59:59"
     workdays_only = str(data.get("workdays") or "").strip().lower() in ("1", "true", "yes")
     evening_only = str(data.get("evening_only") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        windows = segment_count(start, end)
+    except ValueError as e:
+        return str(e)
+    if windows > 1:
+        # 超过单窗口 31 天（如近半年）：同步等待必撞 240s 请求看门狗，
+        # 转后台分段导出，完成后把结果推送回当前会话。
+        if chat_id in _WORKCHAT_RUNNING:
+            return "已有一个工作记录导出任务在后台执行，完成后会把结果发到这里，请稍候。"
+        _WORKCHAT_RUNNING.add(chat_id)
+
+        async def _export_bg() -> None:
+            try:
+                result = await collect_work_chat(
+                    person, start, end,
+                    workdays_only=workdays_only, evening_only=evening_only)
+                # 显式旁路单出口：结果是在**另一时刻**产出的独立推送，本轮 turn 早已结束，
+                # 没有可写的本轮历史；直接投递，不经过 compose。
+                await send_reply(chat_id,
+                                 f"【{person} 长时段工作记录导出完成】\n{result}")
+            except Exception as e:
+                await send_reply(chat_id,
+                                 f"工作记录导出失败：{type(e).__name__}: {e}")
+            finally:
+                _WORKCHAT_RUNNING.discard(chat_id)
+
+        task = asyncio.create_task(_export_bg())
+        _WORKCHAT_BG_TASKS.add(task)
+        task.add_done_callback(_WORKCHAT_BG_TASKS.discard)
+        return (f"时间范围较长（{person}，{start} ~ {end}），"
+                f"已拆成 {windows} 个窗口在后台分段导出，"
+                "完成后会把结果直接发到这里，请耐心等待。")
     try:
         budget = min(240.0, max(60.0, _remaining(deadline)))
         return await asyncio.wait_for(

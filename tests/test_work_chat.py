@@ -102,6 +102,138 @@ class WorkChatTest(unittest.TestCase):
         self.assertEqual(out, "OK")
         collect.assert_awaited_once()
 
+    # ==================== 近半年循环分段（2026-12-15 新增） ====================
+
+    def test_segment_count(self):
+        # 半年 = 183 天 → 6 个 31 天窗口
+        self.assertEqual(work_chat_tools.segment_count(
+            "2026-06-15 00:00:00", "2026-12-14 23:59:59"), 6)
+        self.assertEqual(work_chat_tools.segment_count(
+            "2026-12-01 00:00:00", "2026-12-20 00:00:00"), 1)
+        with self.assertRaises(ValueError):
+            work_chat_tools.segment_count(
+                "2025-06-01 00:00:00", "2026-12-14 00:00:00")
+
+    @staticmethod
+    def _payload(msgs):
+        return {"complete": True, "data": {"messages": msgs}}
+
+    def test_collect_multi_window_dedup(self):
+        """两段窗口共享同一条 messageId 时只保留一条；单段失败不中断整体。"""
+        window_a = [
+            {"messageId": "a1", "senderName": "张三", "conversationTitle": "项目群",
+             "createdAt": "2026-06-20 10:00:00", "text": "需求评审通过"},
+            {"messageId": "shared", "senderName": "张三", "conversationTitle": "项目群",
+             "createdAt": "2026-07-01 09:00:00", "text": "边界消息"},
+        ]
+        window_b = [
+            {"messageId": "shared", "senderName": "张三", "conversationTitle": "项目群",
+             "createdAt": "2026-07-01 09:00:00", "text": "边界消息"},
+            {"messageId": "b1", "senderName": "张三", "conversationTitle": "项目群",
+             "createdAt": "2026-07-20 15:00:00", "text": "提测完成"},
+        ]
+
+        async def fake_run_dws_json(cmd, timeout=60):
+            start = cmd[cmd.index("--start") + 1]
+            if start.startswith("2026-06-15"):
+                return self._payload(window_a)
+            return self._payload(window_b)
+
+        def fake_judge(rows):
+            marked = [work_chat_tools.WorkMessage(
+                index=m.index, message_id=m.message_id, ts=m.ts, sender=m.sender,
+                conversation=m.conversation, text=m.text, prev=m.prev,
+                is_work=True, category="项目", reason="工作", confidence=0.9)
+                for m in rows]
+            return marked, []
+
+        with patch.object(work_chat_tools, "run_dws_json",
+                          AsyncMock(side_effect=fake_run_dws_json)), \
+                patch.object(work_chat_tools, "_conversation_names",
+                             AsyncMock(return_value={})), \
+                patch.object(work_chat_tools, "judge_work_messages",
+                             AsyncMock(side_effect=fake_judge)):
+            out = asyncio.run(work_chat_tools.collect_work_chat(
+                "张三", "2026-06-15 00:00:00", "2026-08-14 00:00:00"))
+        # 两窗原始 4 条（a1+shared, shared+b1），shared 跨窗去重后共 3 条唯一消息
+        self.assertIn("共 3 条", out)
+        self.assertIn("需求评审通过", out)
+        self.assertIn("提测完成", out)
+        self.assertEqual(out.count("边界消息"), 1)
+
+    def test_collect_segment_failure_not_reported_as_empty(self):
+        """一段拉取失败时不得输出「没有聊天记录」，需注明失败段并保留其余段。"""
+        window_b = [
+            {"messageId": "b1", "senderName": "张三", "conversationTitle": "项目群",
+             "createdAt": "2026-07-20 15:00:00", "text": "提测完成"},
+        ]
+
+        async def fake_run_dws_json(cmd, timeout=60):
+            start = cmd[cmd.index("--start") + 1]
+            if start.startswith("2026-06-15"):
+                raise RuntimeError("接口超时")
+            return self._payload(window_b)
+
+        def fake_judge(rows):
+            marked = [work_chat_tools.WorkMessage(
+                index=m.index, message_id=m.message_id, ts=m.ts, sender=m.sender,
+                conversation=m.conversation, text=m.text, prev=m.prev,
+                is_work=True, category="项目", reason="工作", confidence=0.9)
+                for m in rows]
+            return marked, []
+
+        with patch.object(work_chat_tools, "run_dws_json",
+                          AsyncMock(side_effect=fake_run_dws_json)), \
+                patch.object(work_chat_tools, "_conversation_names",
+                             AsyncMock(return_value={})), \
+                patch.object(work_chat_tools, "judge_work_messages",
+                             AsyncMock(side_effect=fake_judge)):
+            out = asyncio.run(work_chat_tools.collect_work_chat(
+                "张三", "2026-06-15 00:00:00", "2026-08-14 00:00:00"))
+        self.assertIn("提测完成", out)
+        self.assertIn("拉取失败", out)
+        self.assertNotIn("没有聊天记录", out)
+
+    def test_handler_long_range_goes_background(self):
+        """>31 天请求转后台导出：立即返回 ack，完成后推送结果并清理状态。"""
+        slots = {"person": "张三", "start": "2026-06-15 18:30:00",
+                 "end": "2026-12-14 23:59:00"}
+
+        async def drive():
+            out = await reply_bot.maybe_answer_work_chat(
+                "c", "张三", "导出近半年工作聊天", None, "u", slots)
+            for _ in range(50):
+                if "c" not in reply_bot._WORKCHAT_RUNNING:
+                    break
+                await asyncio.sleep(0.01)
+            return out
+
+        with patch.object(reply_bot, "is_admin", lambda s, i: True), \
+                patch.object(reply_bot, "collect_work_chat",
+                             AsyncMock(return_value="半年的记录")) as collect, \
+                patch.object(reply_bot, "send_reply",
+                             AsyncMock(return_value=True)) as send:
+            out = asyncio.run(drive())
+        self.assertIn("后台", out)
+        self.assertIn("6 个窗口", out)
+        collect.assert_awaited_once()
+        send.assert_awaited_once()
+        pushed = send.await_args.args[1]
+        self.assertIn("半年的记录", pushed)
+        self.assertNotIn("c", reply_bot._WORKCHAT_RUNNING)
+
+    def test_handler_rejects_over_half_year(self):
+        """超 183 天直接拒绝，不进入后台任务。"""
+        slots = {"person": "张三", "start": "2025-06-15 18:30:00",
+                 "end": "2026-12-14 23:59:00"}
+        with patch.object(reply_bot, "is_admin", lambda s, i: True), \
+                patch.object(reply_bot, "collect_work_chat",
+                             AsyncMock(return_value="OK")) as collect:
+            out = asyncio.run(reply_bot.maybe_answer_work_chat(
+                "c", "张三", "导出一年半", None, "u", slots))
+        self.assertIn("最多查询", out)
+        collect.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()

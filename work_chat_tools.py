@@ -19,8 +19,9 @@ from zoneinfo import ZoneInfo
 from dws_client import _pick, run_dws_json
 
 TZ = ZoneInfo("Asia/Shanghai")
-MAX_RANGE_DAYS = 31
-MAX_MESSAGES = 800
+MAX_RANGE_DAYS = 31      # 单个拉取窗口上限（dws 单次查询能力边界）
+MAX_TOTAL_DAYS = 183     # 总范围上限：循环分段后最多支持近半年
+MAX_MESSAGES = 1500
 BATCH_SIZE = 20
 JUDGE_TIMEOUT = 60.0
 
@@ -170,18 +171,41 @@ async def _conversation_names(start_dt: datetime, end_dt: datetime) -> dict[str,
     return out
 
 
-async def fetch_work_messages(person: str, start: str, end: str,
-                              workdays_only: bool = False,
-                              evening_only: bool = False) -> tuple[list[WorkMessage], bool]:
-    """DWS 按发送者 + 时间范围拉消息；返回 (消息列表, 是否完整)。"""
+def _validate_range(person: str, start: str, end: str,
+                    max_days: int) -> tuple[str, datetime, datetime]:
     who = str(person or "").strip()
     if not who:
         raise ValueError("请指定要查询的人")
     start_dt, end_dt = _parse_time(start), _parse_time(end)
     if end_dt <= start_dt:
         raise ValueError("结束时间必须晚于开始时间")
-    if end_dt - start_dt > timedelta(days=MAX_RANGE_DAYS):
-        raise ValueError(f"单次最多查询 {MAX_RANGE_DAYS} 天，请分段查询")
+    if end_dt - start_dt > timedelta(days=max_days):
+        raise ValueError(f"单次最多查询 {max_days} 天，请分段查询")
+    return who, start_dt, end_dt
+
+
+def _split_windows(start_dt: datetime, end_dt: datetime,
+                   max_days: int = MAX_RANGE_DAYS) -> list[tuple[datetime, datetime]]:
+    """按 ≤max_days 天从起点切窗口；窗口首尾相接不重叠，末窗对齐 end。"""
+    windows: list[tuple[datetime, datetime]] = []
+    cursor = start_dt
+    step = timedelta(days=max_days)
+    while cursor < end_dt:
+        nxt = min(cursor + step, end_dt)
+        windows.append((cursor, nxt))
+        cursor = nxt
+    return windows
+
+
+def segment_count(start: str, end: str) -> int:
+    """给定时间范围需要拆成几个拉取窗口；范围非法时抛 ValueError。"""
+    _, start_dt, end_dt = _validate_range("x", start, end, MAX_TOTAL_DAYS)
+    return len(_split_windows(start_dt, end_dt))
+
+
+async def _fetch_window(who: str, start_dt: datetime,
+                        end_dt: datetime) -> tuple[list[WorkMessage], bool]:
+    """单个时间窗口的 DWS 拉取：解析 + 窗口内按 messageId 去重 + 排序。"""
     cmd = [
         "chat", "+search-msg", "--sender-query", who,
         "--start", _dws_time(start_dt), "--end", _dws_time(end_dt),
@@ -216,6 +240,14 @@ async def fetch_work_messages(person: str, start: str, end: str,
             text=text[:300],
         ))
     rows.sort(key=lambda r: r.ts or "")
+    return rows, complete
+
+
+async def _postprocess(rows: list[WorkMessage], complete: bool, who: str,
+                       start_dt: datetime, end_dt: datetime,
+                       workdays_only: bool = False,
+                       evening_only: bool = False) -> tuple[list[WorkMessage], bool]:
+    """工作日/下班后过滤、总量截断、prev 补齐、会话名解析。"""
     if workdays_only or evening_only:
         kept: list[WorkMessage] = []
         for row in rows:
@@ -254,6 +286,16 @@ async def fetch_work_messages(person: str, start: str, end: str,
             for m in with_prev
         ]
     return with_prev, complete
+
+
+async def fetch_work_messages(person: str, start: str, end: str,
+                              workdays_only: bool = False,
+                              evening_only: bool = False) -> tuple[list[WorkMessage], bool]:
+    """DWS 按发送者 + 时间范围拉消息（单窗口 ≤31 天）；返回 (消息列表, 是否完整)。"""
+    who, start_dt, end_dt = _validate_range(person, start, end, MAX_RANGE_DAYS)
+    rows, complete = await _fetch_window(who, start_dt, end_dt)
+    return await _postprocess(rows, complete, who, start_dt, end_dt,
+                              workdays_only=workdays_only, evening_only=evening_only)
 
 
 async def _llm_judge(batch: list[WorkMessage]) -> tuple[dict[int, dict], str]:
@@ -364,10 +406,47 @@ def format_work_records(rows: list[WorkMessage], person: str,
 async def collect_work_chat(person: str, start: str, end: str,
                             workdays_only: bool = False,
                             evening_only: bool = False) -> str:
-    """供管理员 handler 调用：取数 + 判定 + 格式化。"""
-    rows, complete = await fetch_work_messages(
-        person, start, end, workdays_only=workdays_only, evening_only=evening_only)
+    """供管理员 handler 调用：取数 + 判定 + 格式化。
+
+    范围 ≤31 天时单窗口同步拉取；更长（如近半年）自动按 31 天切窗口循环
+    拉取，跨窗口按 messageId 去重，单段失败不中断整体，只在结果尾部注明。
+    """
+    who, start_dt, end_dt = _validate_range(person, start, end, MAX_TOTAL_DAYS)
+    windows = _split_windows(start_dt, end_dt)
+    errors: list[str] = []
+    if len(windows) == 1:
+        rows, complete = await _fetch_window(who, start_dt, end_dt)
+    else:
+        merged: list[WorkMessage] = []
+        seen: set[str] = set()
+        complete = True
+        for i, (ws, we) in enumerate(windows, 1):
+            try:
+                seg_rows, seg_complete = await _fetch_window(who, ws, we)
+            except Exception as e:
+                # 单段失败不冒充「没有记录」：记入 errors，整体标记不完整
+                errors.append(f"{ws:%m-%d}~{we:%m-%d} 段拉取失败（{e}）")
+                complete = False
+                continue
+            print(f"[WORK-CHAT] 段{i}/{len(windows)} {ws:%m-%d}~{we:%m-%d} "
+                  f"取到 {len(seg_rows)} 条")
+            if not seg_complete:
+                complete = False
+            for r in seg_rows:
+                if r.message_id and r.message_id in seen:
+                    continue
+                if r.message_id:
+                    seen.add(r.message_id)
+                merged.append(r)
+        merged.sort(key=lambda r: r.ts or "")
+        rows, complete = merged, complete
+    rows, complete = await _postprocess(
+        rows, complete, who, start_dt, end_dt,
+        workdays_only=workdays_only, evening_only=evening_only)
     if not rows:
-        return f"{person} 在该时间范围内没有聊天记录。"
-    judged, errors = await judge_work_messages(rows)
-    return format_work_records(judged, person, errors, complete)
+        if errors:
+            raise RuntimeError("；".join(errors)[:200])
+        return f"{who} 在该时间范围内没有聊天记录。"
+    judged, judge_errors = await judge_work_messages(rows)
+    errors.extend(judge_errors)
+    return format_work_records(judged, who, errors, complete)
