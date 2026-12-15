@@ -21,6 +21,7 @@ class InboundGateway:
         proxy_chat: bool = False,
         bound_group: str | None = None,
         fixed_command: Callable[[str], str] | None = None,
+        accepts_reply: Callable[[dict, str], bool] | None = None,
     ):
         self.group_ids = group_ids or []
         self.robot_name = robot_name
@@ -34,6 +35,8 @@ class InboundGateway:
         self.proxy_chat = proxy_chat
         self.bound_group = bound_group
         self.fixed_command = fixed_command
+        # 上一条消息里机器人问过「确认吗」：该用户回一句纯应答即可，不必再 @。
+        self.accepts_reply = accepts_reply
 
     def is_group_allowed(self, cid: str) -> bool:
         if self.bound_group is None:
@@ -54,6 +57,10 @@ class InboundGateway:
         if self.robot_name in sender or any(s in sender for s in self.skip_senders):
             return False, None
         content = str(evt.get("content") or "")
+        # 待确认写操作的应答：该用户刚被问过「确认吗」，回一句「确认/取消」就够，
+        # 不必再 @ 机器人。判断只在 agent_core.pending_action，入口层不自己造词表。
+        if self.accepts_reply is not None and self.accepts_reply(evt, content):
+            return True, self.quoted_question(self.clean_text(content), evt)
         # 关键：是否触发只看「当前消息正文」。引用/回复的原消息里即使含 @机器人，
         # 也不能把本条消息当成新一轮 @ 触发，否则回复任何含 @ 的历史消息都会自触发。
         # 引用原文只在确定要处理之后，由 quoted_question 前置到问题里。

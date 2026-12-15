@@ -223,6 +223,82 @@ def _clarify_before_fast_path_actual() -> str:
     return "OK"
 
 
+def _pending_write_flow_actual() -> str:
+    """写操作确认闭环：先挂起 → 回「确认」执行 / 回「取消」不执行 / 无挂起项如实说没有。"""
+    from agent_core import pending_action
+
+    ctx = {"chat_id": "cid-golden-pending", "sender": "测试用户",
+           "sender_id": "u-golden", "question": "私聊陈潘告诉他今天晚上打球"}
+    calls: list = []
+
+    async def fake_dws(args, timeout=60, stdin_text=None):
+        calls.append(list(args))
+        return '{"failedCount":0,"actionCount":1}'
+
+    async def fake_resolve(name, _ctx):
+        return name
+
+    import dm_entry
+
+    async def go():
+        ask, struct = await reply_bot._run_tool_impl(
+            "send_dm", {"name": "陈潘", "text": "今天晚上打球"}, dict(ctx))
+        executed = await reply_bot.maybe_handle_pending_action(
+            "cid-golden-pending", "测试用户", "u-golden", "确认")
+        again = await reply_bot.maybe_handle_pending_action(
+            "cid-golden-pending", "测试用户", "u-golden", "确认")
+        none = await reply_bot.maybe_handle_pending_action(
+            "cid-golden-none", "测试用户", "u-golden", "确认")
+        polite = await reply_bot.maybe_handle_pending_action(
+            "cid-golden-none", "测试用户", "u-golden", "好的")
+        return ask, struct, executed, again, none, polite
+
+    old_admin = reply_bot.ADMIN_IDS
+    pending_action.clear_all()
+    dm_entry.clear()
+    dm_entry.register("cid-golden-pending", "u-golden")
+    try:
+        reply_bot.ADMIN_IDS = ["u-golden"]
+        with patch.object(reply_bot, "run_dws", fake_dws), \
+                patch.object(reply_bot, "_resolve_dm_name", fake_resolve):
+            ask, struct, executed, again, none, polite = _run(go())
+    finally:
+        reply_bot.ADMIN_IDS = old_admin
+        reply_bot._WRITE_SEEN.clear()
+        dm_entry.clear()
+        pending_action.clear_all()
+    if "确认要" not in ask or "今天晚上打球" not in ask or struct is not None:
+        return f"parked ask={ask!r} struct={struct}"
+    if executed != "已私聊发送成功" or len(calls) != 1:
+        return f"confirmed executed={executed!r} calls={len(calls)}"
+    if "已经确认执行过" not in again or len(calls) != 1:
+        return f"double-confirm again={again!r} calls={len(calls)}"
+    if "现在没有待确认的操作" not in none or polite is not None:
+        return f"no-pending none={none!r} polite={polite!r}"
+    return "OK"
+
+
+def _pending_write_cancel_actual() -> str:
+    """取消：不执行、不残留挂起项。"""
+    import asyncio
+
+    from agent_core import pending_action
+
+    pending_action.clear_all()
+    pending_action.park("cid-golden-cancel", "测试用户", "u-golden", "send_dm",
+                        {"name": "陈潘", "text": "今天晚上打球"},
+                        "私聊陈潘告诉他今天晚上打球", fingerprint="fp-golden")
+    try:
+        reply = _run(reply_bot.maybe_handle_pending_action(
+            "cid-golden-cancel", "测试用户", "u-golden", "取消"))
+        rec = pending_action.load("cid-golden-cancel", "u-golden", "测试用户")
+    finally:
+        pending_action.clear_all()
+    if "已取消" not in reply or not rec or rec.get("status") != "cancelled":
+        return f"reply={reply!r} rec={rec}"
+    return "OK"
+
+
 # ---------------------------------------------------------------- 打卡定时提醒
 
 def _clock_slots_actual() -> str:
@@ -3365,6 +3441,12 @@ def build_cases() -> list[Case]:
         C("clarify_before_fast_path", "要澄清的决策必须带问句，快路径不得抢答「确认」",
           "OK", _clarify_before_fast_path_actual, match="eq",
           repro="见 _clarify_before_fast_path_actual：need_clarify 时 pipeline_log 必须被拒"),
+        C("pending_write_confirm_flow", "写操作先挂起，回「确认」才执行且不重复执行",
+          "OK", _pending_write_flow_actual, match="eq",
+          repro="见 _pending_write_flow_actual（mock run_dws，不发真消息）"),
+        C("pending_write_cancel", "回「取消」不执行，挂起项收尾为 cancelled",
+          "OK", _pending_write_cancel_actual, match="eq",
+          repro="见 _pending_write_cancel_actual"),
         C("mr_create_success", "新建 MR：走 POST 且带正确标题/不 squash/不删源分支",
           "ok=True created=True", _mr_create_success,
           repro="见 _mr_create_success（模拟 GitLab 返回）"),

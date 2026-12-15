@@ -1601,8 +1601,14 @@ return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
   引用里的诉求不算「剩余子句」；
 - `clarify_before_fast_path`：`need_clarify` 且无问句时决策必带兜底问句，
   且 `pipeline_log` 对「确认」必须 deny、对「看下构建日志」仍放行；
+- `pending_write_confirm_flow`：先挂起（返回带具体内容的确认问句、`struct=None`）→
+  回「确认」执行一次 → 再回「确认」不重复执行 → 无挂起项时如实说没有；
+- `pending_write_cancel`：回「取消」不执行，记录收尾为 `cancelled`；
 - `tests/test_context_carry.py`：11 例（私聊引用、切分口径、`_ask_text` 跳过引用、
-  澄清门禁、`build_log` 阈值边界）。
+  澄清门禁、`build_log` 阈值边界）；
+- `tests/test_pending_action.py`：19 例（应答词整句锚定、挂起不执行、确认/取消/重复确认、
+  别人的确认无效、不覆盖旧动作、`dry_run` 不挂起、契约声明、ReAct 答案 = 确认问句、
+  群聊/私聊的免 @ 免 `/` 放行）。
 
 ### 边界情形
 - 引用一条**没有文字**的消息（图片/文件）：`_quoted_context` 返回空串，行为退回改动前；
@@ -1616,13 +1622,35 @@ return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
 **「我不确定」必须有一个可执行的下一步**——只要澄清分支可能被空字符串跳过，
 下游就一定会有某个快路径替它回答，而它答的完全不是用户问的。
 
+### 修法四（2026-12-15 追加）：写操作待确认状态机
+
+事故暴露的结构缺口：机器人说「确认要向陈潘发送吗？」**只是模型话术**，系统里没有待执行动作，
+用户回「确认」无处落地。现在补上闭环，仍然只有一个状态入口、一个执行为：
+
+| 环节 | 归属点 | 说明 |
+|---|---|---|
+| 「哪些工具要先确认」 | `TOOL_REGISTRY` 的 `requires_confirmation`（`ToolSpec` 字段） | 契约声明，执行器只读这一处；目前已声明 `send_dm` / `send_group_message` / `trigger_build` |
+| 挂起 | `agent_core.pending_action.park`（`StateDict("pending_write")`） | 落库而非内存：重启不丢、多 worker 共享 |
+| 「确认/取消」是什么 | `agent_core.pending_action.ack_kind` | **整句锚定**的应答词；有挂起项才接受「好的/可以」这类宽松同意 |
+| 入口放行 | `InboundGateway(accepts_reply=...)` / `_handle_direct_stream_event` | 刚被问过「确认吗」的那个人，回纯应答句可免 @、免 `/` |
+| 执行 | `reply_bot.maybe_handle_pending_action` | 用 `confirmed=True` 重放**同一次**工具调用（校验/审计/去重照旧生效），先收尾再执行，双击「确认」不会重复发送 |
+| 无挂起项 | 同一入口 | 严格应答句 → 「现在没有待确认的操作（可能已经执行过，或超过 10 分钟失效）」；闲聊的「好的」不拦截 |
+
+两处关键约束：
+
+1. **挂起阶段不写审计、不执行**：`audit_write` 只在真要执行时记一次 ok，避免「ok=true 但其实没发」；
+2. **本轮答案就是那句确认问句**：`answer_with_tools` 通过 `ctx["_parked_question"]` 拿到挂起结果后
+   **原样返回**，不让模型二次表述——模型曾把「确认要发送吗」说成已经发送。
+
+为什么不做成「意图模型判断要不要执行」：写操作的安全性不能依赖模型本轮的心情；能不能发
+必须由「有没有挂起项 + 是不是本人 + 有没有确认」三个确定事实决定。
+
 ### 待迁移（本次不做，已记录）
-写操作待确认状态机：`send_dm` / `send_group_message` / `trigger_build` 这类写操作，
-模型现在可以自由输出「确认要…吗？」这句话，但系统没有 pending 动作可续。
-正确形态是：写操作走工具调用 → 工具层在缺确认时写 `StateDict` 挂起并给出确认问句
-→ 下一轮「确认/执行」先命中挂起项执行，没有挂起项就如实说「现在没有待确认的操作」。
-在它落地之前，本轮「确认」会得到一句澄清问句（`clarify_before_fast_path`），
-至少不会再拿无关的构建日志冒充答案。
+- `leave_flow` 的草稿确认（「确认提交」）与 `zentao_flow` 的两步确认是各自的历史实现，
+  下一步应把它们也收敛到 `pending_action`，让「确认」在所有写操作上只有一种语义；
+- `create_todo` / `create_calendar_event` / `handle_approval` 目前不挂起（前者可撤销、
+  后两者各有自己的流程）。要加只需在契约里写一行 `requires_confirmation: True`，
+  这是刻意留的单一开关。
 
 ---
 
@@ -1642,6 +1670,9 @@ return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
 | 8 | 遇到 golden 失败就改业务代码"适配" | 可能是环境缺模型导致的假失败 | 先做对照实验排除自身改动，再动代码 |
 | 9 | 用 `asyncio.sleep(间隔)` 在内存里拼每日定时提醒 | 重启即丢、无「今天发过没有」记录，补发/去重都无从谈起 | 配置时刻 + 轮询 + 落盘 ledger（`agent_core/clock_reminder.py`） |
 | 10 | 在 `_is_log_question` 里加"问题太短就 return"或给「确认/执行」建关键词黑名单 | 字数与词表都不是语义，换「确定/继续/收到」照样漏 | 澄清决策一律 deny 快路径 + 收紧 embedding 兜底阈值（`fast_path.py` / `pipeline_service.py`） |
+| 11 | 让模型自己说「确认要发送吗？」，系统不存待执行动作 | 话术与状态脱节：用户回「确认」时无处落地（或更糟：被别的 fast path 抢答） | 写操作先挂起（`pending_action.park`）+ 下一轮「确认」重放同一次调用 |
+| 12 | 把待确认动作存在进程内 dict / 只在本轮上下文里 | 重启即丢（机器人说自己没问过）、多 worker 不共享（另一个 worker 收不到「确认」） | `StateDict("pending_write")`（sqlite + TTL），与澄清挂起/请假草稿同源 |
+| 13 | 挂起后让模型二次表述「已发送/已触发」 | 模型会把「问用户要不要发」说成「已经发了」 | 本轮答案就是那句确认问句（`ctx["_parked_question"]` 原样返回） |
 
 ---
 

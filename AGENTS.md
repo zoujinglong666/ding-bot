@@ -28,6 +28,7 @@
 | **I3 故障必告** | 模型链路失败（超时/连接/限流）必须向用户说明原因，禁止用降级结果冒充答案 | `model_error` 策略 | 模型超时却回"本群今天没有红包" |
 | **I4 事实必有据** | 人员/文档/构建等事实，只能来自工具结构化结果；无证据则如实说查不到 | 证据门禁 | 编造人名、链接、构建状态 |
 | **I5 快路径不越权** | 确定性快路径只能处理自己意图白名单内的问题；不可信来源（rule-fallback / rate-limit）默认 **deny** | `fast_path` 注册表 | 「谁发言最多」被红包路径抢答 |
+| **I6 写操作必确认** | 契约声明了 `requires_confirmation` 的写工具，模型调用时只能挂起，必须用户本人回「确认」才执行；没有挂起项时如实说没有 | `agent_core/pending_action.py` + `TOOL_REGISTRY` 契约 | 模型嘴上问「确认要发送吗」却不落状态；未确认就发出/触发 |
 
 **推论**：任何"某个 handler 自己判断要不要执行"的设计都是反模式——它把 I5 复制 N 份，必然漏。
 
@@ -101,6 +102,11 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 7. **禁止"顺手"扩大改动面**。
    - 一次提交只解决一个不变量；跨层重构必须拆成独立提交并保持行为等价。
 
+8. **禁止用模型话术冒充待确认状态**。
+   - 反例：模型输出「确认要向陈潘发送吗？」，系统里没有任何 pending 动作，用户回「确认」时无处落地。
+   - 正确做法：写操作走工具调用 → 契约 `requires_confirmation` → `pending_action.park` 挂起 → 用户确认后重放同一次调用。
+   - 同理禁止在进程内 dict 里存 pending（重启即丢、多 worker 不共享）。
+
 ### 3.2 判断是否属于"打补丁"的自检
 
 改动前问自己三个问题，任一为"是"即违规：
@@ -142,6 +148,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
 | 打卡入口与定时提醒 | `content_semantics.fixed_group_command`（群聊免@固定命令）+ `agent_core/clock_reminder.py`（时刻/宽限/ledger）+ `reply_bot.maybe_handle_clock_command` / `clock_reminder_tick` |
 | 引用上下文（群聊/私聊唯一入口） | `chat_tools.with_quoted_context`（拼进问题）+ `agent_intent.strip_quoted`（切子问题/指令匹配前剥掉）；引用块只占首行 |
+| 写操作待确认（挂起→确认→执行） | `agent_core/pending_action.py`（`ack_kind` / `park` / `close` / `accepts_bare_reply`，`StateDict("pending_write")`）+ 契约 `requires_confirmation` + `reply_bot.maybe_handle_pending_action`（唯一执行点，`confirmed=True` 重放） |
 | 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
 | 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
 
@@ -151,6 +158,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 - `verify_task_completion` 对 `list` 型偏严：两人名单不带列表符号会被判"漏答"，会导致重复作答。
 - `_SUB_SPLIT_RE` 只切「以及/并且/还有/另外/同时/顺便/；」，不切空格与顿号；且只作用在 `strip_quoted(question)`（本轮诉求）上——引用块里别人的多诉求不能被切成本轮子问题。
 - 意图层 `need_clarify=true` 必须带 `clarify_question`（缺省补默认问句），否则澄清分支会被空字符串跳过，落到下游快路径抢答（2026-12-15「确认」被贴 Jenkins 日志）。
+- 写操作确认：`requires_confirmation` 只在契约里声明，执行器 `_run_tool_impl` 是唯一挂起/执行点；「确认/取消」只在 `pending_action.ack_kind` 解释。**不要**在入口层或 handler 里另判「是不是确认」，也不要让模型二次表述挂起结果（`ctx["_parked_question"]` 原样发出）。
+- 群聊免 @ / 私聊免 `/` 的唯一例外是 `pending_action.accepts_bare_reply`：只对该会话里刚被问过确认的那个人、只在 TTL 内有效。
 - `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
 - `PROJECT_GUIDE.md` 为 GBK 编码。
 - 单文件 `reply_bot.py` 约 8000 行，**禁止整体重写**；只做定点抽取（先抽 `Turn`，再抽阶段）。
@@ -193,6 +202,9 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   群聊网关拼引用、私聊入口不拼            → 同一 with_quoted_context（群聊/私聊共用）
   need_clarify 无问句时澄清分支被空串跳过 → intent_layer 补默认问句
   快路径只看 source/intent/scope         → fast_path 门禁同时拒绝 need_clarify/abstain 决策
+  写操作「确认吗」只是模型话术（无状态）  → pending_action.park 挂起 + 契约 requires_confirmation
+                                            + 确认后 confirmed=True 重放同一次调用
+  私聊/群聊各自判「是不是确认」           → pending_action.ack_kind 唯一解释 + 入口 accepts_reply 放行
 
 待清理（只减不增）：
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
@@ -210,6 +222,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
   已修：工具参数契约 registry.validate_params 剔除未声明参数 + aliases 元数据（required 认别名）
+  已迁移：写操作待确认状态机 → agent_core/pending_action.py（StateDict("pending_write")）；
+          待迁移：leave_flow 草稿确认 / zentao_flow 两步确认收敛到同一 pending 语义
 ```
 
 迁移顺序（**不可跳步**）：

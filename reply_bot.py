@@ -65,6 +65,7 @@ from agent_core.journal import set_context as journal_set_context
 from agent_core.memory_guard import detect_memory_conflicts
 from agent_core.memory_router import MemoryRouter
 from agent_core.outbox import OUTBOX, make_key
+from agent_core import pending_action
 from agent_core.policy_gate import POLICY_GATE
 from agent_core.routing.dispatch import IntentDispatcher
 from agent_core.tool_spec import spec_from_registry
@@ -264,7 +265,8 @@ from agent_intent import (
     _looks_like_web_search, _name_variants, _ngrams, _norm_text,
     _normalize_intent_result, _parse_json_obj, _planner_needed,
     _plausible_person_name, _title_is_executive, _title_is_top, _title_rank,
-    _web_query, classify_intent, SOCIAL_EXPRESSION_RE, verify_task_completion,
+    _web_query, classify_intent, SOCIAL_EXPRESSION_RE, strip_quoted,
+    verify_task_completion,
 )
 from agent_planning import (
     PLANNER_SYSTEM, PLANNER_TOOL_HINTS,
@@ -410,7 +412,7 @@ def _inbound_gateway() -> InboundGateway:
         GROUP_IDS, ROBOT_NAME, same_group, mark_seen, with_quoted_context,
         extract_question, clean_text, _is_redpacket_msg,
         skip_senders=skip_senders, proxy_chat=PROXY_CHAT, bound_group=_bound_group,
-        fixed_command=fixed_group_command)
+        fixed_command=fixed_group_command, accepts_reply=_accepts_pending_reply)
     _gateway_key = key
     return _gateway_cache
 
@@ -1921,6 +1923,8 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_send_dm,
         "cache": None,
+        # 消息一旦发出无法收回：先挂起，等用户本人确认再发（agent_core/pending_action.py）。
+        "requires_confirmation": True,
     },
     "create_calendar_event": {
         "desc": "建日程/约会议（自动检测时间冲突、按姓名邀请参会人，仅管理员）",
@@ -1941,6 +1945,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_send_group_message,
         "cache": None,
+        "requires_confirmation": True,
     },
     "read_message_thread": {
         "desc": "按 message_id 读单条消息（含引用/回复链），或按关键词取最近几条上下文",
@@ -2019,6 +2024,8 @@ TOOL_REGISTRY: dict[str, dict] = {
         "params": {},
         "run": _tool_trigger_build,
         "cache": None,
+        # 会真的跑流水线：同样是「问一句再执行」。
+        "requires_confirmation": True,
     },
     "jenkins_log": {
         "desc": "读取 Jenkins 控制台日志/失败原因（默认最近一次构建）",
@@ -2054,9 +2061,12 @@ TOOL_REGISTRY: dict[str, dict] = {
 
 
 async def _run_tool_impl(name: str, raw_args, ctx: dict,
-                         timeout: int | None = None) -> tuple[str, dict | None]:
+                         timeout: int | None = None,
+                         confirmed: bool = False) -> tuple[str, dict | None]:
     """通用执行器（PRD §5.6 四步：参数校验→执行→质检→回喂/兜底）
 
+    `confirmed=True` 只由「用户回确认」的那一处传入（maybe_handle_pending_action），
+    表示这是上一轮挂起动作的重放；模型自己发起的调用一律走挂起。
     返回 (回喂文本, 结构化结果)；结构化结果为 None 表示本次不能作为事实证据。
     """
     spec = TOOL_REGISTRY.get(name)
@@ -2083,17 +2093,40 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
     if not valid:
         return param_error, None
     # ③ 写操作闸门：内容必须是最终确定值，条件/占位文本一律不发
+    write_fp = ""
+    verdict: dict = {}
     if name in WRITE_TOOLS:
         verdict = validate_write_action(name, args, ctx)
-        audit_write(name, args, ctx, verdict)
         if not verdict["ok"]:
+            # 被拒的尝试照样留痕（审计记录的是「闸门怎么判的」，不是「发没发」）。
+            audit_write(name, args, ctx, verdict)
             _trace_add("write_denied")
             _log(f"[WRITE] 拒绝 {name}: {verdict['reason']}")
             return verdict["message"], None
-        fp = _write_fingerprint(name, args, ctx)
-        if fp in _WRITE_SEEN and time.time() - _WRITE_SEEN[fp] < WRITE_DEDUP_SECONDS:
+        write_fp = _write_fingerprint(name, args, ctx)
+        if write_fp in _WRITE_SEEN and time.time() - _WRITE_SEEN[write_fp] < WRITE_DEDUP_SECONDS:
             _log(f"[WRITE] 重复请求已忽略 {name}")
             return "未执行：相同内容刚刚已发送成功，已忽略重复请求。", None
+    # ④ 需要用户确认的写操作（契约里 requires_confirmation）：先挂起，不执行。
+    # 下一轮用户回「确认」时由 maybe_handle_pending_action 取回，用 confirmed=True
+    # 重放同一次调用；指纹一致，写操作去重仍然生效。
+    # dry_run 没有副作用，不需要确认；挂起阶段不写审计（此时还没执行，写 ok=true 会误导）。
+    if spec_meta.requires_confirmation and not confirmed and not args.get("dry_run"):
+        parked = pending_action.park(
+            str(ctx.get("chat_id") or ""), str(ctx.get("sender") or ""),
+            str(ctx.get("sender_id") or ""), name, args,
+            str(ctx.get("question") or ""), fingerprint=write_fp,
+            evidence=ctx.get("evidence") or [])
+        journal_emit("write.pending", tool=name, status=parked["status"])
+        _trace_add(f"write_pending_{parked['status']}")
+        _log(f"[WRITE] {name} 待确认: {parked['status']}")
+        if parked["status"] == "parked":
+            # 本轮真的挂起了动作：答案就是这句确认问句，由 answer_with_tools 原样发出，
+            # 不让模型自由发挥（它曾把「确认要向陈潘发送吗」说成已发送）。
+            ctx["_parked_question"] = parked["question"]
+        return parked["question"], None
+    if name in WRITE_TOOLS:
+        audit_write(name, args, ctx, verdict)
     # ② 缓存命中优先（§5.9）
     ckey, ttl = (None, 0)
     if spec.get("cache"):
@@ -2133,16 +2166,18 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
     return f"{TOOL_GUARD_PREFIX}\n{_render_structured_obs(s)}", s
 
 
-async def run_tool(name: str, raw_args, ctx: dict, timeout: int | None = None) -> str:
+async def run_tool(name: str, raw_args, ctx: dict, timeout: int | None = None,
+                   confirmed: bool = False) -> str:
     """兼容入口：只返回回喂文本"""
-    text, _ = await _run_tool_impl(name, raw_args, ctx, timeout)
+    text, _ = await _run_tool_impl(name, raw_args, ctx, timeout, confirmed=confirmed)
     return text
 
 
 async def run_tool_structured(name: str, raw_args, ctx: dict,
-                              timeout: int | None = None) -> tuple[str, dict | None]:
+                              timeout: int | None = None,
+                              confirmed: bool = False) -> tuple[str, dict | None]:
     """结构化入口：返回 (回喂文本, {ok,tool,subject,source,fields,raw} 或 None)"""
-    return await _run_tool_impl(name, raw_args, ctx, timeout)
+    return await _run_tool_impl(name, raw_args, ctx, timeout, confirmed=confirmed)
 
 
 # ==================== 写操作网关（Phase 1） ====================
@@ -2179,6 +2214,65 @@ def _mark_write(name: str, args: dict, ctx: dict) -> None:
         if now - ts > WRITE_DEDUP_SECONDS:
             _WRITE_SEEN.pop(k, None)
     _WRITE_SEEN[_write_fingerprint(name, args, ctx)] = now
+
+
+# ==================== 待确认写操作：挂起 → 下一轮「确认」→ 执行 ====================
+# 挂起由 `_run_tool_impl` 完成（契约里 requires_confirmation），这里只负责第二半：
+# 把用户那句「确认/取消」落到那个具体动作上。判断与状态全在 agent_core.pending_action。
+
+async def maybe_handle_pending_action(chat_id: str, sender: str, sender_id: str,
+                                      question: str) -> str | None:
+    """纯应答句的唯一落地入口，返回要发的话；None 表示不是应答句，交回正常管线。"""
+    ask = strip_quoted(question)
+    rec = pending_action.load(chat_id, sender_id, sender)
+    live = bool(rec and rec.get("status") == "pending")
+    # 有挂起项时接受「好的/可以」这类宽松同意；没有挂起项（含已收尾）时只认严格说法，
+    # 否则闲聊里的一句「好的」会被答成「现在没有待确认的操作」。
+    kind = pending_action.ack_kind(ask, pending=True) if live else \
+        pending_action.ack_kind(ask, pending=False)
+    if not kind:
+        return None
+    if not rec:
+        return ("现在没有待确认的操作（可能已经执行过，或者超过 "
+                f"{max(1, pending_action.DEFAULT_TTL // 60)} 分钟失效了）。")
+    if rec.get("status") == "confirmed":
+        return "这个操作刚刚已经确认执行过了，没有重复执行。"
+    if rec.get("status") == "cancelled":
+        return "这个操作已经取消了，没有执行。"
+    owner = str(rec.get("sender_id") or "")
+    if owner and sender_id and owner != str(sender_id):
+        return f"这个操作是 {rec.get('sender') or '别人'} 发起的，需要他本人回「确认」。"
+    if kind == "cancel":
+        pending_action.close(chat_id, sender_id, sender, "cancelled")
+        journal_emit("write.cancelled", tool=rec.get("tool"))
+        _trace_add("write_cancelled")
+        print(f"[WRITE] 已取消 {rec.get('tool')}: {pending_action.describe(rec)}")
+        return f"好的，已取消：{pending_action.describe(rec)}。"
+    # 先收尾再执行：连发两条「确认」时第二条只会拿到「已经执行过了」，不会重复发送。
+    pending_action.close(chat_id, sender_id, sender, "confirmed")
+    ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+           # 用挂起时的原话重建上下文：写操作去重指纹、条件性校验都依赖它。
+           "question": str(rec.get("question") or question),
+           "evidence": list(rec.get("evidence") or [])}
+    journal_emit("write.confirmed", tool=rec.get("tool"))
+    _trace_add("write_confirmed")
+    print(f"[WRITE] 用户确认，执行 {rec.get('tool')}: {pending_action.describe(rec)}")
+    text, struct = await run_tool_structured(
+        str(rec.get("tool") or ""), dict(rec.get("args") or {}), ctx, confirmed=True)
+    journal_emit("write.executed", tool=rec.get("tool"), ok=bool(struct))
+    # 用户直接看到的是工具原话（"已私聊发送成功"），不是回喂模型用的结构化块。
+    text = str((struct or {}).get("raw") or text or "").strip()
+    if text.startswith(TOOL_GUARD_PREFIX):
+        text = text[len(TOOL_GUARD_PREFIX):].strip()
+    return text or "已执行，但工具没有返回内容。"
+
+
+def _accepts_pending_reply(evt: dict, text: str) -> bool:
+    """群聊免 @ 的唯一例外：这条会话里该用户刚被问过「确认吗」，回的是纯应答句。"""
+    return pending_action.accepts_bare_reply(
+        str(evt.get("conversation_id") or ""),
+        str(evt.get("sender_open_dingtalk_id") or ""),
+        str(evt.get("sender") or ""), text)
 
 
 # ==================== 临时定时提醒（PRD P2 写操作，管理员门禁） ====================
@@ -3882,12 +3976,18 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
         else:
             tool_used = True
             remaining = _remaining(deadline)
+            tool_ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+                        "question": question, "evidence": evidence,
+                        "intent_decision": intent_decision or {}}
             obs, struct = await run_tool_structured(
-                tool_name, raw_args,
-                {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
-                 "question": question, "evidence": evidence,
-                 "intent_decision": intent_decision or {}},
+                tool_name, raw_args, tool_ctx,
                 timeout=max(5.0, min(float(TOOL_TIMEOUT), remaining)))
+            parked_question = str(tool_ctx.pop("_parked_question", "") or "")
+            if parked_question:
+                # 需要确认的写操作已挂起：本轮答案就是那句确认问句，不再交给模型二次表述
+                #（它曾把「确认要向陈潘发送吗？」说成已经发送）。
+                journal_emit("write.pending_answer", tool=tool_name)
+                return parked_question, tool_used
         print(f"[TOOL] 回喂 {tool_name}: {obs[:100]}")
         if struct:
             ev = _evidence_entry(
@@ -7306,6 +7406,12 @@ async def _handle_event_impl(evt: dict, question: str):
         return
     if await maybe_handle_clock_command(chat_id, sender, sender_id, question, semantics):
         return
+    # 待确认写操作：上一轮问过「确认要…吗？」，这一轮的「确认/取消」必须落到那个动作上，
+    # 不能再交给意图模型重新理解（2026-12-15：「确认」被构建日志快路径抢答）。
+    pending_reply = await maybe_handle_pending_action(chat_id, sender, sender_id, question)
+    if pending_reply:
+        await reply_with_history(pending_reply, "WRITE-CONFIRM")
+        return
     # 输入规整：图片先解析成文本，让意图识别和后续回答看到完整问题。
     img_desc = None
     try:
@@ -8119,6 +8225,10 @@ def _handle_direct_stream_event(evt: dict, queue: asyncio.Queue) -> None:
     content = str(evt.get("content") or "")
     command = dm_entry.strip_command(content)
     has_media = bool(IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content))
+    if command is None and not has_media and pending_action.accepts_bare_reply(
+            cid, sender_id, str(evt.get("sender") or ""), content):
+        # 上一轮问过「确认吗」：允许免 `/` 回一句「确认/取消」，否则确认流程在私聊里走不通。
+        command = content.strip()
     question = command
     media_only = False
     if command is None:

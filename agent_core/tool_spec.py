@@ -16,6 +16,9 @@ class ToolSpec:
     input_examples: tuple[str, ...] = ()
     defer_loading: bool = False
     cost_hint: float = 0.0
+    # 需要用户本人确认：模型调用时先挂起（agent_core.pending_action），
+    # 由用户在下一轮回「确认」才真正执行。声明在契约里，执行器只读这一处。
+    requires_confirmation: bool = False
 
 
 def spec_from_registry(name: str, registry: dict) -> ToolSpec:
@@ -30,6 +33,7 @@ def spec_from_registry(name: str, registry: dict) -> ToolSpec:
         input_examples=tuple(raw.get("input_examples") or ()),
         defer_loading=bool(raw.get("defer_loading", False)),
         cost_hint=float(raw.get("cost_hint") or 0.0),
+        requires_confirmation=bool(raw.get("requires_confirmation", False)),
     )
 
 
