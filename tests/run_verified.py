@@ -2203,6 +2203,31 @@ def _golden_grounding_override_rewrites_intent() -> str:
             f"untouched={no_hit.get('intent')}")
 
 
+def _golden_group_persona_not_ask_name() -> str:
+    """P2 黄金：群体画像靠模型结构化信号/语义判定，不枚举群体词、不追问具体人名。"""
+    from agent_core.casual_chat import persona_target_is_group
+    from agent_core.intent_contract import infer_missing_slots
+
+    cases = [
+        # (问题, 模型槽位, 期望群体)
+        ("给群里的所有人精准的人物画像并给出理由", {}, True),
+        ("群里的每一个人 包括机器人都要生成性格锐评", {}, True),
+        ("群里所有人的性格画像", {"target_type": "group"}, True),
+        ("分析一下陈潘的性格画像", {"target_ref": "陈潘"}, False),
+        ("总结一下大家的发言", {}, False),
+    ]
+    bad = []
+    for q, slots, want in cases:
+        slots = {"casual_mode": "persona_observation", **slots}
+        got = persona_target_is_group(q, slots)
+        if bool(got) != want:
+            bad.append(f"{q[:12]}={bool(got)}!={want}")
+    # 群体请求不应因缺 target_ref 被判缺槽
+    missing = infer_missing_slots(
+        "chitchat", {"casual_mode": "persona_observation"}, cases[0][0])
+    return f"mismatch={len(bad)} missing={missing}"
+
+
 def _golden_grounding_overrides_roster_intent() -> str:
     """P2 黄金：内容型问题被模型塞进名单类意图时，取证裁决点必须接管、不让 handler 抢答。"""
     fn = getattr(reply_bot, "grounding_intent_override", None)
@@ -3242,7 +3267,7 @@ def build_cases() -> list[Case]:
         C("proactive_history_only_on_send", "主动发言发送失败不记 bot 轮次",
           "sent=False recorded=0", _golden_proactive_history_only_on_send, match="eq"),
         C("contract_gate_all_intents", "结构化契约门禁覆盖全部意图",
-          "gate=clarify enforce_all=True intents=31",
+          "gate=clarify enforce_all=True intents=32",
           _golden_contract_gate_all_intents, match="eq"),
         C("delegated_lookup_weather", "查天气的委派检索不再被当社交闲聊",
           "hit=True", _golden_delegated_lookup_weather, match="eq"),
@@ -3267,6 +3292,8 @@ def build_cases() -> list[Case]:
           _golden_grounding_override_rewrites_intent, match="eq"),
         C("grounding_overrides_roster_intent", "内容型问题被塞名单意图时取证接管、计数不受影响",
           "mismatch=0 []", _golden_grounding_overrides_roster_intent, match="eq"),
+        C("group_persona_not_ask_name", "群体画像按模型 target_type/语义判定，不追问具体人名",
+          "mismatch=0 missing=[]", _golden_group_persona_not_ask_name, match="eq"),
         C("chat_evidence_actionable_no_target", "泛指群员取证问题不弹澄清卡",
           "mode=transcript target='' actionable=True",
           _golden_chat_evidence_actionable_no_target, match="eq"),
@@ -3530,7 +3557,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=5689 compact=True sparse_schema=True no_ignored=True "
+          "chars=5998 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("daily_report_filters_merges", "日报过滤分支合并记录，只保留实质提交",

@@ -3,8 +3,9 @@ import re
 from dataclasses import dataclass
 
 from agent_core.context import prune_tool_result
+from agent_core.semantic_labels import classify
 from agent_intent import (
-    MENTION_RE, _activity_subject, _name_variants, _norm_text,
+    MENTION_RE, _name_variants, _norm_text,
 )
 
 
@@ -418,50 +419,23 @@ class ChatEvidenceNeed:
     reason: str = ""
 
 
-# 与 chat_tools 共用同一份计数口径，避免「谁最多」在两处各判一次。
-COUNTING_QUERY_RE = re.compile(
-    r"(谁.{0,12}(最多|最少|几条|多少次|几次|没发言|都没发言)|"
-    r"发言.{0,10}(最多|最少|统计|数量|次数|排名|排行)|"
-    r"统计.{0,10}(发言|消息|条数)|发言量|谁没发言|都没发言|全员发言)", re.I)
-
-# 群聊记录类问题：回答必须带原始消息证据，不能只给概括。
-# 「谁 + 任意动词 + 过 + 名词」是「按群聊内容找人」的通用结构——动词不可枚举
-# （说/提/发/吃/用/去/买…），用结构匹配而非动词白名单，避免换个动词就漏。
-_CHAT_EVIDENCE_Q_RE = re.compile(
-    r"(谁[\u4e00-\u9fa5]{0,2}(?:过|了|有)[^\n]{0,12}|"  # 谁吃过鱼 / 谁去的北京 / 谁有过
-    r"哪位[\u4e00-\u9fa5]{0,2}(?:过|了)[^\n]{0,12}|"  # 哪位成员谁吃过鱼
-    r"哪(?:条|句|段)|聊天记录|群消息|消息记录|原话|记录里|"
-    r"有没有人[\u4e00-\u9fa5]{0,2}(?:过|了)|找一下.{0,6}(?:消息|记录)|"
-    r"上次[\u4e00-\u9fa5]{0,2}(?:过|了)|之前[\u4e00-\u9fa5]{0,2}(?:过|)|"
-    r"说过|提过|发过)")
 _CHAT_EVIDENCE_TOOLS = {"search_chat", "read_message_thread"}
-
-_CONTENT_SUMMARY_RE = re.compile(
-    r"(总结|概括|梳理|提炼|归纳|回顾|复盘|捋一捋|过一遍).{0,16}"
-    r"(发言|聊天|群消息|消息|说了什么|聊了什么|哪些话题|什么内容)")
-_SOURCE_RE = re.compile(
-    r"(根据|基于|从|结合|看|翻).{0,12}(聊天记录|群聊记录|聊天内容|群消息|发言|原话)")
-_CREATIVE_RE = re.compile(r"(诗|歌|段子|祝福|打油|骚体|写一首|来一首)")
-_GENERIC_TARGETS = frozenset({
-    "一下", "一下群", "群里", "本群", "大家", "所有", "全部", "成员", "发言",
-    "聊天", "消息", "记录", "一下本群",
-})
-_TARGET_CAPTURE_RES = (
-    re.compile(
-        r"(?:总结|概括|梳理|根据|基于|结合)\s*"
-        r"([\u4e00-\u9fa5A-Za-z·]{2,8}?)(?:的)?(?:群里|群聊|群|聊天|发言|消息|记录)"),
-    re.compile(
-        r"(?:送给|写给|赠给|给|为)\s*([\u4e00-\u9fa5A-Za-z·]{2,8}?)"
-        r"(?=\s|$|的|要有|写|一首|来一首|打油诗|骚体诗|诗|歌)"),
-)
 _TARGET_SLOT_KEYS = ("target_name", "target_ref", "person", "target")
+_CONTENT_NEED_TO_MODE = {
+    "count": ("count", "model:count"),
+    "transcript": ("transcript", "model:transcript"),
+    "summary": ("transcript", "model:summary"),
+    "creative": ("transcript", "model:creative"),
+    "none": ("none", "model:none"),
+}
 
 
 def _valid_target(value: str) -> str:
+    """结构化目标校验：只做长度/空值校验，语义由模型 target_type 决定。"""
     name = str(value or "").strip()
-    if len(name) < 2 or name in _GENERIC_TARGETS:
+    if len(name) < 2 or len(name) > 20:
         return ""
-    if any(word in name for word in ("群", "发言", "消息", "聊天", "记录")):
+    if name.lower() in ("person", "bot", "group", "dept", "org", "unknown"):
         return ""
     return name
 
@@ -482,12 +456,17 @@ def _known_speaker_target(question: str, known_speakers) -> str:
     return _valid_target(best)
 
 
-def _capture_target(question: str) -> str:
-    for pattern in _TARGET_CAPTURE_RES:
-        for match in pattern.finditer(question):
-            target = _valid_target(match.group(1))
-            if target:
-                return target
+def _slot_target(slots: dict, question: str, known_speakers) -> str:
+    target_type = str(slots.get("target_type") or "").strip().lower()
+    if target_type in ("group", "dept", "org"):
+        return ""
+    target = _known_speaker_target(question, known_speakers)
+    if target:
+        return target
+    for key in _TARGET_SLOT_KEYS:
+        target = _valid_target(slots.get(key))
+        if target:
+            return target
     return ""
 
 
@@ -495,67 +474,40 @@ def chat_evidence_need(question: str, decision: dict | None = None,
                        known_speakers=None) -> ChatEvidenceNeed:
     """一次裁决：本轮群消息检索要计数，还是要能引用的原文。
 
-    目标优先级：已解析的群成员 > 结构化槽位 > 问题文本兜底。
-    文本兜底只服务取证入口，不参与意图路由或权限判断。
+    第一优先级是模型结构化信号 `slots.content_need`
+    （count / transcript / summary / creative / none）。
+    没有模型信号时才用示例语义相似度兜底；不再枚举「总结/回顾/诗/歌/吃过」等词。
     """
     q = MENTION_RE.sub(" ", str(question or ""))
     slots = (decision or {}).get("slots") if isinstance(decision, dict) else {}
     slots = slots if isinstance(slots, dict) else {}
-    target = _known_speaker_target(q, known_speakers)
-    if not target:
-        for key in _TARGET_SLOT_KEYS:
-            target = _valid_target(slots.get(key))
-            if target:
-                break
-    if not target:
-        target = _capture_target(q)
+    target = _slot_target(slots, q, known_speakers)
 
+    need = str(slots.get("content_need") or "").strip().lower()
+    if need in _CONTENT_NEED_TO_MODE:
+        mode, reason = _CONTENT_NEED_TO_MODE[need]
+        if mode == "transcript" and need == "creative":
+            reason = "creative_target"
+        return ChatEvidenceNeed(mode, target, reason)
+
+    result = classify(q, "chat_evidence", min_score=0.50,
+                      min_margin=0.01, default="none")
     intent = str((decision or {}).get("intent") or "") if isinstance(decision, dict) else ""
-    # 模型给出明确非统计意图时信任模型，不用正则硬抢；只有意图缺失才靠计数正则兜底。
-    counting = intent == "speaker_stats" or (
-        not intent and bool(COUNTING_QUERY_RE.search(q)))
-    reason = ""
-    # 创作优先于泛化的「来源」判断：同样是「根据发言」，写诗要创作证据，分析性格走画像。
-    if target and _CREATIVE_RE.search(q):
-        reason = "creative_target"
-    elif _SOURCE_RE.search(q):
-        reason = "source"
-    elif _CONTENT_SUMMARY_RE.search(q):
-        reason = "content_summary"
-    else:
-        activity = _activity_subject(q)
-        if activity:
-            reason = "activity"
-            target = target or _valid_target(activity)
-        elif counting:
-            # 「谁发言最多」也含「谁发」，必须先按计数裁决，不能被泛化证据规则吞掉。
-            return ChatEvidenceNeed("count", "", "counting")
-        elif _CHAT_EVIDENCE_Q_RE.search(q):
-            reason = "chat_record"
-    if reason:
-        return ChatEvidenceNeed("transcript", target, reason)
-
-    if counting:
-        return ChatEvidenceNeed("count", "", "counting")
-    return ChatEvidenceNeed("none", target, "none")
+    if result.label == "count":
+        # 模型已明确判成非统计意图时，不信语义层的“像计数”；
+        # 内容型问题仍可覆盖（transcript 优先），只有 count 需要模型认可。
+        if intent and intent != "speaker_stats":
+            return ChatEvidenceNeed("none", target, "model_intent_non_count")
+        return ChatEvidenceNeed("count", "", "semantic:count")
+    if result.label == "creative":
+        return ChatEvidenceNeed("transcript", target, "creative_target")
+    if result.label == "transcript":
+        return ChatEvidenceNeed("transcript", target, "semantic:transcript")
+    return ChatEvidenceNeed("none", target, "semantic:none")
 
 
 def _needs_chat_evidence(question: str) -> bool:
     return chat_evidence_need(question).mode == "transcript"
-
-
-def _chat_query_keyword(question: str) -> str:
-    """从口语问题里抽真实检索词；没有实体词时返回空，让调用方浏览最近消息。"""
-    t = MENTION_RE.sub(" ", question or "")
-    t = re.sub(
-        r"(请问|帮我|帮忙|麻烦|查一下|查下|找一下|找找|看看|看一下|搜索|检索|"
-        r"有没有人|有人|谁|你|我|他|她|它|我们|你们|他们|自己|小助手|"
-        r"说过|说的|说|讲过|讲的|讲|提过|提到过|发过|聊过|回答过|回复过|"
-        r"上次|之前|刚才|昨天|今天|前天|最近|"
-        r"对了吗|准了吗|对吗|准吗|对不对|准不准|是什么|什么|哪些|哪|是否|是不是|"
-        r"聊天记录|群消息|消息记录|记录|原话|消息|内容|吗|呢|呀|吧|的|了|"
-        r"[？?！!，,。.：:；;、])", " ", t)
-    return re.sub(r"\s+", " ", t).strip()[:20]
 
 
 # 工具回喂的群消息原文行（search_chat / read_message_thread 的输出格式）。

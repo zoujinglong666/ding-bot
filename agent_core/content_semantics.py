@@ -13,6 +13,7 @@ from agent_intent import (
     MENTION_RE, OTHER_LEADER_RE, PROFILE_RE, SELF_LEADER_RE, TITLE_CLASS_RE,
     _ask_text, classify_intent,
 )
+from agent_core.semantic_labels import classify
 from .intent_layer import IntentDecision, resolve_intent_decision
 
 _IMPL_PROBE_RE = re.compile(
@@ -31,7 +32,11 @@ _PROXY_CMD_RE = re.compile(
 
 _TIME_RE = re.compile(r"(今天|昨天|前天|最近|最新|目前|今年|去年|上周|这周)")
 _ROLE_RE = re.compile(r"(群主|管理员|主管|经理|老板|总监|CEO|CTO|CFO|HRBP)", re.I)
-_BUILD_RE = re.compile(r"(构建|打包|发布|jenkins|流水线)", re.I)
+# 触发构建的意图由模型给定；模型缺失时才按示例语义兜底，不再枚举
+# 「构建|打包|发布|jenkins|流水线」——「发布会」这类同词不同义会被误判。
+_BUILD_INTENTS = frozenset({
+    "trigger_build", "build", "build_status", "build_troubleshoot", "jenkins_log",
+})
 _MERGE_CMD_RE = re.compile(
     r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
     r"(?:(?:创建|新建|发起|提交|生成|开|提|合并)\s*(?:一个\s*)?)?"
@@ -84,7 +89,7 @@ class ContentSemantics:
         return self.decision.apply_to({"intent": self.raw_intent})
 
 
-def _detect_command(ask: str) -> str:
+def _detect_command(ask: str, raw_intent: str = "") -> str:
     m = _PROXY_CMD_RE.match(ask)
     if m:
         if m.group("ask"):
@@ -94,7 +99,11 @@ def _detect_command(ask: str) -> str:
     m = _MERGE_CMD_RE.match(ask)
     if m:
         return f"gitlab:mr:{m.group('source')}:{m.group('target')}"
-    if _BUILD_RE.search(ask):
+    # 构建：先信模型的结构化意图，模型只给 general/action 时才做语义兜底。
+    if str(raw_intent or "") in _BUILD_INTENTS:
+        return "build"
+    if str(raw_intent or "") in ("", "general", "action") and classify(
+            ask, "build_request", min_score=0.55, default="no").label == "yes":
         return "build"
     return ""
 
@@ -138,7 +147,7 @@ def analyze_content(
 
     decision = resolve_intent_decision(ask, intent_decision or {"intent": raw_intent})
     time_match = _TIME_RE.search(ask)
-    command = _detect_command(ask)
+    command = _detect_command(ask, raw_intent)
     action = command or decision.intent
     is_media_only = bool(evt and evt.get("_media_only"))
 

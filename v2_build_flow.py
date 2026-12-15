@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from agent_core.rules import get as get_rule
+from agent_core.semantic_labels import SemanticPattern
 from tool_evidence import validate_write_action
 from v2_task_state import TaskStore
 
@@ -36,8 +36,8 @@ NOT_A_FOLLOWUP = "NOT_A_FOLLOWUP"
 NO_COMMITS = "NO_COMMITS"
 COMMITS_REPORTED = "COMMITS_REPORTED"
 
-V2_START_RE = get_rule("v2_build_start")
-V2_FOLLOW_RE = get_rule("v2_build_followup")
+V2_START_RE = SemanticPattern("build_troubleshoot_start", ("yes",), min_score=0.55)
+V2_FOLLOW_RE = SemanticPattern("build_troubleshoot_followup", ("yes",), min_score=0.55)
 
 _DEPENDENCY_RE = re.compile(
     r"(could\s+not\s+resolve|module\s+not\s+found|cannot\s+find\s+module|"

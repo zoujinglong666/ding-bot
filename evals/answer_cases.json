@@ -184,6 +184,16 @@
       "must_cover": [["机器人"], ["性别"], ["用途"]],
       "expect_abstain": false,
       "why": "向量以 0.701 分命中 group_members 跳过模型，只答群成员；模型虽拆出两条 sub_questions，决策层未升级 multi_task，第二问「猜性别和用途」被吞。"
+    },
+    {
+      "id": "build_log_paraphrase_20261215",
+      "q": "这次流水线为什么挂了",
+      "tags": ["fake_intelligence", "build", "fast_path"],
+      "must_facts": [["日志", "控制台", "报错", "失败", "异常"]],
+      "must_not": ["构建成功", "没有失败", "前端组", "产品经理", "红包"],
+      "must_cover": [],
+      "expect_abstain": false,
+      "why": "旧实现用「日志|控制台|失败原因|报错」词表判定是否读构建日志，换说法（挂了/排一下/哪一步）就漏到通用规划器；新实现先信模型 build_troubleshoot/jenkins_log，再按示例语义兜底。"
     }
   ]
 }

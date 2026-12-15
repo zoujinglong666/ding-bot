@@ -3,6 +3,7 @@ import os
 import re
 
 from agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
+from agent_core.semantic_labels import SemanticPattern, classify
 from agent_core.intent_layer import INTENT_TOOLS, has_external_scope
 from agent_core.query_fragments import extract_fragments, merge_into_slots
 from agent_core.intent_contract import (
@@ -10,7 +11,6 @@ from agent_core.intent_contract import (
 )
 from agent_core.intent_exemplars import ALLOWED_INTENTS
 from agent_core.intent_source import is_trusted_source
-from agent_core.rules import get as get_rule
 from dws_client import (
     _strip_highlight,
 )
@@ -74,36 +74,10 @@ def _query_candidates(text: str) -> list[str]:
     return list(dict.fromkeys([raw] + toks))[:3]
 
 
-# 只在「问我过去说了什么」时命中；「你回答对了/你真棒/谢谢」是确认寒暄，不算。
-_SELF_QUERY_RE = re.compile(
-    r"(?:你|小助手|机器人)(?:之前|上次|刚才|曾经)?"
-    r"(?:说过|讲过|预测过|回复过|提过|发过|回答过)"
-    r"|你(?:说|讲|预测|回复|提|发)(?:的|了什么|什么)"
-    r"|(?:你|小助手|机器人)(?:的)?(?:预测|回答|回复)(?:对不对|准不准|对吗|准吗|正确吗)"
-    r"|你(?:预测|说|回答)(?:的)?(?:对了吗|准了吗|对吗|准吗|对不对|准不准)"
-    r"|(?:你|小助手)(?:昨天|今天|前天|上次|之前)(?:的)?(?:说|讲|预测|回答|回复)"
-    r"|(?:你|小助手)之前(?:说|讲|预测|回答)"
-    r"|你的(?:预测|上次回答|之前回答)")
-
-_ACTIVITY_Q_RE = re.compile(
-    r"(在干嘛|在干什么|在忙什么|最近在做什么|最近动态|最近干嘛|忙啥|做什么呢)")
-_ACTIVITY_NOISE_RE = re.compile(
-    r"(根据聊天记录|聊天记录|帮我|查一下|查查|看看|请问|看一下|最近|呢|吗|？|\?)")
-
-
-def _activity_subject(question: str) -> str:
-    """「谁在干嘛/最近动态」的主体；不是这类问题返回空串"""
-    ask = _ask_text(question)
-    if not _ACTIVITY_Q_RE.search(ask):
-        return ""
-    subject = _ACTIVITY_Q_RE.sub("", ask)
-    subject = _ACTIVITY_NOISE_RE.sub("", subject).strip()
-    return subject or ask[:40]
-
-
 def _asks_about_self(q: str) -> bool:
-    """用户是否在问「你之前说过/你预测过」——需要把小助手自己的消息也召回"""
-    return bool(_SELF_QUERY_RE.search(q or ""))
+    """用户是否在问「你之前说过/你预测过」——语义判别，不枚举问法。"""
+    return classify(str(q or ""), "self_history", min_score=0.55,
+                    default="no").label == "yes"
 
 
 def _name_variants(raw: str) -> set[str]:
@@ -176,7 +150,6 @@ PROFILE_RE = re.compile(
     r"哪个部门|什么部门|的部门是哪个|的部门是什么|在哪个部门|"
     r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
     r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗)")
-LEADER_BLOCK_WORDS = ("文档", "表格", "日程", "会议", "提醒", "视频", "图片", "群消息", "纪要")
 GENERIC_PERSON_WORDS = ("部门", "公司", "团队", "我们", "大家", "谁", "哪", "这个", "那个",
                         "主管", "老板", "领导", "上级", "负责人", "同事",
                         "高管", "高层", "管理层", "领导班子", "群主", "群管理员", "管理员",
@@ -199,7 +172,7 @@ def _plausible_person_name(name: str) -> bool:
 # 闲聊相关的三份正则统一由 agent_core.casual_chat 定义，本模块只引用，
 # 避免「寒暄词表」和「吐槽词表」在两处各维护一半后判据漂移。
 CHITCHAT_RE = SOCIAL_GREETING_RE
-CREATIVE_RE = re.compile(r"(画|绘制|生成|做).{0,8}(图|图片|海报|插画|视频|表情包)")
+CREATIVE_RE = SemanticPattern("image_request", ("yes",), min_score=0.55)
 # 社交表达：吐槽/调侃/玩笑/轻松评价。这类请求要的是情绪表达，不是查档案；
 # 机制层据此禁止 search_contact/user_detail，避免模型误判后拿人名搜通讯录当素材。
 SOCIAL_EXPRESSION_RE = BANTER_RE
@@ -215,56 +188,50 @@ def _planner_needed(question: str) -> bool:
     return not CREATIVE_RE.search(q)
 
 
-# 职位查询：「行政主管是谁 / 谁是HRBP / 有哪些前端工程师」是查岗位，不是查人名
-_ROLE_TOKEN_BASE = (r"HRBP|HR|CEO|CTO|CFO|COO|CPO|董事长|总裁|副总裁|总经理|副总经理|"
-                    r"总监|经理|主管|负责人|组长|队长|工程师|专员|助理|顾问|设计师|会计|出纳|法务|"
-                    r"运维|分析师")
-_ROLE_TOKEN = r"(?:" + _ROLE_TOKEN_BASE + r")"
-# 数量句式里「前端/后端」等口语岗位简称也算：有几个女前端 / 有多少后端
-_ROLE_TOKEN_COUNT = r"(?:" + _ROLE_TOKEN_BASE + r"|前端|后端)"
-_ROLE_PHRASE = r"(?:高级|资深|首席|执行|副)?[\u4e00-\u9fa5A-Za-z/·]{0,12}?" + _ROLE_TOKEN
-_ROLE_COUNT_PHRASE = (r"(?:高级|资深|首席|执行|副)?[\u4e00-\u9fa5A-Za-z/·]{0,12}?"
-                      + _ROLE_TOKEN_COUNT)
-# 口语里「哪」常被打成「那」（有那几个 / 那几位），两者必须等价，
-# 否则整句话一条规则都不命中，只能等 LLM 猜。
+# 职位查询：只保留「疑问句式 + 岗位短语」的结构语法，不再枚举岗位词。
+# 具体岗位由模型 slots 给出；规则层兜底只负责把问句里的名词片段切出来，
+# 再用真实职位索引/通讯录验证。新增岗位不需要改这里。
+_ROLE_PHRASE = r"[\u4e00-\u9fa5A-Za-z/·][\u4e00-\u9fa5A-Za-z0-9/·]{1,19}"
+# 口语里「哪」常被打成「那」（有那几个 / 那几位），两者必须等价。
 _ROLE_Q_WHO = re.compile(
     r"(?:谁是|哪位是|(?:哪|那)几位是|(?:哪|那)些人是|有(?:哪|那)些人?(?:是)?"
-    r"|有(?:哪|那)几个|有(?:哪|那)几位|有谁(?:是)?)\s*("
-    + _ROLE_PHRASE + r")")
-# 语序反过来：「产品经理有哪几位 / 有哪几个UI设计师」——岗位在前，数量/人问在后
+    r"|有(?:哪|那)几个|有(?:哪|那)几位|有谁(?:是)?)\s*(" + _ROLE_PHRASE + r")")
+# 语序反过来：「产品经理有哪几位 / 有哪几个UI设计师」——岗位在前，问人在后
 _ROLE_Q_POST = re.compile(
     r"(" + _ROLE_PHRASE + r")\s*(?:有(?:哪|那)几位|有(?:哪|那)几个"
     r"|有(?:哪|那)几位人?|有(?:哪|那)些人?|有谁)")
 # 「谁在做运维 / 谁负责招聘」
 _ROLE_Q_ACT = re.compile(r"谁在(?:做|负责|干|管)\s*(" + _ROLE_PHRASE + r")")
-# 数量在前、岗位在后：「我们公司有几个女运维 / 有多少个前端工程师 / 几名测试专员」
-# 修复前这类句式全落 general，LLM 又容易被「我们公司」带偏成 whole_org，
-# 最终答成「全集团 710 人」的部门人数，完全答非所问（实测 badcase）。
-_ROLE_Q_COUNT = re.compile(
-    r"(?:有(?:哪|那)几个|有(?:哪|那)几位|有几个|有几位|有多少个|有多少位|有多少名|有多少|"
-    r"多少个|多少位|多少名|几个|几位|几名|多少)\s*"
-    r"(?:男|女)?\s*(" + _ROLE_COUNT_PHRASE + r")")
 _ROLE_Q_IS = re.compile(
     r"(?:^|[，。；\s]|帮我查一下|查一下|请问|公司|我们|咱们|集团)\s*("
     + _ROLE_PHRASE + r")\s*(?:是谁|是(?:哪|那)位|是(?:哪|那)几位|有谁"
     r"|有(?:哪|那)些人?|都是谁|分别是谁)")
-_ROLE_PREFIX_STRIP = re.compile(
-    r"^(?:公司|我们|咱们|集团|现任|目前|现在|请问|帮我查一下|查一下|谁知道|谁清楚|知道|这个|那个|这位|那位|的)+")
 # 「我们部门的运维」里的「部门的」是定语，不是岗位名。
 # 只剥「部门+的」这种组合，避免把「部门经理」误剥成「经理」。
 _ROLE_DEPT_PREFIX_RE = re.compile(r"^(?:我们|本|我所在|咱们)?\s*部门(?:里|中)?的\s*")
+_DEPT_SUFFIX_RE = re.compile(r"(?:部|部门|中心|组|科|室)$")
 
 
 def _clean_role_name(role: str) -> str:
     """去掉岗位名前的部门定语，返回干净岗位词。"""
-    return _ROLE_DEPT_PREFIX_RE.sub("", str(role or "").strip()).strip("的 ")
+    value = _ROLE_DEPT_PREFIX_RE.sub("", str(role or "").strip()).strip("的 ")
+    return re.sub(r"^(?:男|女)", "", value).strip()
+
+
+def _valid_role_phrase(role: str) -> bool:
+    """岗位短语必须是名词片段；部门名（部/中心/组）交给 dept 链路。"""
+    value = str(role or "").strip()
+    if len(value) < 2 or len(value) > 20:
+        return False
+    if _DEPT_SUFFIX_RE.search(value):
+        return False
+    return True
 
 
 def _extract_role_count_query(question: str) -> tuple[str, str]:
     """识别「数量 + [男/女] + 岗位」：返回 (岗位, 性别)。
 
-    性别是筛选条件，不是岗位名的一部分；必须单独进 slots，
-    否则下游会拿「女运维」当岗位名去通讯录里搜，搜不到。
+    片段切分由 `query_fragments` 统一完成；这里不再维护岗位词表。
     """
     q = (question or "").strip()
     if not q or len(q) > 60:
@@ -272,15 +239,13 @@ def _extract_role_count_query(question: str) -> tuple[str, str]:
     # 「我们部门的运维有哪几个」问的是子部门，不是岗位人数，交给 dept 链路
     if _SELF_DEPT_SUB_RE.search(q):
         return "", ""
-    m = _ROLE_Q_COUNT.search(q)
-    if not m:
+    frags = extract_fragments(q)
+    if frags.ask_shape not in ("count", "both"):
         return "", ""
-    role = _clean_role_name(_ROLE_PREFIX_STRIP.sub("", m.group(1).strip()))
-    role = re.sub(r"^(?:男|女)", "", role).strip()
-    if not role:
+    role = _clean_role_name(frags.role)
+    if not _valid_role_phrase(role):
         return "", ""
-    gm = re.search(r"(男|女)", m.group(0))
-    return role[:20], (gm.group(1) if gm else "")
+    return role[:20], frags.gender
 
 
 def _extract_role_query(question: str) -> str:
@@ -293,11 +258,13 @@ def _extract_role_query(question: str) -> str:
     if _SELF_DEPT_SUB_RE.search(q):
         return ""
     m = _ROLE_Q_WHO.search(q) or _ROLE_Q_POST.search(q) or _ROLE_Q_ACT.search(q) \
-        or _ROLE_Q_COUNT.search(q) or _ROLE_Q_IS.search(q)
-    if not m:
-        return ""
-    role = _clean_role_name(_ROLE_PREFIX_STRIP.sub("", m.group(1).strip()))
-    return role[:20]
+        or _ROLE_Q_IS.search(q)
+    if m:
+        role = _clean_role_name(m.group(1))
+        if _valid_role_phrase(role):
+            return role[:20]
+    role = _clean_role_name(extract_fragments(q).role)
+    return role[:20] if _valid_role_phrase(role) else ""
 
 
 # 高管/管理层是「职位类别」，不是某个具体岗位名；必须按职位口径筛选，不能把助理算进去
@@ -336,92 +303,6 @@ def _title_rank(title: str) -> int:
         if k in (title or ""):
             return rank
     return 99
-
-
-_DOC_QUERY_RE = re.compile(
-    r"(?:把|帮我|请|麻烦)?\s*(?:找一下|找找|找|查一下|查查|搜一下|搜索|要)?\s*"
-    r"([\u4e00-\u9fa5A-Za-z0-9·（）()\-_]{2,30}?)\s*(?:的)?\s*(?:文档|文件|资料)")
-_DOC_QUERY_RE2 = re.compile(
-    r"(?:把|帮我|请|麻烦)?\s*([\u4e00-\u9fa5A-Za-z0-9·（）()\-_]{2,30}?)\s*"
-    r"(?:找到|找一下|搜一下|发群里|发我|给我|在哪)")
-_DOC_NOUN_RE = re.compile(
-    r"(文档|文件|资料|手册|表格|附件|链接|钉盘|云文档|知识库|wiki|ppt|excel|word|pdf)", re.I)
-_DOC_ACTION_RE = re.compile(
-    r"(链接|发群里|发到群里|发群|发我|发给我|给我|找到|找一下|找找|搜一下|搜索|在哪)", re.I)
-_DOC_LINK_HINT = _DOC_ACTION_RE  # 兼容旧引用
-
-
-def _is_doc_link_request(q: str) -> bool:
-    """是否「找文档/发文档链接」诉求：需文档类名词 + 链接/发送动作；
-    「中国脐橙之乡在哪里」「XX文档的验收标准是什么」这类不算文档诉求。"""
-    q = q or ""
-    if re.search(r"(发群里|发到群里|发群)", q):
-        return True
-    return bool(_DOC_NOUN_RE.search(q) and _DOC_ACTION_RE.search(q))
-
-
-def _extract_doc_query(question: str) -> str:
-    """从「把11月绩效文档链接发群里」「把员工手册找到发群里」里提取文档关键词"""
-    q = (question or "").strip()
-    if not q:
-        return ""
-    # 复合指令：只在第一个动作里找文档名，切掉「完成之后/然后再/接着…」等后续动作
-    q = re.split(r"完成之后|完成后|然后再|然后|接着|之后再|顺便|同时|并且", q)[0]
-    m = _DOC_QUERY_RE.search(q) or _DOC_QUERY_RE2.search(q)
-    if not m:
-        return ""
-    raw = m.group(1).strip()
-    # 去掉指令性前后缀，避免「找到员工手册链接私聊发」这类整段被当成文档名
-    raw = re.sub(r"^(?:帮我把|把|帮我|请|麻烦|找到|找一下|找找|找|查一下|查查|搜一下|搜索|要|一下|到)+",
-                 "", raw)
-    raw = re.split(r"(链接|私聊|私信|发给我|发给|发我|发到群里|发群里|发这个群|发到|给我|地址"
-                   r"|文档|文件|资料|附件)", raw)[0].strip("的 ")
-    raw = re.sub(r"(文档|文件|资料|链接|地址)$", "", raw).strip()
-    if raw in ("", "文档", "文件", "资料"):
-        return ""
-    return raw[:30]
-
-
-# ---------- 复合指令：多动作拆解 + 逐条执行 ----------
-# 一条消息里同时包含「找文档/私聊」和「生成图片」等多个动作时，逐个动作执行，
-# 不能只识别成第一个动作（否则第二诉求被静默丢弃）。
-_SEQ_SPLIT_RE = re.compile(
-    r"(?:完成之后|完成后|然后再|然后|接着|之后再|之后|顺便|同时|并且|再|；|;|，|,)")
-_IMAGE_ACTION_RE = re.compile(
-    r"(生成|绘制|画|来一张|弄一张|做一张|出一张|整一张|设计一张|来幅|画一幅)")
-_IMAGE_HINT_RE = re.compile(
-    r"(图片|照片|画像|头像|插画|海报|美女图|美图|风景图|卡通图)")
-_IMG_TRIM_TAIL = re.compile(r"(?:发到(?:这个)?群里?|发群|发给群里?|发给我|发到这)")
-
-
-def _split_action_clauses(q: str) -> list[str]:
-    return [p.strip() for p in _SEQ_SPLIT_RE.split(q or "") if p.strip()]
-
-
-def _clause_is_image(clause: str) -> bool:
-    return bool(_IMAGE_HINT_RE.search(clause)) and bool(_IMAGE_ACTION_RE.search(clause))
-
-
-def _clause_is_doc(clause: str) -> bool:
-    return bool(_extract_doc_query(clause)) and _is_doc_link_request(clause)
-
-
-def _detect_compound_actions(q: str) -> tuple[bool, bool, list[str]]:
-    """返回 (是否有画图动作, 是否有文档动作, 拆解后的动作子句)"""
-    clauses = _split_action_clauses(q)
-    has_image = any(_clause_is_image(c) for c in clauses)
-    has_doc = any(_clause_is_doc(c) for c in clauses)
-    return has_image, has_doc, clauses
-
-
-def _extract_image_prompt(clause: str) -> str:
-    """从「生成一张美女图发到这个群里」提取画图提示词「美女」"""
-    t = _IMAGE_ACTION_RE.sub("", clause or "", count=1)
-    t = re.sub(r"^(?:一张|一幅|一个|张|幅|个)\s*", "", t)
-    t = _IMG_TRIM_TAIL.sub("", t)
-    t = re.sub(r"(?:图片|照片|画像|头像|插画|海报|图)$", "", t)
-    t = t.strip("，。 的")
-    return t or "一张好看的插画"
 
 
 # 部门成员查询：「行政部有哪些人 / 前端组的成员 / 运维组有哪几个」
@@ -510,15 +391,10 @@ def _fallback_multi_tasks(question: str) -> list[str]:
     return []
 
 
-_CONTACT_KEYWORDS = re.compile(r"(联系方式|联系电话|手机号|手机|电话|邮箱)")
-# 「的」不能当指向某人的线索：「邮箱的SMTP怎么配置」不是联系人查询。
-_CONTACT_CUES = re.compile(
-    r"(他|她|他们|她们|同事|高管|名单|上面|刚才|发我|给我|是多少|是什么)")
-
-
 def _looks_like_contact_query(q: str) -> bool:
-    """是否在问某人的联系方式：必须同时有联系方式名词 + 指向某人的线索。"""
-    return bool(_CONTACT_KEYWORDS.search(q or "") and _CONTACT_CUES.search(q or ""))
+    """是否在问联系方式：语义判别，不维护联系方式名词/人称线索词表。"""
+    return classify(str(q or ""), "contact_query", min_score=0.55,
+                    default="no").label == "yes"
 
 
 # 规则层置信度：由评测集实测精度换算，不再手写 0.92/0.95/0.98。
@@ -527,12 +403,12 @@ def _looks_like_contact_query(q: str) -> bool:
 # 与 evals/check_confidence.py（CI 会拦截「改了规则却没同步置信度」）。
 RULE_CONFIDENCE: dict[str, float] = {
     # 由 evals/measure_rule_confidence.py 实测生成，勿手改
-    "contact_info": 0.91,
-    "dept_members": 0.93,
+    "contact_info": 0.73,
+    "dept_members": 0.89,
     "group_members": 0.88,
-    "leader": 0.64,
-    "person_profile": 0.87,
-    "role_members": 0.94,
+    "leader": 0.6,
+    "person_profile": 0.92,
+    "role_members": 0.35,
     # 已交给模型/专用流程，规则集不再产出，保留默认值即可
     "executives": 0.93,
     "relationship": 0.93,
@@ -710,6 +586,7 @@ calendar 查日程/会议
 minutes 查会议纪要
 knowledge 制度/流程/政策/建议类问答
 contact_info 查某人联系方式
+work_chat_export 管理员按人+时间导出工作聊天；slots 必给 person/start/end，可选 workdays/evening_only
 action 要求执行操作
 unspoken 查谁没发言/潜水，只找未发言者，不总结发言内容
 speaker_stats 统计谁发言最多/最少/排名，针对已发言者，与 unspoken 相反
@@ -730,7 +607,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 3 relationship/person_profile/leader 尽量填 slots：target_ref(原指代)、target_name(仅明确人名)、target_type(person/bot/unknown)、relation、attribute、comparison；机器人名/职位名/组织名不能填 target_name。两人关系只要两个人名已明确就直接 commit，comparison/attribute 可留空，不得因这些字段空而 ask_clarify。
 4 unspoken/redpacket/whole_org 必给 slots.time；whole_org 另给 category、scope=org。「群里几个人/群里有谁」→ group_members，scope=group。
 5 问群主身份 → person_profile，target/target_ref 填「群主」；问群主性格/偏好 → chitchat(casual_mode=persona_observation)。
-6 问候祝福必给 slots.time_of_day：夜幕/星光/静谧的夜/好梦/晚安/夜里→night；早安/清晨/朝阳/早上好→morning；早晚词同时出现按夜间意象→night。
+6 问候祝福按用户表达的真实时段给 slots.time_of_day（morning/noon/evening/night/unknown）；结合发送时刻与语义判断，不要靠固定意象词表。
 7 谁发言最多/发言量排名/每个人发言几条/今天发言量 → speaker_stats，绝不判 unspoken。
 8 evidence 1~3 条，quote 逐字取自原文；competing_intents 最多 1 条，写清区分依据。
 9 吐槽/调侃/评价某人/开玩笑 → chitchat(banter)，plan 为空，禁止查通讯录；分析性格/画像/人设/根据聊天记录看某人是什么样的人 → chitchat(persona_observation)，plan 指向本群聊天记录；无明确人名先 ask_clarify。
@@ -740,6 +617,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 13 高管 criteria 由代码补全，无需输出。
 14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list。
 15 sub_questions 覆盖每个诉求，answer_type=count|list|link|boolean|text。
+15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。不要用关键词猜，按需求语义填。
+15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true，18:30 后填 evening_only=true。
 16 关键槽位缺失且无法可靠推出 → next_action=ask_clarify、need_clarify=true，clarify_question 只问一个点。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
 18 写操作（发消息/创建/删除/触发构建）先确认对象再 commit。
@@ -802,7 +681,8 @@ _ACTION_TOOL_HINTS = (
 _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
-             "action", "branch", "source", "gender", "casual_mode")
+             "action", "branch", "source", "gender", "casual_mode", "content_need",
+             "start", "end", "workdays", "evening_only")
 
 
 
@@ -812,16 +692,11 @@ _SUB_SPLIT_RE = re.compile(r"(?:以及|并且|还有|另外|同时|顺便|；|;)
 
 
 def _infer_answer_type(text: str) -> str:
-    """按措辞推断子问题期望的回答形态（兜底用，优先信大模型）"""
-    t = text or ""
-    if re.search(r"(链接|文档|手册|文件|表格|附件|下载|url|在哪)", t, re.I):
-        return "link"
-    if re.search(r"(是不是|是否|属不属于|算不算|算不算|有没有)", t):
-        return "boolean"
-    if re.search(r"(几个|几位|多少|几人|人数|数量)", t):
-        return "count"
-    if re.search(r"(分别是谁|是谁|哪些人|名单|都有谁|都有哪些|列出来|列出|列一下|哪些)", t):
-        return "list"
+    """模型没给 answer_type 时不再按措辞猜题型。
+
+    answer_type 是模型已完成的理解；工程侧猜题型会把「名单/数量/链接」
+    这类错误固化到覆盖校验里。缺失时按 text 处理，覆盖校验不据此误伤。
+    """
     return "text"
 
 
@@ -1205,6 +1080,20 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         slots["casual_mode"] = _cm
     else:
         slots.pop("casual_mode", None)
+    # 群聊取证模式必须落在受控枚举内；模型没给时由语义兜底，不猜词表。
+    _cn = str(slots.get("content_need") or "").strip().lower()
+    if _cn in {"count", "transcript", "summary", "creative", "none"}:
+        slots["content_need"] = _cn
+    else:
+        slots.pop("content_need", None)
+    for _key in ("workdays", "evening_only"):
+        _val = str(slots.get(_key) or "").strip().lower()
+        if _val in {"true", "1", "yes"}:
+            slots[_key] = "true"
+        elif _val in {"false", "0", "no"}:
+            slots[_key] = "false"
+        else:
+            slots.pop(_key, None)
     # 同一意图下，模型没填的槽位用规则初判补齐
     if intent == fallback["intent"]:
         for k, v in fallback.get("slots", {}).items():
@@ -1286,7 +1175,6 @@ _NORM_PUNCT_RE = re.compile(
     r"[\s，。；、,.;:：!！?？\"“”'‘’（）()\[\]【】<>《》/\\|·\-—_]+")
 
 
-_ROLEPLAY_FACT_EXEMPT_RE = get_rule("fact_gate_exempt")
 _MODEL_PERSON_INTENTS = {
     "person_profile", "role_members", "dept_members", "executives",
     "leader", "relationship", "self_attribute", "contact_info",
@@ -1294,28 +1182,14 @@ _MODEL_PERSON_INTENTS = {
 
 
 def _is_person_fact_question(question: str, decision: dict | None = None) -> bool:
-    """是否是人员事实问题。模型决策优先，正则只作为先验/兜底。"""
+    """是否是人员事实问题。模型决策优先；无模型时按示例语义判别。"""
     q = (question or "").strip()
     if not q or len(q) > 80:
         return False
     if decision and is_trusted_source(decision.get("source")):
         return str(decision.get("intent") or "") in _MODEL_PERSON_INTENTS
-    if _ROLEPLAY_FACT_EXEMPT_RE.search(q):
-        return False
-    if PROFILE_RE.search(q) or SELF_LEADER_RE.search(q) or OTHER_LEADER_RE.search(q):
-        return True
-    if _extract_role_query(q):
-        return True
-    if re.search(r"(?:我|本人)(?:的)?(?:部门|职位|工号|角色|直属主管|主管|上级|领导)", q):
-        return True
-    # 只是提到「通讯录/档案」不算查人，必须同时有明确询问词；
-    # 否则「组织通讯录仅管理员可查」这类陈述会被事实门禁误拦成无证据回答
-    if (re.search(r"(是谁|是什么|多少|哪个|哪些|哪几位|谁|是否|有没有|查一下|查查|帮我查|找一下)", q)
-            and re.search(r"(工号|职位|直属主管|汇报线|档案|通讯录)", q)):
-        return True
-    if re.search(r"(工号|职位|直属主管|汇报线|档案)\s*(?:是|为|多少)", q):
-        return True
-    return bool(re.search(r"[\u4e00-\u9fa5A-Za-z·]{2,10}\s*的\s*(?:部门|职位|主管|上级|领导|角色|工号|联系方式)", q))
+    return classify(q, "person_fact", min_score=0.55,
+                    default="no").label == "yes"
 
 
 def _norm_text(s: str) -> str:

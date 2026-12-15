@@ -8,25 +8,28 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from agent_core.planning.plan import self_dept_span
+
 SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
 
 _GROUP_CUES = re.compile(r"(本群|当前群|群里|群内|群成员|这个群|咱们群|本群成员)")
-_ORG_CUES = re.compile(r"(全集团|全公司|全员|整个集团|整个公司|集团全体|我们公司|咱们公司|我们集团|咱们集团|本公司)")
+_ORG_CUES = re.compile(
+    r"(全集团|全公司|全员|整个集团|整个公司|集团全体|我们公司|咱们公司|我们集团|咱们集团|本公司|"
+    r"(?:集团|公司)(?:里|内|中))")
 # 裸「公司/集团 + 人数/名单」也是全组织口径（「帮我查一下公司有多少人」）。
 # 不写进 _ORG_CUES 是为了避免把「公司文档在哪」之类的句子也判成 org。
-_BARE_ORG_RE = re.compile(r"(公司|集团).{0,8}(多少人|几个人|几人|多少号人|人数|全员名单|有谁)")
+_BARE_ORG_RE = re.compile(
+    r"(公司|集团).{0,8}(多少人|几个人|几人|多少号人|人数|全员名单|有谁|"
+    r"谁(?:发言|说话|最活跃))")
 # 只认「明确指向提问者本人」的措辞。
 # 裸「我」会把「我们公司有多少人」「帮我查一下公司多少人」判成 scope=self，
 # 覆盖模型/向量层给出的 org，导致路由正确却被强制澄清（实测复现）。
 # 「我们/帮我/我帮」等是动作或群体主语，不指向本人，一律不算 self。
 _SELF_CUES = re.compile(r"(我的|本人|我自己|我本人|我自己本人)")
-# 「我的/我们 + 部门类名词」：宾语是部门，scope 应是 dept 而不是 self。
-# 修复前 self 先于 dept 判定，导致「我的部门有多少人」被判成 self（实测复现）。
-_SELF_DEPT_RE = re.compile(
-    r"(?:我的|我们|咱们|咱|我自己|我本人|本人|我所在|本人所在|本)\s*(?:的)?\s*"
-    r"(?:部门|中心|事业部|团队|小组|组里|组|科|室)")
 _SELF_NEGATIVE = re.compile(r"(我们|帮我|我帮|给我|我看看|我查|我想|我要|我先)")
-_DEPT_CUES = re.compile(r"(部门|中心|事业部|研发|财务|人力资源|运营|供应链|采购|产品中心|数据信息)")
+# 具体部门不再枚举：以组织名后缀识别（部/中心/组/科/室），真实名称由组织树校验。
+_NAMED_DEPT_RE = re.compile(
+    r"[\u4e00-\u9fa5A-Za-z0-9·（）()\-_/]{2,40}?(?:部|部门|中心|组|科|室)")
 # 外部话题线索：只收明确的联网/公开信息主题。
 # 「搜索」本身不能算——「搜索群里的红包记录」仍是内部群聊查询。
 _EXTERNAL_CUES = re.compile(
@@ -70,6 +73,7 @@ INTENT_TOOLS: dict[str, frozenset[str]] = {k: frozenset(v) for k, v in {
                "memory_save", "jenkins_log", "list_approvals", "approval_detail"},
     "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
     "contact_info": {"search_contact", "user_detail", "list_group_members"},
+    "work_chat_export": {"search_chat"},
     "person_profile": {"search_contact", "user_detail", "list_group_members",
                        "search_chat", "read_message_thread", "memory_search"},
     "role_members": {"search_contact", "list_group_members"},
@@ -179,7 +183,7 @@ def _goal_scope(goal: str) -> str:
         return "group"
     if _ORG_CUES.search(goal):
         return "org"
-    if _DEPT_CUES.search(goal):
+    if _NAMED_DEPT_RE.search(goal):
         return "dept"
     if _SELF_CUES.search(goal):
         return "self"
@@ -197,16 +201,26 @@ def _question_explicit_scope(question: str) -> str:
     if _ORG_CUES.search(q) or _BARE_ORG_RE.search(q):
         return "org"
     # 「我的部门 / 我们团队 / 我所在中心」：宾语是部门，不能因为「我的」判 self
-    if _SELF_DEPT_RE.search(q):
+    if self_dept_span(q):
         return "dept"
     # 外部话题优先于 self：「我的股价」问的是公开行情，不是本人档案。
     if has_external_scope(q):
         return "external"
     if _self_cue_hit(q):
         return "self"
-    if _DEPT_CUES.search(q):
+    if _NAMED_DEPT_RE.search(q):
         return "dept"
     return ""
+
+
+def question_explicit_scope(question: str) -> str:
+    """公开的唯一范围判定入口：语义路由/准入层/决策层都读这里。"""
+    return _question_explicit_scope(question)
+
+
+def has_named_dept_scope(question: str) -> bool:
+    """问题里是否点名了具体部门（结构后缀识别，不维护部门词表）。"""
+    return bool(_NAMED_DEPT_RE.search(str(question or "")))
 
 
 def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) -> str:

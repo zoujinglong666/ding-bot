@@ -1,41 +1,33 @@
-"""独立闲聊域：寒暄、吐槽调侃、基于群聊的人物画像。
+"""独立闲聊域：寒暄、吐槽调侃、基于群聊的人物画像（含群体画像）。
 
 2026-12-08 新增：
 原因：吐槽/调侃和人物画像都属于“群内轻松交流”，此前画像被拆成独立意图，
 和通讯录档案混在一起，导致「分析性格」误走查档案。现在统一收进 chitchat，
 用 casual_mode 区分处理方式，通讯录工具永远不进入闲聊域。
 
-2026-12-08 归并：
-寒暄词表 / 吐槽调侃 / 画像 三类判定原本分散在 agent_intent.py 与本模块，
-同一份正则在两处各改一半会漂移。现在全部收敛到本模块：
-- SOCIAL_GREETING_RE：纯寒暄（你好/谢谢/在吗/晚安…）
-- BANTER_RE：吐槽调侃玩笑
-- PERSONA_RE / PERSONA_SOURCE_RE：人物画像与其证据来源
-其它模块只允许引用这里的符号，不再自行定义闲聊正则。
+2026-12-14 去词表：
+闲聊子模式不再用 `性格/画像/吐槽/调侃…` 词表判定。模型给出的
+`slots.casual_mode` 是第一优先级；没有模型信号时由 `semantic_labels`
+按示例语义相似度兜底，置信不足返回 social/不猜。群体画像同样只看模型
+`target_type=group` 或语义相似度，不再枚举「群里所有人/每个人/大家」。
 """
 from __future__ import annotations
 
-import re
+from agent_core.semantic_labels import SemanticPattern, classify
 
 CASUAL_MODE_SOCIAL = "social"
 CASUAL_MODE_BANTER = "banter"
 CASUAL_MODE_PERSONA = "persona_observation"
 CASUAL_MODES = {CASUAL_MODE_SOCIAL, CASUAL_MODE_BANTER, CASUAL_MODE_PERSONA}
 
-PERSONA_RE = re.compile(
-    r"(性格|画像|人设|脾气|为人|处事风格|沟通风格|做事风格|说话风格|什么样的人|怎样的人)")
-PERSONA_SOURCE_RE = re.compile(
-    r"(根据|基于|从|看|查|翻|结合).{0,8}(聊天记录|群聊记录|聊天内容|群消息|发言)")
-BANTER_RE = re.compile(
-    r"(吐槽|调侃|开涮|开(?:个|一个)?玩笑|逗一逗|奚落|揶揄|"
-    r"说说.{0,12}(可笑|搞笑|有趣|槽点)|"
-    r"(可笑|搞笑|有趣|槽点).{0,12}(之处|地方|点))")
-# 纯寒暄：整句只有问候/感谢/告别/语气词，没有任务诉求。
-# 用 fullmatch 语义（^...$）而不是 search，避免「谢谢，帮我看下报销」被当成纯寒暄。
-SOCIAL_GREETING_RE = re.compile(
-    r"^(你好|您好|hi|hello|在吗|在不在|谢谢|感谢|多谢|早上好|中午好|下午好|晚上好|晚安|再见|拜拜|"
-    r"哈+|嗯+|哦+|ok|好的|收到)[!！。,.，~～\s]*$", re.I)
+# 兼容旧调用点的名字；内部已是语义判别，不再是正则词表。
+PERSONA_RE = SemanticPattern("casual", ("persona", "group_persona"), min_score=0.52)
+PERSONA_SOURCE_RE = SemanticPattern("casual", ("persona", "group_persona"), min_score=0.52)
+BANTER_RE = SemanticPattern("casual", ("banter",), min_score=0.52)
+SOCIAL_GREETING_RE = SemanticPattern("casual", ("social",), min_score=0.52,
+                                     max_chars=16)
 
+# 纯寒暄：整句只有问候/感谢/告别/语气词，没有任务诉求。
 CASUAL_SYSTEM_PROMPT = """<role>你是群里的老朋友，负责接住轻松的闲聊。</role>
 <rules>
 - 语气自然、简短，有一点点幽默感，不端着。
@@ -56,14 +48,14 @@ def as_slots_dict(slots) -> dict:
 
 
 def detect_casual_mode(question: str, slots: dict | None = None) -> str:
-    """判断闲聊子模式；模型显式给值优先，否则按语义兜底。"""
+    """判断闲聊子模式；模型显式给值优先，否则按语义相似度兜底。"""
     slot = str(as_slots_dict(slots).get("casual_mode") or "").strip()
     if slot in CASUAL_MODES:
         return slot
-    q = str(question or "")
-    if PERSONA_RE.search(q) or PERSONA_SOURCE_RE.search(q):
+    result = classify(str(question or ""), "casual", min_score=0.52, default="none")
+    if result.label in ("persona", "group_persona"):
         return CASUAL_MODE_PERSONA
-    if BANTER_RE.search(q):
+    if result.label == "banter":
         return CASUAL_MODE_BANTER
     return CASUAL_MODE_SOCIAL
 
@@ -76,3 +68,25 @@ def persona_target(question: str, slots: dict | None = None) -> str:
     data = as_slots_dict(slots)
     return str(data.get("target_name") or data.get("target_ref")
                or data.get("target") or data.get("person") or "").strip()
+
+
+def persona_target_is_group(question: str, slots: dict | None = None) -> bool:
+    """是否要按「群体」做画像。
+
+    判定顺序（真智能优先，不枚举群体词）：
+    1. 模型明确给出 `slots.target_type`：group → True，person/bot/dept/org → False；
+    2. 已解析出具体人名 → False，避免把单人画像扩成全群；
+    3. 语义相似度兜底：只有 group_persona 标签成立才 True。
+    """
+    data = as_slots_dict(slots)
+    target_type = str(data.get("target_type") or "").strip().lower()
+    if target_type == "group":
+        return True
+    if target_type in ("person", "bot", "dept", "org"):
+        return False
+    if persona_target(question, data):
+        return False
+    # 没有模型 target_type 时，群体画像的语义置信必须明显高于单人画像：
+    # 「分析一下性格画像」缺人名时不能被当成群体请求。
+    result = classify(str(question or ""), "casual", min_score=0.75, default="none")
+    return result.label == "group_persona"

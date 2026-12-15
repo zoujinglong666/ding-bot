@@ -55,6 +55,6 @@ class IntentDispatcher:
             return tag, await handler(*args, admin=admin, slots=slots)
         if tag == "SELF":
             return tag, await handler(*args, slots=slots)
-        if tag in ("ROLE", "DEPT", "EXEC", "CONTACT", "DOC"):
+        if tag in ("ROLE", "DEPT", "EXEC", "CONTACT", "DOC", "WORK-CHAT"):
             return tag, await handler(*args, slots=slots)
         return tag, await handler(*args)

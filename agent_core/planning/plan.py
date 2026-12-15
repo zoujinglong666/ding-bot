@@ -26,7 +26,11 @@ _SELF_DEPT_WORDS = {
     "我们部门", "我的部门", "本部门", "当前部门", "我们组",
     "我所在部门", "本人部门", "这个部门", "我们部门里",
 }
-_SELF_DEPT_RE = re.compile(r"(我们|我的|本|当前|所在)\S{0,4}(部门|组)")
+# 自指部门：代词 + 组织后缀。除了「我的/我们」，还要覆盖「我自己/我本人」，
+# 否则「我自己部门有哪些人」会被 _SELF_CUES 抢成 self（P26 回归）。
+_SELF_DEPT_RE = re.compile(
+    r"(?:我们|我的|咱们|咱|我自己|我本人|本人|本|当前|所在)"
+    r"\S{0,4}(?:部门|中心|事业部|团队|小组|组里|组|科|室)")
 _REF_RE = re.compile(r"\$(\d+)(?:\.[A-Za-z0-9_\u4e00-\u9fa5]+)?")
 
 
@@ -43,7 +47,13 @@ _is_self_dept_hint = is_self_dept_hint
 def mentions_self_dept(text: str) -> bool:
     """文本里是否出现「我们部门 / 本组」这类自指（与 is_self_dept_hint 同源）。"""
     value = str(text or "")
-    return any(word in value for word in _SELF_DEPT_WORDS)
+    return any(word in value for word in _SELF_DEPT_WORDS) \
+        or bool(_SELF_DEPT_RE.search(value))
+
+
+def self_dept_span(text: str):
+    """返回文本里的自指部门片段（供片段抽取定位用），没有则 None。"""
+    return _SELF_DEPT_RE.search(str(text or ""))
 
 
 def needs_self_resolution(args: dict | None) -> bool:

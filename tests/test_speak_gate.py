@@ -174,6 +174,9 @@ class SpeakGateTest(unittest.TestCase):
         # 排进同一个全局日志队列，flush 时一起落库。断言只看「本用例新增的那条」，
         # 不再要求整张表为空（否则结果依赖测试执行顺序）。
         from agent_core import log_store
+        # 队列为空时 flush 会直接返回，不会建表；先同步建好 schema，
+        # 避免本用例单独运行时读到 "no such table: journal_events"。
+        log_store._ensure_schema()
         log_store.flush(timeout=10)
         with sqlite3.connect(self.tmp_log, timeout=10) as conn:
             base = conn.execute(

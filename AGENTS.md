@@ -175,6 +175,16 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                         → coverage.resolve_gap_items + ENFORCEABLE_INTENTS 唯一裁决
   leave_flow 自拼 leave_defaults.json 路径
                                         → state_paths.state_path
+  tool_evidence._CONTENT_SUMMARY_RE / _CHAT_EVIDENCE_Q_RE / _CREATIVE_RE / _SOURCE_RE
+                                        → 模型 slots.content_need → agent_core.semantic_labels
+  casual_chat.PERSONA_RE / BANTER_RE 等词表 → 模型 casual_mode + semantic_labels 示例相似度
+  group_persona 靠枚举「所有人/每个人」    → 模型 target_type=group + persona_target_is_group
+  agent_intent 岗位词表 / query_fragments ROLE_COMPOUND/ROLE_WORDS
+                                        → 模型 slots.role + 残余名词片段（不枚举岗位）
+  intent_layer._DEPT_CUES 部门词表       → 组织后缀 + question_explicit_scope 唯一口径
+  agent_core/rules.py 语义启发式登记表    → 删除；规则先验不再参与业务判断
+  reply_bot.maybe_handle_compound 独立执行器 → 模型 multi_task/plan，统一 coverage/compose
+  agent_intent._infer_answer_type 按措辞猜题型 → 模型 answer_type，缺失按 text（不猜）
 
 待清理（只减不增）：
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn

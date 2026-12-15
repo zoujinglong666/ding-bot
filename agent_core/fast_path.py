@@ -51,11 +51,6 @@ _SPECS: tuple[FastPathSpec, ...] = (
                            "knowledge", "group_members"}),
         scopes=frozenset({"group"}),
     ),
-    FastPathSpec(
-        name="compound",
-        intents=frozenset({"action", "general"}),
-        scopes=frozenset({"org", "group", "dept", "external"}),
-    ),
     # unspoken（谁没发言）与「总结某人发言」同属群消息分析，靠意图标签区分不可靠，
     # 统一交给 planner + search_chat，由工具结果决定回答形态。
     FastPathSpec(

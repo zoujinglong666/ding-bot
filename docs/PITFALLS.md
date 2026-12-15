@@ -28,6 +28,10 @@
 | 11 | 12-12 17:36 | 多诉求消息只答第一问 | 意图决策层 | `05f47b7` |
 | 12 | 12-14 | 本地 embedding 缓存丢失导致 3 个 golden 假失败 | 环境（非代码） | — |
 | 13 | 12-14 | 被 defer 的向量仍压低模型置信度（两处残留） | 校准资格 | 本次审查 |
+| 14 | 12-14 | 「艾特群里每个人」只回空话，没人被 @ | 执行层（mention_all） | `024f9cf` |
+| 15 | 12-14 14:43 | 「谁吃过鱼」被模型/向量判成查成员 | 意图示例 + 取证裁决 | `af06014` |
+| 16 | 12-15 | 内容型问题被塞进名单工具，handler 抢答 | 取证门禁位置 | `786f23a` |
+| 17 | 12-15 | 词表冒充语义（日志/构建/人名/缓存） | 语义兜底唯一入口 | 本次审查 |
 
 ---
 
@@ -1123,6 +1127,67 @@ prompt 的「仅管理员」文案。
 ### 教训
 **权限判断要收敛到唯一集合（OWNER_ONLY_TOOLS），而非散落在每个 handler 的 `if not admin`**。
 散落的判断既是这次要逐处改的根源，也是漏改风险点。
+
+---
+
+## 坑 17：用词表冒充语义理解（假智能清单与整改）
+
+### 现象（用户原话）
+「大模型也不能乱塞工具」「一定是真智能」——后续追问暴露出更根本的问题：很多"判断"
+根本不是模型做的，而是代码里枚举关键词。换一种说法就漏，或者同词不同义就误判。
+
+### 日志/行为证据
+```
+用户：这次流水线为什么挂了            → 旧 JENKINS_LOG_CUE_RE 命中「为什么…」才走日志
+用户：打包挂在哪一步了                → 词表没有，落到通用规划器（答非所问）
+用户：这场发布会什么时候开始          → _BUILD_RE 命中「发布」→ 误判 build
+用户：不是张三，是李四                → _NAME_HINT_RE 把「是李四」当成人名
+模型已判 build_troubleshoot           → 词表仍可能覆盖模型结论
+```
+
+### 逐层根因
+1. **表层**：`pipeline_service.JENKINS_LOG_CUE_RE`、`content_semantics._BUILD_RE`、
+   `chat_analytics_tools._NAME_HINT_RE`、`reply_bot._NEGATIVE_ANSWER_RE` 等用词表猜语义。
+2. **中层**：判断顺序颠倒——词表写在模型结论之前，模型给的结构化信号反而被忽略。
+3. **深层**：没有统一的"语义兜底"入口，于是每处各写一份词表，永远补不完。
+
+### 否决的备选方案
+- ❌ 继续往词表里加同义词（"挂了""排一下""哪一步"）——这是无限枚举，同类判断又多一处。
+- ❌ 直接删掉兜底、只信模型——模型偶发漏判时能力归零，且大量单测/离线路径没有模型。
+- ❌ 用 LLM 判每条消息——同步路径延迟不可接受，也会让简单判断依赖外部服务。
+
+### 修法（唯一归属点 + 结构化优先）
+- `agent_core/semantic_labels.py`：**示例语义相似度**（embedding，缺失时 n-gram 降级）成为
+  唯一的语义兜底入口；新增说法只补示例，不再加关键词。
+- 顺序固定：**模型结构化信号 → 示例语义 → 默认值**。
+  - `pipeline_service._is_log_question(question, intent)`：`intent=build_troubleshoot/jenkins_log`
+    或 `build.slots.action=log` 直接采信；只有 `general/action/build` 才看 `build_log` 标签；
+  - `content_semantics._detect_command(ask, raw_intent)`：构建类意图优先，否则 `build_request` 标签；
+  - `reply_bot._should_cache_answer`：只读 `source/abstain_kind/need_clarify/next_action`，
+    不再从答案文本猜"是不是没查到"；
+  - `chat_analytics_tools.extract_correction_hint`：只读 `slots.target_ref` 等字段，不再猜人名。
+- 删除旧词表符号（`JENKINS_LOG_CUE_RE` / `_BUILD_RE` / `_NAME_HINT_RE` / `_NEGATIVE_ANSWER_RE`）。
+
+### 黄金用例
+`tests/test_real_intelligence.py`：
+- `BuildLogSemanticsTest`：换说法仍识别、触发构建不误判、模型信号优先；
+- `BuildCommandSemanticsTest`：「发布会/发文档」不误触发 build，MR 命令仍按语法解析；
+- `CacheDecisionTest`：弃权/澄清/兜底不缓存，答案文本不再参与判断；
+- `CorrectionHintTest`：无边槽位不猜人名；
+- `NoLegacyWordListTest`：旧词表符号必须已删除（防回流）。
+
+### 边界情形
+- 构造性解析（URL/messageId/日期/身份证/MR 分支语法）与安全拦截（提示词泄露/PII）**保留正则**：
+  它们是语法与安全边界，不是语义判断；
+- 领域闭集（请假类型、最高领导称谓、组织范围词）只用于快路径门禁/权限，语义主判据仍是模型；
+- embedding 不可用时自动降级 n-gram，门禁类用例按 `EMBED_AVAILABLE` 记 NOT_RUN，不伪装 FAIL。
+
+### 教训
+**"枚举同义词"不是理解，是记忆**。真正的判据只有两个来源：模型给的结构化槽位，
+以及"示例语义相似度"这种可扩展的相似性度量。新增一类说法时，正确的动作是**补示例**，
+不是**补关键词**；判断必须收敛到一个唯一裁决点，否则下次还会散落。
+
+> 全仓逐项清单（已改 / 保留及理由 / 仍待迁移）见 `docs/FAKE_INTELLIGENCE_AUDIT.md`。
 
 ---
 

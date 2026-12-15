@@ -69,7 +69,10 @@ class TestDmEntryParsing(unittest.TestCase):
         self.assertIn("--as", args)
         self.assertIn("user", args)
         self.assertIn(OWNER, args)
-        self.assertIn("请假方案", args)
+        # 长文本改走 --body-stdin（命令行参数会被 32K 上限/换行切割破坏），
+        # 正文经 stdin_text 传入，不再拼进 argv。
+        self.assertIn("--body-stdin", args)
+        self.assertEqual(mock_dws.await_args.kwargs.get("stdin_text"), "请假方案")
 
 
 class TestDirectStreamRouting(unittest.TestCase):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -70,8 +71,11 @@ class TestImageFailureMessage(unittest.TestCase):
         with patch.object(rb, "generate_image_ex",
                           AsyncMock(return_value=(None, media_tools.IMAGE_FAIL_NETWORK))), \
              patch.object(rb, "send_reply", AsyncMock(return_value=True)) as send:
+            # deadline 必须用 monotonic 基准（_remaining 以 time.monotonic 计算）；
+            # 写死的小数字在机器 uptime 较大时会被判成「没时间」而直接跳过生成。
             done = asyncio.run(rb.maybe_answer_image_intent(
-                "cid-image", "张三", "给我画一个康熙的画像", intent, 999999))
+                "cid-image", "张三", "给我画一个康熙的画像", intent,
+                time.monotonic() + 120))
         self.assertTrue(done)
         texts = [str(c.args[1]) for c in send.await_args_list]
         self.assertTrue(any("连接超时" in t for t in texts))

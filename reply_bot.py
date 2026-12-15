@@ -66,7 +66,6 @@ from agent_core.policy_gate import POLICY_GATE
 from agent_core.routing.dispatch import IntentDispatcher
 from agent_core.tool_spec import spec_from_registry
 from agent_core.tools.registry import ToolRegistry
-from agent_core.rules import get as get_rule
 from agent_core.skills import SKILLS
 from agent_core.policies import (
     BatchAvatarPolicy, ChatRankPolicy, OtherBotModelPolicy,
@@ -74,6 +73,7 @@ from agent_core.policies import (
 )
 from agent_core.router import PolicyRouter
 from agent_core.semantic import resolve_semantic
+from agent_core.semantic_labels import SemanticPattern, classify as classify_semantic
 from agent_core.tool_result import ToolResult
 from agent_core.triggers import (
     TRIGGER_MESSAGE, TRIGGER_REMINDER, TRIGGER_RELEVANCE,
@@ -125,8 +125,7 @@ _CLARIFY_OPTIONS_BY_INTENT = {
 }
 
 _URL_RE = re.compile(r"https?://[^\s<>'\"）】]+", re.I)
-_URL_SUMMARY_RE = re.compile(
-    r"总结|概括|摘要|梳理|讲了什么|写了什么|主要内容|详细|通俗|读一下|看看这个链接", re.I)
+_URL_SUMMARY_RE = SemanticPattern("url_summary", ("yes",), min_score=0.55)
 # 给出链接并指定按原文答题（可能含多个小问）时，也走抓取快路径，不能被 multi_task 澄清截走。
 _URL_QA_RE = re.compile(
     r"根据(这|该|上面|以上|这篇|这个|这份)?(篇|个|份)?(文章|链接|网页|文档|材料|内容|原文)"
@@ -254,13 +253,11 @@ from agent_intent import (
     EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE,
     EXEC_TITLE_INCLUDE, INTENT_ACTION_PRIMITIVES,
     INTENT_SYSTEM_PROMPT, INTENT_TOOLS,
-    INTENT_TOOL_MIN_CONF, is_robot_mention, LEADER_BLOCK_WORDS, MENTION_RE,
+    INTENT_TOOL_MIN_CONF, is_robot_mention, MENTION_RE,
     OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_LEADER_RE,
     _ACTION_TOOL_HINTS, _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES,
-    _ask_text, _asks_about_self, _clause_is_doc,
-    _clause_is_image, _clauses_after, _detect_compound_actions,
-    _extract_doc_query, _extract_image_prompt, _extract_role_query,
-    _fallback_sub_questions, _is_doc_link_request, _is_person_fact_question,
+    _ask_text, _asks_about_self, _clauses_after, _extract_role_query,
+    _fallback_sub_questions, _is_person_fact_question,
     _looks_like_web_search, _name_variants, _ngrams, _norm_text,
     _normalize_intent_result, _parse_json_obj, _planner_needed,
     _plausible_person_name, _title_is_executive, _title_is_top, _title_rank,
@@ -271,7 +268,7 @@ from agent_planning import (
 )
 from agent_core.casual_chat import (
     CASUAL_MODE_PERSONA, PERSONA_RE, PERSONA_SOURCE_RE,
-    detect_casual_mode, persona_target,
+    detect_casual_mode, persona_target, persona_target_is_group,
 )
 from agent_core.query_fragments import format_for_llm
 from agent_core.intent_contract import (
@@ -343,8 +340,9 @@ from pipeline_service import (
 from product_links import (
     _extract_url, maybe_answer_product_link, product_links_prompt_block,
 )
+from work_chat_tools import collect_work_chat
 from tool_evidence import (
-    NO_EVIDENCE_ANSWER, TOOL_GUARD_PREFIX, _DM_ROLE_RE, _chat_query_keyword,
+    NO_EVIDENCE_ANSWER, TOOL_GUARD_PREFIX, _DM_ROLE_RE,
     _enforce_build_fact, _enforce_chat_evidence, _enforce_dm_privacy, _evidence_entry,
     _evidence_ok, _has_unresolved, _kv_line, _unresolved_refs,
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
@@ -1146,9 +1144,6 @@ def mark_message_seen(message_id: str) -> bool:
     return True
 
 
-_NIGHT_CONTEXT_RE = re.compile(
-    r"夜幕|星光|静谧的夜|夜深|夜里|夜间|好梦|晚安|入眠|睡觉|入睡|月亮|🌙")
-_MORNING_CONTEXT_RE = re.compile(r"早安|早上好|早晨|清晨|晨安|新的一天|朝阳|日出|☀️")
 _MORNING_WORD_RE = re.compile(
     r"早安呀|早安|早上好|晨安|新的一天|元气满满|愿今天|今天的代码|☀️|☀")
 _NIGHT_WORD_RE = re.compile(r"晚安呀|晚安|晚上好|夜里好|今晚|夜里|🌙")
@@ -1176,8 +1171,12 @@ def _enforce_greeting_consistency(text: str, question: str,
     if isinstance(intent_decision, dict):
         slots = intent_decision.get("slots") or {}
         tod = str(slots.get("time_of_day") or "").strip().lower()
-    is_night = tod == "night" or (not tod and bool(_NIGHT_CONTEXT_RE.search(ask)))
-    is_morning = tod == "morning" or (not tod and bool(_MORNING_CONTEXT_RE.search(ask)))
+    if not tod:
+        inferred = classify_semantic(ask, "time_of_day", min_score=0.55,
+                                     default="neutral").label
+        tod = inferred
+    is_night = tod == "night"
+    is_morning = tod == "morning"
     if is_night:
         fixed = _replace_greeting_words(answer, _MORNING_WORD_RE, _NIGHT_GREETING_FIX)
         if fixed != answer:
@@ -1576,7 +1575,7 @@ async def maybe_answer_build_intent(chat_id: str, sender: str, sender_id: str,
     action = str(slots.get("action") or "trigger").strip().lower()
     if action in ("status", "log"):
         answer = (await maybe_answer_pipeline_status(question) if action == "status"
-                  else await maybe_answer_pipeline_log(question))
+                  else await maybe_answer_pipeline_log(question, intent=intent))
         if answer:
             await compose_turn(
                 Turn(chat_id, sender, sender_id, question, answer, "BUILD-STATUS"),
@@ -3286,10 +3285,10 @@ def _planner_catalog(is_admin_user: bool = False, allowed: set[str] | None = Non
 
 def _self_history_plan(question: str) -> dict:
     """自身历史问句的确定性检索计划，不依赖易超时的规划模型。"""
-    kw = _chat_query_keyword(question)
+    need = chat_evidence_need(question)
     args = {"days": 7}
-    if kw:
-        args["keyword"] = kw
+    if need.target:
+        args["keyword"] = need.target
     return {"need_tools": True, "goal": "召回小助手自己的历史回答",
             "steps": [{"tool": "search_chat", "args": args,
                        "purpose": "召回小助手自己的历史回答"}]}
@@ -4287,69 +4286,6 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
     return True
 
 
-async def maybe_handle_compound(chat_id: str, sender: str, question: str,
-                                sender_id: str = "", deadline: float | None = None,
-                                admin: bool = False) -> str | None:
-    """复合指令（如「找员工手册私聊给我 再生成美女图发群」）拆成有序动作并逐一执行。
-
-    仅在同时检测到「文档动作 + 画图动作」时接管，避免误伤单一意图的普通提问。
-    """
-    q = (question or "").strip()
-    if not q or len(q) > 200:
-        return None
-    has_image, has_doc, clauses = _detect_compound_actions(q)
-    if not (has_image and has_doc):
-        return None
-    print(f"[COMPOUND] 复合指令 doc={has_doc} image={has_image} clauses={clauses}")
-    results: list[str] = []
-    # 1) 文档动作：找到后按「私聊」诉求私聊主人，否则给群里
-    doc_clause = next((c for c in clauses if _clause_is_doc(c)), q)
-    doc_query = _extract_doc_query(doc_clause) or _extract_doc_query(q)
-    private_doc = bool(re.search(r"(私聊|私信|单独发我|私发)", doc_clause))
-    if doc_query and not admin:
-        results.append("文档检索仅管理员可用")
-    elif doc_query and private_doc and not is_owner(sender, sender_id):
-        results.append("当前无法向你私聊投递文档")
-    elif doc_query:
-        ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id}
-        try:
-            doc_text = await asyncio.wait_for(
-                _tool_search_drive({"query": doc_query}, ctx),
-                timeout=min(60.0, _remaining(deadline)))
-        except Exception as e:
-            print(f"[COMPOUND] 文档搜索失败: {e}")
-            doc_text = None
-        found = (bool(doc_text)
-                 and ("http" in (doc_text or "") or "alidocs" in (doc_text or ""))
-                 and not re.search(r"(未找到|没有找到|搜不到|查询失败)", doc_text or ""))
-        if found:
-            if private_doc:
-                ok = await send_owner_dm(f"找到「{doc_query}」的链接：\n{doc_text}")
-                if ok:
-                    results.append(f"「{doc_query}」已找到并私聊发给你了")
-                else:
-                    results.append(f"「{doc_query}」找到了，但私聊失败，请稍后重试")
-            else:
-                results.append(f"「{doc_query}」链接：\n{doc_text}")
-        else:
-            results.append(f"「{doc_query}」暂时没搜到可靠链接")
-    # 2) 画图动作：生成后发群
-    image_clause = next((c for c in clauses if _clause_is_image(c)), q)
-    prompt = _extract_image_prompt(image_clause)
-    budget = min(150.0, _remaining(deadline))
-    if budget < 15:
-        results.append("图片生成时间不够了，稍后再试")
-    else:
-        await send_reply(chat_id, f"收到，正在为「{prompt[:20]}」作画，稍等几秒 🎨")
-        url = await generate_image(prompt, timeout=budget)
-        if url:
-            await send_reply(chat_id, f"🎨 画好啦：\n\n![图片]({url})")
-            results.append("图片已生成并发到群里")
-        else:
-            results.append("图片生成失败了，换个描述再试试")
-    return "；".join(results) + "。"
-
-
 # ==================== 全量意图识别（大模型定意图/口径/输出形态） ====================
 
 # 低置信时仍然安全的「只读」意图：不查人员档案、不写数据，只做通用检索/问答。
@@ -4716,7 +4652,7 @@ async def maybe_answer_leader_question(chat_id: str, sender: str, question: str,
                                        slots: dict | None = None) -> str | None:
     """「我的主管是谁 / 张三的上级是谁 / 开发组的一把手是谁」→ 确定性查通讯录并直接回答（不经过 LLM）"""
     q = (question or "").strip()
-    if not q or len(q) > 40 or any(w in q for w in LEADER_BLOCK_WORDS):
+    if not q or len(q) > 60:
         return None
     slots = slots or {}
     dept = str(slots.get("dept") or "").strip()
@@ -5517,9 +5453,10 @@ async def maybe_answer_doc_link(chat_id: str, sender: str, question: str,
                                 deadline: float | None = None,
                                 sender_id: str = "",
                                 slots: dict | None = None) -> str | None:
-    """「把11月绩效文档链接发群里」→ 直接搜钉盘并返回真实链接，不走会卡住的规划"""
-    query = (slots or {}).get("doc") or _extract_doc_query(question)
-    if not query or not _is_doc_link_request(question or ""):
+    """「把11月绩效文档链接发群里」→ 直接搜钉盘并返回真实链接，不走会卡住的规划。
+    文档关键词只读模型槽位；模型没给出具体文档就让位，不从原文用正则猜。"""
+    query = str((slots or {}).get("doc") or "").strip()
+    if not query:
         return None
     if not is_admin(sender_id, sender):
         return "文档检索仅管理员可用。"
@@ -5535,15 +5472,6 @@ async def maybe_answer_doc_link(chat_id: str, sender: str, question: str,
     return f"{display_name(sender, sender_id)}，{obs}"
 
 
-_CHAT_PROFILE_SOURCE_RE = re.compile(
-    r"(根据|基于|从|看|查|翻|结合).{0,8}(聊天记录|群聊记录|聊天内容|群消息|发言)")
-_CHAT_PROFILE_TRAIT_RE = re.compile(
-    # 「打台球的风格 / 沟通方式 / 做事习惯」这类都是要基于群聊观察到的行为，
-    # 不能因为没写「性格/画像」四个字就回通讯录卡片（线上 badcase：
-    # 「总结陈潘打台球的风格」只回了职位/部门/主管）。
-    r"(性格|画像|人设|脾气|为人|风格|特点|习惯|印象|评价|打法|表现|"
-    r"什么样的人|怎样的人)")
-
 _CHAT_PROFILE_SYSTEM = """<role>你是群聊行为观察员：只根据提供的本群消息，描述指定同事在群里可观察到的沟通与做事习惯。</role>
 <rules>
 - 每条特征必须有 1~2 条逐字引用作为证据；引用必须原样出现在 <messages> 里，禁止改写、拼接或编造。
@@ -5557,13 +5485,15 @@ _CHAT_PROFILE_SYSTEM = """<role>你是群聊行为观察员：只根据提供的
 
 
 def _wants_chat_profile(question: str, slots: dict | None) -> bool:
-    """用户要的是「性格/画像」而非通讯录档案，且期望依据来自群聊。"""
-    q = str(question or "")
-    attr = str((slots or {}).get("attribute") or "")
-    if _CHAT_PROFILE_TRAIT_RE.search(q) or _CHAT_PROFILE_TRAIT_RE.search(attr):
+    """用户要的是群聊行为画像，而不是通讯录档案。
+
+    模型已判 `casual_mode=persona_observation` 时直接信任；否则用示例语义判别，
+    不再维护「性格/画像/风格/习惯…」词表。
+    """
+    data = dict(slots or {})
+    if str(data.get("casual_mode") or "") == CASUAL_MODE_PERSONA:
         return True
-    return bool(_CHAT_PROFILE_SOURCE_RE.search(q)
-                and re.search(r"(分析|评价|总结|说说|讲讲|画像)", q))
+    return detect_casual_mode(str(question or ""), data) == CASUAL_MODE_PERSONA
 
 
 def _profile_aliases(target: str, obs: str) -> list[str]:
@@ -5686,6 +5616,101 @@ async def _answer_chat_profile(chat_id: str, sender: str, question: str,
             + "\n\n（只按群聊文字做行为观察，不是性格测评；样本有限。）")
 
 
+_GROUP_CHAT_PROFILE_SYSTEM = """<role>你是群聊行为观察员：只根据提供的本群消息，描述整个群体可观察到的沟通氛围、互动习惯与角色分工。</role>
+<rules>
+- 每条特征必须有 1~2 条逐字引用作为证据；引用必须原样出现在 <messages> 里，禁止改写、拼接或编造。
+- 只描述群聊文字里看得见的互动方式，不给人品定性，不做心理诊断，不使用临床人格标签。
+- 不讨论外貌、私生活、健康、宗教、政治、薪酬等敏感维度。
+- 消息不足或没有能支撑的特征时输出 {"traits":[]}，不要用常识补全。
+</rules>
+<output_format>只输出一个 JSON 对象，不要解释文字和代码块：
+{"traits":[{"name":"特征名（不超过12字）","detail":"基于证据的简短说明（不超过60字）","evidence":["逐字引用1","逐字引用2"]}]}
+最多 5 条。</output_format>"""
+
+
+def _collect_group_chat_rows(msgs, limit: int = 120) -> list[tuple[str, str, str]]:
+    """群体画像取证：保留不同发言人的真实消息，不按单人别名过滤。"""
+    seen: set[str] = set()
+    rows: list[tuple[str, str, str]] = []
+    for m in msgs or []:
+        if not isinstance(m, dict):
+            continue
+        who = str(_pick(m, "senderName", "senderNick", "sender", "senderId") or "").strip()
+        text = clean_text(str(_pick(m, "text", "content", "contentText", "body") or ""))[:200]
+        if not who or len(text) < 4:
+            continue
+        key = _norm_text(text)
+        if key in seen:
+            continue
+        seen.add(key)
+        ts = str(_pick(m, "createdAt", "createTime", "sendTime", "time") or "")[:19]
+        rows.append((ts, who, text))
+    rows.sort(key=lambda r: r[0] or "")
+    return rows[-limit:]
+
+
+async def _answer_group_chat_profile(chat_id: str, sender: str, question: str,
+                                     deadline: float | None,
+                                     sender_id: str) -> str | None:
+    """按本群真实发言生成群体画像；证据不足如实说明，不编造。"""
+    budget = min(60.0, _remaining(deadline))
+    try:
+        full = await resolve_full_cid(chat_id)
+        msgs, all_failed = await asyncio.wait_for(
+            _fetch_chat_msgs(full, "", 30), timeout=budget)
+    except TimeoutError:
+        return "群消息检索超时了，稍后再 @ 我试试 🙏"
+    except Exception as e:
+        print(f"[PROFILE][GROUP] 群消息检索失败: {type(e).__name__}: {e}")
+        return "群消息检索失败（接口异常或权限不足），群体画像暂不可用"
+    if all_failed:
+        return "群消息检索失败（接口异常或权限不足），群体画像暂不可用"
+    rows = _collect_group_chat_rows(msgs)
+    prefix = f"{display_name(sender, sender_id)}，"
+    if not rows:
+        return prefix + "本群近 30 天没有抽到可引用的发言，没有依据做群体画像，就不编了。"
+    flat = re.sub(r"\s+", "", "\n".join(r[2] for r in rows))
+    messages = "\n".join(f"[{ts}] {who}: {text}" for ts, who, text in rows)
+    try:
+        resp = await asyncio.wait_for(
+            ai_client.chat.completions.create(
+                model=AGNES_MODEL,
+                messages=[{"role": "system", "content": _GROUP_CHAT_PROFILE_SYSTEM},
+                          {"role": "user",
+                           "content": f"<request>{question}</request>\n<messages>\n{messages}\n</messages>"}],
+                temperature=0.2, max_tokens=800,
+            ), timeout=min(budget, 45.0))
+        obj = _parse_json_obj(str(resp.choices[0].message.content or ""))
+    except Exception as e:
+        print(f"[PROFILE][GROUP] 画像生成失败: {type(e).__name__}: {e}")
+        _note_model_error(e, chat_id)
+        return (f"⚠️ 生成群体画像时模型异常（{_model_error_brief(e)}），"
+                "这次没有生成，稍后再 @ 我一次试试 🙏")
+    traits = []
+    for item in ((obj or {}).get("traits") or [])[:5]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:24]
+        detail = str(item.get("detail") or "").strip()[:120]
+        quotes = []
+        for q in (item.get("evidence") or [])[:2]:
+            q = str(q or "").strip()[:200]
+            if q and re.sub(r"\s+", "", q) in flat:
+                quotes.append(q)
+        if name and detail and quotes:
+            traits.append((name, detail, quotes))
+    if not traits:
+        return (prefix + f"本群近 30 天抽到 {len(rows)} 条可引用发言，"
+                "没有足够证据支撑群体画像，先不编。")
+    blocks = []
+    for name, detail, quotes in traits:
+        evidence = "；".join(f"「{q}」" for q in quotes)
+        blocks.append(f"- {name}：{detail}\n  证据：{evidence}")
+    return (prefix + f"基于本群近 30 天聊天记录（抽样 {len(rows)} 条发言）：\n"
+            + "\n".join(blocks)
+            + "\n\n（只按群聊文字做群体行为观察，不是性格测评；样本有限。）")
+
+
 async def _answer_chat_grounded_creative(chat_id: str, sender: str, question: str,
                                          target: str, deadline: float | None,
                                          sender_id: str, admin: bool) -> str | None:
@@ -5778,6 +5803,10 @@ async def maybe_answer_casual_chat(chat_id: str, sender: str, question: str,
             return grounded
     if mode != CASUAL_MODE_PERSONA:
         return None
+    if persona_target_is_group(question, data):
+        _trace_set("persona_target", "group")
+        return await _answer_group_chat_profile(
+            chat_id, sender, question, deadline, sender_id)
     target = persona_target(question, data)
     if not target:
         return None
@@ -6029,8 +6058,9 @@ async def maybe_answer_chat_evidence(chat_id: str, sender: str,
     """429 降级：模型不可用时，群聊记录类问题直接返回原文证据（不概括、不编造）"""
     if not _needs_chat_evidence(question):
         return None
-    kw = _chat_query_keyword(question)
-    obs = await _tool_search_chat({"keyword": kw, "days": 7}, {"chat_id": chat_id})
+    need = chat_evidence_need(question)
+    obs = await _tool_search_chat({"keyword": need.target, "days": 7},
+                                  {"chat_id": chat_id})
     if "没有查到" in obs or "检索失败" in obs:
         return "没有查到相关消息记录（模型限流中，本次只做了原文检索，未做总结）。"
     if len(obs) > 1600:
@@ -6101,6 +6131,52 @@ async def maybe_answer_group_members_intent(
         return None
 
 
+async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
+                                 deadline: float | None = None,
+                                 sender_id: str = "",
+                                 slots: dict | None = None) -> str | None:
+    """管理员专用：按人 + 时间范围导出工作聊天记录。
+
+    DWS 取数、模型判工作相关性都在 work_chat_tools；本 handler 只做权限、
+    参数校验和超时说明，不自行用关键词判断工作内容。
+    """
+    if not is_admin(sender_id, sender):
+        return "工作聊天记录导出仅管理员可用。"
+    data = dict(slots or {})
+    person = str(data.get("person") or data.get("target_name")
+                 or data.get("target_ref") or data.get("target") or "").strip()
+    if person in ("我", "本人", "自己", "我的"):
+        person = display_name(sender, sender_id)
+    start = str(data.get("start") or "").strip()
+    end = str(data.get("end") or "").strip()
+    if not person or not start or not end:
+        return ("请给出要查的人和时间范围，例如："
+                "「导出 2026-12-01 18:30 到 23:59 张三的工作聊天记录」。")
+    # 只有日期时按本功能默认的下班后窗口补全；显式时间原样使用。
+    if len(start) <= 10:
+        start = f"{start} 18:30:00"
+    if len(end) <= 10:
+        end = f"{end} 23:59:59"
+    workdays_only = str(data.get("workdays") or "").strip().lower() in ("1", "true", "yes")
+    evening_only = str(data.get("evening_only") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        budget = min(240.0, max(60.0, _remaining(deadline)))
+        return await asyncio.wait_for(
+            collect_work_chat(person, start, end,
+                              workdays_only=workdays_only,
+                              evening_only=evening_only),
+            timeout=budget)
+    except TimeoutError:
+        return "聊天记录查询超时了，请缩小时间范围后重试。"
+    except ValueError as e:
+        return str(e)
+    except RuntimeError as e:
+        return str(e)
+    except Exception as e:
+        print(f"[WORK-CHAT] 查询失败: {type(e).__name__}: {e}")
+        return "聊天记录查询失败（接口异常或权限不足），这次没有拿到结果。"
+
+
 # 确定性意图 handler 的唯一注册表。
 # 谁有确定性能力只在这里声明一次：dispatch_intent、多任务子问题、覆盖补答都从这里取，
 # 不再各自维护一份子集——多任务子问题曾经因为没有查这张表而绕过全部 handler。
@@ -6115,6 +6191,7 @@ INTENT_ROUTES = {
     "relationship": ("RELATION", maybe_answer_relationship),
     "person_profile": ("PROFILE", maybe_answer_person_profile),
     "group_members": ("GROUP-MEMBERS", maybe_answer_group_members_intent),
+    "work_chat_export": ("WORK-CHAT", maybe_answer_work_chat),
 }
 
 # 覆盖补答只对「槽位驱动的事实型意图」重新取数；白名单唯一归属在 coverage.py。
@@ -6333,22 +6410,30 @@ async def handle_event(evt: dict, question: str):
         journal_reset_context(journal_tokens)
 
 
-_NEGATIVE_ANSWER_RE = re.compile(
-    r"查不到|没找到|没有找到|无法|不能提供|做不到|不方便|隐私|敏感数据|"
-    r"没有拿到可用的真实数据|不能凭空猜测|暂时没想好|处理超时|开小差|"
-    r"限流|额度|稍后再|来自缓存")
 _UNRELIABLE_INTENT_SOURCES = {"rule-fallback", "rate-limit"}
 
 
 def _should_cache_answer(answer: str, intent: dict | None) -> bool:
-    """只缓存可靠的正向答案；兜底/限流/拒答一律不固化，避免旧答案串到新问题。"""
-    if _NEGATIVE_ANSWER_RE.search(str(answer or "")):
+    """只缓存可信模型给出的正向答复；弃权/澄清/兜底一律不固化。
+
+    以前从答案文本里枚举「查不到/隐私/超时/限流」来猜负向——词表永远漏，
+    漏一次就把「查不到」固化进 FAQ，后续同问直接串错答案。现在只读意图层
+    的结构化状态：来源是否可信、是否弃权/澄清、next_action 是否 commit。
+    `answer` 参数保留只为调用方兼容，不再参与判断。
+    """
+    data = intent if isinstance(intent, dict) else {}
+    if str(data.get("source") or "") in _UNRELIABLE_INTENT_SOURCES:
         return False
-    return str((intent or {}).get("source") or "") not in _UNRELIABLE_INTENT_SOURCES
+    if data.get("abstain_kind") or str(data.get("intent") or "") == ABSTAIN_INTENT:
+        return False
+    if data.get("need_clarify") or data.get("clarify_question"):
+        return False
+    action = str(data.get("next_action") or "").strip().lower()
+    return action in ("", "commit")
 
 
 # 快路径门禁已迁至 agent_core/fast_path.py，仅消费结构化语义。
-_ROLEPLAY_COMPARE_RE = get_rule("roleplay_compare")
+_ROLEPLAY_COMPARE_RE = SemanticPattern("roleplay", ("yes",), min_score=0.55)
 
 _ROLEPLAY_ANSWER_SYSTEM = (
     "你在群聊里陪用户玩角色扮演类比。用户会问“你和某个机器人谁强，"
@@ -6415,7 +6500,7 @@ async def answer_roleplay_compare(question: str, deadline: float | None = None) 
     return text
 
 
-_OTHER_BOT_MODEL_RE = get_rule("other_bot_model")
+_OTHER_BOT_MODEL_RE = SemanticPattern("other_bot_model", ("yes",), min_score=0.55)
 _OTHER_BOT_MODEL_ANSWER = (
     "另一个机器人的具体模型配置属于它自己的内部信息，我这边查不到，也不替它编。"
     "想了解可以直接问它本人。")
@@ -7405,13 +7490,8 @@ async def _handle_event_impl(evt: dict, question: str):
                 policy_answer = str(policy_answer).rstrip() + "\n\n" + extra
         await reply_with_history(policy_answer, policy_tag or 'POLICY')
         return
-    # 复合指令（多动作）：模型判为执行类时，才按确定性拆解逐条执行。
-    if _model_allows_fast_path("compound", intent, decision.scope):
-        compound_answer = await maybe_handle_compound(
-            chat_id, sender, question, sender_id, deadline, admin)
-        if compound_answer:
-            await reply_with_history(compound_answer, 'COMPOUND')
-            return
+    # 复合指令统一走模型 multi_task/plan：不再保留独立的复合执行器，
+    # 避免绕过 coverage/compose 与第二诉求丢失。
     # 群成员比对（谁没发言）：模型判为 unspoken 时走确定性核对。
     if _model_allows_fast_path("unspoken", intent, decision.scope):
         unspoken_slots = (intent or {}).get("slots") if isinstance(intent, dict) else None
@@ -7432,7 +7512,7 @@ async def _handle_event_impl(evt: dict, question: str):
             return
     # Jenkins 日志/状态/构建：模型判为执行或通用类时走确定性网关。
     if _model_allows_fast_path("pipeline_log", intent, decision.scope):
-        log_answer = await maybe_answer_pipeline_log(question)
+        log_answer = await maybe_answer_pipeline_log(question, intent=intent)
         if log_answer:
             await reply_with_history(log_answer, 'JENKINS-LOG')
             return
@@ -8094,22 +8174,9 @@ async def _relevance_llm(prompt: str) -> str:
         raise
 
 
-# 「委派检索任务」判定：用户没 @ 我，但明确让我去查/找/搜某个东西。
-# 真人对朋友说「那你去查一下 X」会真的去查，这类消息不能当成纯社交闲聊接一句空话。
-# 宁可保守：必须同时有「动作意图」和「查询对象」才触发，避免把抱怨/调侃误判成检索。
-_LOOKUP_ACTION_RE = re.compile(
-    r"(去查|查一下|查查|帮我查|帮忙查|查询下|查询一下|查询|搜一下|搜搜|帮我搜|"
-    r"找一下|找找|帮我找|看看.{0,8}(数据|文档|资料|记录|绩效|报表)|"
-    r"查下|查一查|检索|帮我看|看下|看一下|甩一下|发我|发给我|给我|甩个|来一份|找出来)")
-_LOOKUP_TARGET_RE = re.compile(
-    r"(绩效|文档|资料|文件|数据|报表|记录|纪要|聊天|群消息|日程|审批|"
-    r"链接|蓝湖|谁|多少|名单|统计|总结|整理|哪一项|怎么样|"
-    r"天气|气温|预报|温度|下雨)")
-
-
+# 「委派检索 / 空承诺」判定：由示例语义相似度完成，不再枚举动作/对象词。
+# 真人对朋友说「那你去查一下 X」会真的去查；抱怨/调侃/夸奖不是检索任务。
 _PROACTIVE_RAW_RE = re.compile(r"对方原话[:：]\s*(.{1,200}?)(?=判断依据|决策理由|要求[:：]|$)")
-_PROMISE_RE = re.compile(
-    r"(我这就|这就帮你|这就查|马上给|稍等[,， ]*马上|等一下我|我马上|待会(?:儿)?给)")
 
 
 def extract_proactive_raw(question: str) -> str:
@@ -8119,25 +8186,27 @@ def extract_proactive_raw(question: str) -> str:
 
 
 def is_promise_reply(text: str) -> bool:
-    """「我这就查/稍等马上报」这类承诺：社交链路发了也不会执行，必须转真检索。"""
-    return bool(_PROMISE_RE.search(str(text or "")))
+    """「我这就查/稍等马上报」这类承诺：示例语义判别，不枚举承诺词。"""
+    return classify_semantic(str(text or ""), "promise", min_score=0.55,
+                             default="no").label == "yes"
 
 
 def is_delegated_lookup(message: str, signal: str = "") -> bool:
     """判断一条「涉及我」的消息是否为委派我去做事（检索/统计），而非纯社交接话。
 
-    signal 来自 relevance 层：question 表示直接问我事/求助，是强信号。
-    再叠加文本里的动作意图与查询对象做保守确认。
+    语义分类负责「像不像委派」；relevance 的 signal 只用于确认社交边界：
+    明确 insult/praise 的句子不因字面像检索就转去干活。
     """
     text = str(message or "").strip()
     if not text:
         return False
-    has_action = bool(_LOOKUP_ACTION_RE.search(text))
-    has_target = bool(_LOOKUP_TARGET_RE.search(text))
-    # question 信号 + 任意动作/对象线索即可；非 question 信号要求动作和对象同时命中
-    if signal == "question":
-        return has_action or has_target
-    return has_action and has_target
+    if signal in ("insult", "praise", "ack"):
+        # ack 也可能是「麻烦甩一下链接」这类真委派，不能一刀切；
+        # 只有明确的攻击/夸奖直接排除，其余交给语义分类。
+        if signal in ("insult", "praise"):
+            return False
+    return classify_semantic(text, "delegation", min_score=0.55,
+                             default="no").label == "yes"
 
 
 # 通用 @ 提及：@ 后跟名字/花名（中英文数字下划线点），到空白或标点结束。

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from agent_core.rules import get as get_rule
+from agent_core.semantic_labels import SemanticPattern
 from agent_core.tool_result import ToolResult
 
 _NAME_STOPWORDS = {
@@ -29,11 +29,10 @@ def _plausible_name(name: str) -> bool:
     return name not in _NAME_STOPWORDS and name not in {"我", "你", "他", "她", "TA", "ta", "谁"}
 
 
-QUESTION_RE = get_rule("mention_question")
-CORRECTION_RE = get_rule("chat_correction")
+QUESTION_RE = SemanticPattern("mention_question", ("yes",), min_score=0.55)
+CORRECTION_RE = SemanticPattern("chat_correction", ("yes",), min_score=0.55)
 
 _LINE_RE = re.compile(r"原文：(.+)$")
-_NAME_HINT_RE = re.compile(r"([\u4e00-\u9fa5]{2,4})(?=不是吗|先生|同学|老师|总|吧|呢)")
 
 
 def _member_names(roster_text: str) -> set[str]:
@@ -68,9 +67,19 @@ def _mentioned_names(text: str) -> list[str]:
     return found
 
 
-def extract_correction_hint(question: str) -> str:
-    match = _NAME_HINT_RE.search(str(question or ""))
-    return match.group(1) if match else ""
+def extract_correction_hint(question: str, slots: dict | None = None) -> str:
+    """纠错里补正的人名只读结构化槽位，不从原文猜名字。
+
+    之前用「X不是吗/先生/同学/老师/总/吧/呢」猜谁被纠正，既猜不准，
+    还可能把普通词当人名写进统计结论。结构化信号缺失时返回空，
+    排名完全以真实消息证据为准。
+    """
+    data = slots if isinstance(slots, dict) else {}
+    for key in ("target_ref", "target_name", "target", "person"):
+        value = str(data.get(key) or "").strip()
+        if 2 <= len(value) <= 20:
+            return value
+    return ""
 
 
 def render_outsider_ranking(roster_text: str, chat_text: str,

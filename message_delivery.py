@@ -117,6 +117,9 @@ def forget_scope(scope: str) -> None:
 
 
 MAX_CHUNK_CHARS = 6000  # 钉钉 markdown 单条别太长；按行切分，避免把表格行切断
+# 2026-12-14：钉钉个人私聊 textContent.text 上限 5120 字符（超限后端报
+# "Length of filed: 'textContent.text' cannot greater than 5120"），分片必须留余量。
+DM_MAX_CHUNK_CHARS = 4800
 
 
 def _split_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
@@ -225,14 +228,19 @@ async def _send_direct_chunk(text: str, chat_id: str) -> bool:
     # 回复本身以 / 开头会被私聊入口当成新命令（自触发），加一个不影响阅读的前缀
     if dm_entry.strip_command(text) is not None:
         text = f"回复：\n{text}"
+    # 长文本走 --body-stdin：命令行参数受 32K 上限且多行文本会被换行切割，
+    # stdin 最多支持 256 KiB，彻底规避传参破坏
     out = await run_dws(
         ["chat", "+messages-send", "--as", "user",
-         "--open-dingtalk-id", open_id, "--text", text, "--yes", "-f", "json"],
-        timeout=45,
+         "--open-dingtalk-id", open_id, "--text", "-", "--body-stdin",
+         "--yes", "-f", "json"],
+        timeout=45, stdin_text=text,
     )
     if re.search(r'"ok"\s*:\s*true', out):
         return True
-    print(f"[WARN] 私聊回复发送失败: {out[:200]}")
+    m = re.search(r'"message"\s*:\s*"([^"]+)"', out)
+    detail = m.group(1) if m else out[:200]
+    print(f"[WARN] 私聊回复发送失败: {detail}")
     return False
 
 
@@ -242,7 +250,7 @@ async def send_direct(chat_id: str, text: str) -> bool:
     if not text.strip():
         text = "（空回复）"
     ok_all = True
-    for idx, chunk in enumerate(_split_text(text)):
+    for idx, chunk in enumerate(_split_text(text, DM_MAX_CHUNK_CHARS)):
         if idx:
             chunk = f"（续）\n{chunk}"
         key = (f"dm|{chat_id}|{_SEND_SCOPE.get()}|"

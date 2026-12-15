@@ -11,12 +11,9 @@ import re
 from typing import Any
 from collections.abc import Awaitable, Callable
 
+from agent_core.planning.plan import is_self_dept_hint, mentions_self_dept
+
 _MENTION_RE = re.compile(r"@[^\s@]+")
-_SELF_DEPT_RE = re.compile(r"(我们|我的|本|当前|所在|这个|本人)\S{0,4}(部门|组)")
-_SELF_DEPT_WORDS = {
-    "我们部门", "我的部门", "本部门", "当前部门", "我们组", "我所在部门",
-    "本人部门", "这个部门", "我们部门里", "我们组里", "本组", "我的组",
-}
 
 # 只有这些意图才需要解析部门代词，避免普通闲聊多做一次通讯录查询
 DEPT_RELATED_INTENTS = {"dept_members", "role_members", "contact_info", "leader"}
@@ -35,11 +32,6 @@ def permission_denied(observation: str) -> bool:
 
 def strip_mentions(text: str) -> str:
     return _MENTION_RE.sub(" ", str(text or "")).strip()
-
-
-def is_self_dept_hint(dept: str) -> bool:
-    d = str(dept or "").strip()
-    return d in _SELF_DEPT_WORDS or bool(_SELF_DEPT_RE.fullmatch(d))
 
 
 async def normalize_slots(
@@ -61,7 +53,7 @@ async def normalize_slots(
     if name and name not in (question or ""):
         out.pop("target_name", None)
     dept = str(out.get("dept") or "").strip()
-    hinted = is_self_dept_hint(dept) or bool(_SELF_DEPT_RE.search(question or ""))
+    hinted = is_self_dept_hint(dept) or mentions_self_dept(question or "")
     if not hinted or (intent_label and intent_label not in DEPT_RELATED_INTENTS and not dept):
         return out
     real = (await asker_dept()) or ""

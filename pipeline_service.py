@@ -11,6 +11,7 @@ import urllib.parse
 from agent_intent import (
     _ask_text,
 )
+from agent_core.semantic_labels import classify
 from message_delivery import (
     send_reply,
 )
@@ -307,21 +308,33 @@ async def _jenkins_build_cause(build_url: str) -> str:
 
 JENKINS_BUILD_URL_RE = re.compile(
     r"https?://[^\s]*?/job/[^/\s]+/\d+/?(?:console/?)?", re.I)
-JENKINS_LOG_CUE_RE = re.compile(r"(日志|控制台|失败原因|为什么失败|为啥失败|报错|排[它他])", re.I)
+# 构建排障：模型已给出 build_troubleshoot/jenkins_log 时直接采信；
+# 只有在模型只给 action/general 时，才用示例语义相似度兜底。
+# 不再枚举「日志/控制台/报错/为什么失败」——换种说法就漏，是典型假智能。
+_BUILD_LOG_INTENTS = frozenset({"build_troubleshoot", "jenkins_log"})
 
 
-def _is_log_question(question: str) -> bool:
-    ask = _ask_text(question)
-    return bool(JENKINS_LOG_CUE_RE.search(ask)
-                and re.search(r"(构建|流水线|部署|jenkins|test\s*环境)", ask, re.I))
+def _is_log_question(question: str, intent: dict | None = None) -> bool:
+    data = intent if isinstance(intent, dict) else {}
+    name = str(data.get("intent") or "").strip()
+    slots = data.get("slots") if isinstance(data.get("slots"), dict) else {}
+    if name == "build" and str(slots.get("action") or "").strip().lower() == "log":
+        return True
+    if name in _BUILD_LOG_INTENTS:
+        return True
+    if name and name not in ("action", "general", "build"):
+        return False
+    return classify(_ask_text(question), "build_log", min_score=0.55,
+                    default="no").label == "yes"
 
 
-async def maybe_answer_pipeline_log(question: str) -> str | None:
+async def maybe_answer_pipeline_log(question: str,
+                                    intent: dict | None = None) -> str | None:
     """贴 Jenkins 链接或问「为什么失败/看下日志」：确定性读取控制台日志，避免模型编造"""
     if not JENKINS_ENABLED:
         return None
     m = JENKINS_BUILD_URL_RE.search(question or "")
-    if not m and not _is_log_question(question):
+    if not m and not _is_log_question(question, intent):
         return None
     ref = m.group(0) if m else ""
     print(f"[JENKINS] 读取控制台日志: {ref or '最近一次'}")

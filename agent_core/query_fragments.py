@@ -21,29 +21,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-# 岗位词表：先复合词（长），再单词（短）。顺序很重要——「产品经理」必须先于
-# 「产品」「经理」被尝试，否则会被切成半个词，映射到错误的查询条件。
-ROLE_COMPOUND = (
-    "部门经理", "部门主管", "区域经理", "产品经理", "项目经理",
-    "技术经理", "人事经理", "财务经理", "销售经理",
-    "前端工程师", "后端工程师", "全栈工程师", "测试工程师", "运维工程师",
-    "算法工程师", "数据分析师", "数据工程师", "UI设计师", "视觉设计师",
-    "运营专员", "客服专员", "行政专员", "人事专员", "招聘专员", "产品设计师",
-)
-ROLE_WORDS = (
-    "HRBP", "HR", "CEO", "CTO", "CFO", "COO", "CPO",
-    "董事长", "副董事长", "总裁", "副总裁", "总经理", "副总经理",
-    "总监", "经理", "主管", "负责人", "组长", "队长",
-    "工程师", "专员", "助理", "顾问", "设计师", "会计", "出纳",
-    "法务", "运维", "分析师", "研究员", "架构师",
-    "前端", "后端", "全栈", "开发", "测试", "运营", "产品", "设计",
-    "销售", "市场", "人事", "财务", "客服", "行政", "采购", "商务",
-)
-_ROLE_ALT = "|".join(sorted(set(ROLE_COMPOUND) | set(ROLE_WORDS), key=len, reverse=True))
-# 岗位片段：允许「高级/资深/初级/首席/实习/副」等修饰，但取词时保留核心词
-_ROLE_RE = re.compile(r"((?:高级|资深|初级|中级|首席|执行|实习|副)?\s*(?:" + _ROLE_ALT + r"))")
+from agent_core.planning.plan import self_dept_span
 
-_SELF_DEPT_RE = re.compile(r"(?:我们|咱们|本|我所在|我所在的|本人)\s*的?\s*(?:部门|组)")
+# 岗位不再维护词表：先由模型 slots.role 给出；规则层兜底只在
+# 「部门/性别/询问形态」都挖掉后，把剩余的名词片段作为岗位候选。
+# 这样新增岗位（新工种、英文岗位、口语简称）不需要改代码。
+_ROLE_RESIDUE_RE = re.compile(
+    r"[A-Za-z\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5/·]{1,19}")
+# 组织/范围词不是岗位名；去掉后剩下的才是岗位片段。
+_ORG_NOISE_RE = re.compile(
+    r"(?:全?公司|集团|全集团|全企业|总部|咱们|我们|本人|全员|全部|所有|当前|本群|群里)")
+_ROLE_DEPT_SUFFIX_RE = re.compile(r"(?:部|部门|中心|组|科|室)$")
+
 # 具名部门：以 部/部门/中心/组/科/室 结尾，长度 2-40，不吞前面的动词
 _NAMED_DEPT_RE = re.compile(
     r"([\u4e00-\u9fa5A-Za-z0-9·（）()\-_/]{2,40}?(?:部|部门|中心|组|科|室))")
@@ -136,7 +125,7 @@ def extract_fragments(question: str) -> QueryFragments:
     # 1) 部门：先认代词（我们部门/本组），再认具名（运维组/数据信息中心）
     dept = ""
     dept_is_self = False
-    m = _SELF_DEPT_RE.search(raw)
+    m = self_dept_span(raw)
     if m:
         dept, dept_is_self = m.group(0).strip(), True
         push(m.start(), m.end(), dept)
@@ -184,15 +173,21 @@ def extract_fragments(question: str) -> QueryFragments:
         time_text = m.group(1)
         push(m.start(), m.end(), time_text)
 
-    # 5) 岗位：在剩余文本里找职词（性别/部门/询问已挖掉，避免「女运维」整体当岗位）
+    # 5) 岗位：性别/部门/询问都挖掉后，剩余名词片段即岗位候选。
+    # 不再依赖岗位词表；部门名（部/中心/组）不当作岗位。
     role = ""
-    m = _ROLE_RE.search(_blank(raw, spans))
-    if m:
-        role = m.group(1).strip()
-        # 修饰词与职词之间可能隔着已被挖空的位置，真实起点要跳过前导空白，
-        # 否则会与相邻的性别片段重叠而被丢弃。
-        lead = len(m.group(1)) - len(m.group(1).lstrip())
-        push(m.start() + lead, m.end(), role)
+    if ask_shape:
+        residue = _blank(raw, spans)
+        residue = _ORG_NOISE_RE.sub(" ", residue)
+        candidates = [re.sub(r"^(?:有|是|的)+|(?:有|是|的)+$", "", token.strip())
+                      for token in _ROLE_RESIDUE_RE.findall(residue)]
+        candidates = [token for token in candidates
+                      if len(token) >= 2 and not _ROLE_DEPT_SUFFIX_RE.search(token)]
+        if candidates:
+            role = max(candidates, key=len)
+            start = raw.find(role)
+            if start >= 0:
+                push(start, start + len(role), role)
 
     ordered = tuple(text for _, text in sorted(got))
     return QueryFragments(

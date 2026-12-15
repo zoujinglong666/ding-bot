@@ -96,15 +96,22 @@ async def _cancel_task(task) -> None:
         await task
 
 
-async def run_dws(args: list[str], timeout: int = 60) -> str:
-    """执行 dws 命令，返回 stdout 文本（stdout 为空时回退 stderr 里的结构化错误）；超时/取消均回收进程"""
+async def run_dws(args: list[str], timeout: int = 60, stdin_text: str | None = None) -> str:
+    """执行 dws 命令，返回 stdout 文本（stdout 为空时回退 stderr 里的结构化错误）；超时/取消均回收进程
+
+    stdin_text 非空时写入子进程 stdin（配合 dws --body-stdin 使用）：
+    长文本走 Windows 命令行参数会被 32K 上限和换行符切割破坏，必须走 stdin。
+    """
     proc = await asyncio.create_subprocess_exec(
         *find_dws(), *args,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        stdin=asyncio.subprocess.PIPE if stdin_text is not None else None,
         creationflags=NO_WINDOW_FLAGS,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        input_bytes = stdin_text.encode("utf-8") if stdin_text is not None else None
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(input=input_bytes), timeout=timeout)
     except TimeoutError:
         await _kill_proc(proc)
         return ""

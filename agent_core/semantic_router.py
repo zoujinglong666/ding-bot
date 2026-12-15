@@ -31,7 +31,10 @@ from collections import OrderedDict
 
 from agent_core import embeddings
 from agent_core.intent_exemplars import INTENT_EXEMPLARS
-from agent_core.intent_layer import has_external_scope
+from agent_core.intent_layer import (
+    has_external_scope, has_named_dept_scope, question_explicit_scope,
+)
+from agent_core.semantic_labels import classify as classify_semantic
 
 _TOKEN_RE = re.compile(r"[\u4e00-\u9fa5A-Za-z0-9]+")
 
@@ -152,21 +155,12 @@ def agreement_eligible(vr: dict | None) -> bool:
 # ---- 安全门禁（不是语义猜测）----
 # 相似度分不清「群里谁发言最多」和「全集团谁发言最多」，但后者若被放行，
 # 工具只会按本群统计，会给出错误答案——这类错误必须由门禁拦掉。
-_ORG_SCOPE_MARKERS = ("全集团", "集团", "全公司", "整个公司", "全员", "全企业", "总部")
+# 范围口径唯一来源：agent_core.intent_layer.question_explicit_scope。
 _GROUP_SCOPED_INTENTS = frozenset({
     "speaker_stats", "unspoken", "group_members", "redpacket",
 })
-# whole_org 是全集团口径；问某部门/团队人数是另一个意图（工具也不同）
-_DEPT_SCOPE_MARKERS = ("研发中心", "研发部", "事业部", "部门", "中心",
-                       "小组", "团队", "组里")
-_NEGATION_MARKERS = ("没", "未", "不", "无")
-_EXTREME_MARKERS = ("最多", "最活跃", "最", "排名", "第一")
-_POLARITY_INTENTS = frozenset({"speaker_stats", "unspoken"})
-# 高管/管理层名单属于未授权内部信息，不能因为含「公司」就按 whole_org 放行。
-_SENSITIVE_ROLE_MARKERS = ("高管", "管理层", "领导层", "全部列出", "全部列出来")
-# 指代类问题没有上下文时向量层无法消解，必须弃权交给 LLM（否则会把
-# 「他们的联系方式」当成某个具体人的联系方式查错人）。
-_REFERENCE_MARKERS = ("他们", "她们", "上面", "刚才", "这几位", "那几位", "这些", "那些")
+# 极性相反的意图：向量 top1/top2 咬得很近时，谁都不该直接放行。
+_POLARITY_PAIRS = (frozenset({"speaker_stats", "unspoken"}),)
 
 _VEC_LOCK = threading.Lock()
 _EX_VECS: dict[str, list[tuple[str, tuple[float, ...]]]] | None = None
@@ -196,23 +190,24 @@ def normalize_question(question: str) -> str:
 
 
 def has_org_scope(question: str) -> bool:
-    q = normalize_question(question)
-    return any(marker in q for marker in _ORG_SCOPE_MARKERS)
+    return question_explicit_scope(question) == "org"
 
 
 def guard_reason(question: str, intent: str) -> str:
     """返回命中的门禁名；未命中返回空串。"""
     q = normalize_question(question)
-    if intent in _GROUP_SCOPED_INTENTS and any(m in q for m in _ORG_SCOPE_MARKERS):
+    explicit = question_explicit_scope(q)
+    if intent in _GROUP_SCOPED_INTENTS and explicit == "org":
         return "scope_conflict"
-    if intent == "whole_org" and any(m in q for m in _DEPT_SCOPE_MARKERS):
+    if intent == "whole_org" and (explicit == "dept" or has_named_dept_scope(q)):
         return "dept_conflict"
-    if intent == "whole_org" and any(m in q for m in _SENSITIVE_ROLE_MARKERS):
+    if intent == "whole_org" and classify_semantic(
+            q, "sensitive_role_scope", min_score=0.6,
+            default="no").label == "yes":
         return "sensitive_role"
-    if intent in _POLARITY_INTENTS and any(n in q for n in _NEGATION_MARKERS) \
-            and any(e in q for e in _EXTREME_MARKERS):
-        return "ambiguous"
-    if intent in EXPANDED_ROUTE_INTENTS and any(m in q for m in _REFERENCE_MARKERS):
+    if intent in EXPANDED_ROUTE_INTENTS and classify_semantic(
+            q, "unresolved_reference", min_score=0.6,
+            default="no").label == "yes":
         return "unresolved_reference"
     # 开放话题（新闻/天气/股价等）必须留给意图模型裁决并调用 search_web；
     # 内部统计例句里的「今天」等高频词不能把这类问题抢进确定性路径。
@@ -239,6 +234,13 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
+def _polarity_ambiguous(intent: str, second: str, margin: float,
+                        limit: float = 0.03) -> bool:
+    """两个极性相反的意图分数咬得太近：不猜，交回模型。"""
+    pair = frozenset({str(intent or ""), str(second or "")})
+    return margin < limit and pair in _POLARITY_PAIRS
+
+
 def similarity(a: str, b: str) -> float:
     """0~1 相似度：2-gram 为主（更贴近语义），1-gram 兜底短句。"""
     ua, ba = _grams(a)
@@ -261,6 +263,7 @@ def _ngram_route(q: str, accept: float, margin_min: float) -> dict:
                 "candidates": [], "matched_example": "", "reason": "no_examples"}
     scored.sort(key=lambda x: -x[1])
     top_intent, top_score, top_ex = scored[0]
+    second_intent = scored[1][0] if len(scored) > 1 else ""
     second = scored[1][1] if len(scored) > 1 else 0.0
     margin = top_score - second
     accept_i = _threshold(top_intent, accept, EXPANDED_ACCEPT)
@@ -275,6 +278,9 @@ def _ngram_route(q: str, accept: float, margin_min: float) -> dict:
     elif guard:
         accepted = False
         reason = guard
+    elif _polarity_ambiguous(top_intent, second_intent, margin, 0.08):
+        accepted = False
+        reason = "ambiguous"
     else:
         reason = "accepted"
     return {"intent": top_intent, "score": round(top_score, 4),
@@ -349,6 +355,9 @@ def _embed_route(q: str) -> dict | None:
     guard = guard_reason(q, top)
     if guard:
         return {**result, "accepted": False, "reason": guard}
+    second_intent = candidates[1]["intent"] if len(candidates) > 1 else ""
+    if _polarity_ambiguous(top, second_intent, margin, 0.03):
+        return {**result, "accepted": False, "reason": "ambiguous"}
     if top not in SAFE_ROUTE_INTENTS:
         return {**result, "accepted": False, "reason": "not_whitelisted"}
     if top_score < accept_i:

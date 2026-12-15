@@ -15,7 +15,7 @@ from typing import Any
 
 from agent_core.casual_chat import (
     CASUAL_MODES, CASUAL_MODE_PERSONA, as_slots_dict,
-    detect_casual_mode, persona_target,
+    detect_casual_mode, persona_target, persona_target_is_group,
 )
 
 INTENT_CONTRACT_VERSION = "2026-12-08.1"
@@ -60,6 +60,18 @@ INTENT_DEFINITIONS: dict[str, dict[str, Any]] = {
         "allowed_modes": {"answer", "execute"},
         "risk": "low",
         "priority": True,
+    },
+    "work_chat_export": {
+        "description": "管理员按指定人和时间范围导出工作相关聊天记录",
+        "positive_examples": [
+            "导出 2026-12-01 18:30 以后张三的工作聊天记录",
+            "列出工作日 18:30 以后我和李四的工作消息",
+        ],
+        "negative_examples": ["今天谁发言最多", "查一下张三的职位"],
+        "required_slots": ["person", "start", "end"],
+        "allowed_modes": {"answer", "execute"},
+        "risk": "medium",
+        "priority": False,
     },
     "document_send": {
         "description": "查找文档并将链接交付到当前会话，区别于只搜索不发送",
@@ -133,13 +145,15 @@ def infer_missing_slots(intent: str, slots: dict[str, Any] | None,
     # 2026-12-08：闲聊域的“人物画像”子模式需要具体人名，但吐槽/寒暄不需要。
     # 原因：把所有 chitchat 都要求人名会让「今天好累」也被追问。
     if intent == "chitchat" and detect_casual_mode(q, slots) == CASUAL_MODE_PERSONA:
-        if not persona_target(q, slots):
+        if not persona_target(q, slots) and not persona_target_is_group(q, slots):
             missing.append("target_ref")
     for slot in definition.get("required_slots") or []:
         value = slots.get(slot)
         aliases = [slot]
         if slot == "target_ref":
             aliases += ["target", "target_name", "person"]
+        if slot == "person":
+            aliases += ["target_name", "target_ref", "target"]
         if slot == "doc":
             aliases += ["doc_query", "document", "keyword", "topic"]
         if slot == "target":

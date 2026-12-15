@@ -21,9 +21,7 @@ from dws_client import (
 from office_tools import (
     _dws_error_text,
 )
-from tool_evidence import (
-    _DM_ROLE_RE, COUNTING_QUERY_RE, chat_evidence_need,
-)
+from tool_evidence import _DM_ROLE_RE, chat_evidence_need
 
 
 INPUT_MAX_LEN = int(os.getenv("INPUT_MAX_LEN", "2000"))
@@ -131,8 +129,7 @@ async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
     return (ranked + tail)[:max(1, min(int(limit or 30), 60))], False
 
 
-# 计数口径唯一来源在 tool_evidence.chat_evidence_need；这里只保留旧名兼容引用。
-_COUNTING_QUERY_RE = COUNTING_QUERY_RE
+# 计数口径唯一来源在 tool_evidence.chat_evidence_need。
 # 机器人识别统一走 agent_core.bot_identity：从 DWS 群成员分桶 + 消息元数据
 # 自动识别，不再在代码里写死 bot 名字。
 
