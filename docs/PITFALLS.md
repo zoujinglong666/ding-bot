@@ -1305,14 +1305,17 @@ prompt 的「仅管理员」文案。
 
 ### 修法
 - `_is_mention_all(intent, question)`：只读结构化 `slots.action == 'mention_all'`，不靠问法正则；
-- `_mention_all_text(members)`：纯函数，用成员真实昵称构造「各位注意：@邹京龙 @赖福彬 …」；
-- `_do_mention_all`：取群成员 → 构造正文 → 经 `send_reply` 出站（真 at 转换把 @名字 全员转真 at）→
-  成功后写历史；失败如实说明，不回空话；
-- 主链在 clarify 之后按 action 意图接入（确认后再执行，第一轮仍弹确认卡）。
+- `_mention_all_text(members, message='')`：纯函数，用成员真实昵称构造「正文 + @邹京龙 @赖福彬 …」
+  （2026-12-15 追加：`message` 来自模型槽位 `slots.message`，不再只会发「各位注意」）；
+- `mention_all` 注册为写工具（`requires_confirmation`）：意图分支只负责取结构化槽位并调用它，
+  由 `_run_tool_impl` 统一挂起；用户回「确认」后 `maybe_handle_pending_action` 用 `confirmed=True`
+  重放，再经 `send_reply` 出站（真 at 转换把 @名字 全员转真 at）；
+- 模型对写操作自己输出的「确认要…吗」不再原样发出（见坑 20 修法五）。
 
 ### 黄金用例
-`mention_all_message`：构造文本含所有成员 @名（`all_at=True`），经出站转真 at 覆盖全员
-（`all_real=True`）。
+- `mention_all_message`：构造文本含所有成员 @名（`all_at=True`），经出站转真 at 覆盖全员
+  （`all_real=True`）；
+- `pending_write_mention_all`：先挂起、确认后发送且带正文与全员 @，连点两次「确认」不重复发送。
 
 ### 边界情形
 - 群成员读失败 → 如实说明，不回「正在执行」空话；
@@ -1644,6 +1647,24 @@ return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
 
 为什么不做成「意图模型判断要不要执行」：写操作的安全性不能依赖模型本轮的心情；能不能发
 必须由「有没有挂起项 + 是不是本人 + 有没有确认」三个确定事实决定。
+
+### 修法五（2026-12-15 追加）：可执行动作的「确认」不得由模型代言
+
+同一 invariant 的第二个入口：模型对**已可执行**的写动作主动输出
+`mode=clarify`，`clarify_question="确认要在当前群艾特所有人并发送“新年快乐”吗？"`。
+`decide_gate` 判 clarify 后，主链把这句模型话术原样发出——用户回「确认」时，
+`pending_action.load` 里什么都没有，只能答「现在没有待确认的操作」。
+
+修法（判断上移，不再在 mention_all 里单独兜底）：
+
+| 环节 | 归属点 | 做法 |
+|---|---|---|
+| 「这是缺槽位还是在问确认」 | `reply_bot._clarify_is_executable` | 缺槽位仍澄清；动作槽位已具体（`mention_all` 或 `_intent_actionable`）则跳过模型澄清，交给执行器 |
+| 「确认要发什么」 | `pending_action.confirm_question` | 由挂起记录生成，模型不再有发言权 |
+| 「艾特全群怎么执行」 | `TOOL_REGISTRY["mention_all"]` | 注册为写工具并声明 `requires_confirmation`；执行器统一挂起/重放，退出 `_do_mention_all` 直发旁路 |
+
+一句话：**澄清可以是模型写的；确认问句不行。** 确认问句必须来自一个已落库的待执行动作，
+否则用户回「确认」时无处落地。
 
 ### 待迁移（本次不做，已记录）
 - `leave_flow` 的草稿确认（「确认提交」）与 `zentao_flow` 的两步确认是各自的历史实现，

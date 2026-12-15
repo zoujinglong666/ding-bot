@@ -1502,8 +1502,10 @@ def audit_write(name: str, args: dict, ctx: dict, verdict: dict) -> None:
         "ok": bool(verdict.get("ok")),
         "reason": str(verdict.get("reason") or ""),
     }
-    if name in ("send_dm", "send_group_message"):
-        text = str((args or {}).get("text") or (args or {}).get("markdown") or "")
+    if name in ("send_dm", "send_group_message", "mention_all"):
+        text = str((args or {}).get("text")
+                   or (args or {}).get("markdown")
+                   or (args or {}).get("message") or "")
         rec["content_len"] = len(text)
         rec["content_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         rec["recipient"] = str((args or {}).get("name") or (args or {}).get("to") or "")
@@ -1797,6 +1799,32 @@ async def _tool_run_calculation(args: dict, ctx: dict) -> str:
         return f"计算失败：{type(exc).__name__}: {exc}"
 
 
+async def _tool_mention_all(args: dict, ctx: dict) -> str:
+    """在当前群艾特全体成员，可附带一句正文；走统一出站通道（真 at 转换）。
+
+    这是写操作：契约声明 `requires_confirmation`，模型/确定性分支调用时只挂起，
+    用户回「确认」后由 `maybe_handle_pending_action` 重放本函数。
+    """
+    chat_id = str(ctx.get("chat_id") or "")
+    if not chat_id:
+        return "无法获取当前群 ID，艾特全群暂不可用"
+    print("[AT] 艾特全群：读取群成员")
+    try:
+        full = await resolve_full_cid(chat_id)
+        _ci, users, _bots, ok = await _group_roster(full)
+    except Exception as e:
+        print(f"[AT] 艾特全群成员读取失败: {e}")
+        users, ok = [], False
+    if not ok or not users:
+        return "群成员查询失败，暂时没法艾特大家，请稍后再试"
+    text = _mention_all_text(users, str(args.get("message") or ""))
+    if not text:
+        return "没读到可艾特的群成员，请稍后再试"
+    if not await send_reply(chat_id, text):
+        return "消息发送失败，艾特没成功，请稍后再试"
+    return f"已在本群艾特全体成员（共 {len(users)} 人）"
+
+
 # ---------- 工具注册表（PRD §5.6：名称/参数schema/封装/质检/缓存策略） ----------
 
 TOOL_REGISTRY: dict[str, dict] = {
@@ -1944,6 +1972,14 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "basis": {"required": False, "type": "dict"},
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_send_group_message,
+        "cache": None,
+        "requires_confirmation": True,
+    },
+    "mention_all": {
+        "desc": "在当前群艾特全体成员；message 为要一并发送的正文（可空）",
+        "params": {"message": {"required": False, "type": "str"},
+                   "dry_run": {"required": False, "type": "int"}},
+        "run": _tool_mention_all,
         "cache": None,
         "requires_confirmation": True,
     },
@@ -2183,7 +2219,7 @@ async def run_tool_structured(name: str, raw_args, ctx: dict,
 # ==================== 写操作网关（Phase 1） ====================
 # 初始计划只允许读操作；所有写操作必须经 validate_write_action 放行（fail-closed）
 WRITE_TOOLS = {
-    "send_dm", "send_group_message", "trigger_build", "create_todo",
+    "send_dm", "send_group_message", "mention_all", "trigger_build", "create_todo",
     "create_calendar_event", "set_reminder", "handle_approval",
     "submit_leave", "memory_save",
 }
@@ -7636,21 +7672,27 @@ async def _handle_event_impl(evt: dict, question: str):
              f"missing={intent.get('missingSlots') or []} decision={gate}")
         if gate == "clarify":
             missing = intent.get("missingSlots") or []
-            labels = {"leave_type": "请假类型", "start": "开始时间", "end": "结束时间",
-                      "target_ref": "具体人名", "doc": "文档名称/关键词",
-                      "target": "发送目标"}
-            parts = [labels.get(x, x) for x in missing]
-            text = str(intent.get("clarify_question") or "").strip()
-            if not text:
-                text = ("请补充：" + "、".join(parts)) if parts else "能再说明一下你的具体需求吗？"
-            answer = f"{display_name(sender, sender_id)}，{text}"
-            await compose_turn(
-                Turn(chat_id, sender, sender_id, question, answer, "INTENT-GATE"),
-                send=send_reply, record=record_history,
-                notice=_with_model_error_notice,
-                safe_log=_safe_log_text, display_name=display_name)
-            print(f"[REPLY][INTENT-GATE] -> {sender}")
-            return
+            # 动作已具体（如 action=mention_all）时，模型的 clarify 实际是在问
+            # 「确认要执行吗」。确认必须由 pending_action 挂起后生成，不能让模型
+            # 这句话直接发出去，否则用户回「确认」时没有动作可续（I6）。
+            if not missing and _clarify_is_executable(intent, question):
+                print("[INTENT-GATE] 动作已可执行，跳过模型澄清，交给写操作挂起/执行")
+            else:
+                labels = {"leave_type": "请假类型", "start": "开始时间", "end": "结束时间",
+                          "target_ref": "具体人名", "doc": "文档名称/关键词",
+                          "target": "发送目标"}
+                parts = [labels.get(x, x) for x in missing]
+                text = str(intent.get("clarify_question") or "").strip()
+                if not text:
+                    text = ("请补充：" + "、".join(parts)) if parts else "能再说明一下你的具体需求吗？"
+                answer = f"{display_name(sender, sender_id)}，{text}"
+                await compose_turn(
+                    Turn(chat_id, sender, sender_id, question, answer, "INTENT-GATE"),
+                    send=send_reply, record=record_history,
+                    notice=_with_model_error_notice,
+                    safe_log=_safe_log_text, display_name=display_name)
+                print(f"[REPLY][INTENT-GATE] -> {sender}")
+                return
         if gate == "reject":
             answer = f"{display_name(sender, sender_id)}，这个请求我不能执行。"
             await compose_turn(
@@ -7676,8 +7718,9 @@ async def _handle_event_impl(evt: dict, question: str):
             return
     # 点选卡片回灌的消息已经回答过一次澄清，任何层都不能再挂同一张卡，
     # 否则「收到你的选择…我继续处理～」之后立刻又问一遍，形成死循环。
-    # 字面已可执行（有 plan+关键槽位）时同样跳过所有澄清层。
-    clarify_answered = bool(evt.get("_skip_clarify")) or _intent_actionable(intent, question)
+    # 字面已可执行（有 plan+关键槽位，或结构化动作如 mention_all）时同样跳过所有澄清层。
+    clarify_answered = (bool(evt.get("_skip_clarify"))
+                        or _clarify_is_executable(intent, question))
     if (not clarify_answered and calib["should_clarify"]
             and len(calib["candidates"]) >= 2
             and await route_clarify_flow(evt, question, calib["candidates"],
@@ -7689,11 +7732,20 @@ async def _handle_event_impl(evt: dict, question: str):
             clarify = f"{display_name(sender, sender_id)}，{clarify_question}"
             await reply_with_history(clarify, "CLARIFY")
             return
-    # 艾特全群：模型判成 action/mention_all，必须真的构造全员@消息并发送，
-    # 不能只回一句「正在执行」空话（2026-12-14 事故）。
+    # 艾特全群：模型判成 action/mention_all，必须真的构造全员@消息；
+    # 这是写操作，统一经写网关挂起，用户回「确认」后再发（I6）。
     if _is_mention_all(intent, question):
-        if await _do_mention_all(chat_id, sender, sender_id):
-            return
+        slots = intent.get("slots") if isinstance(intent.get("slots"), dict) else {}
+        tool_ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+                    "question": question, "evidence": [], "intent_decision": intent}
+        text, struct = await run_tool_structured(
+            "mention_all", {"message": str(slots.get("message") or "").strip()},
+            tool_ctx)
+        answer = str((struct or {}).get("raw") or text or "").strip()
+        if answer.startswith(TOOL_GUARD_PREFIX):
+            answer = answer[len(TOOL_GUARD_PREFIX):].strip()
+        await reply_with_history(answer or "艾特全群未能执行，请稍后再试", "AT-ALL")
+        return
     # 多问题：Plan-and-Solve，拆成子任务逐个处理，最后按原顺序汇总。
     if intent.get("intent") == "multi_task" and await maybe_answer_multi_task(
             chat_id, sender, sender_id, question, intent, deadline, admin):
@@ -9075,47 +9127,20 @@ def _is_mention_all(intent: dict, question: str) -> bool:
     return action == "mention_all"
 
 
-async def _do_mention_all(chat_id: str, sender: str, sender_id: str) -> bool:
-    """取群成员 → 构造全员@正文 → 经出站真at通道发送；失败如实说明。"""
-    if not chat_id:
+def _clarify_is_executable(intent: dict, question: str) -> bool:
+    """clarify 决策是否应让位给执行器：动作已具体到只差一句「确认」。
+
+    模型对写操作常自己问「确认要…吗」（mode=clarify）。这不是缺槽位，而是写确认；
+    确认问句只能由 `pending_action` 生成并挂起。若把模型这句话原样发出，用户回
+    「确认」时系统里没有动作可续（2026-12-15 艾特全群事故）。
+    """
+    if not isinstance(intent, dict):
         return False
-    print("[AT] 艾特全群：读取群成员")
-    try:
-        full = await resolve_full_cid(chat_id)
-        _ci, users, _bots, ok = await _group_roster(full)
-    except Exception as e:
-        print(f"[AT] 艾特全群成员读取失败: {e}")
-        users, ok = [], False
-    failure = ""
-    if not ok or not users:
-        failure = "群成员查询失败，暂时没法艾特大家，请稍后再试 🙂"
-    else:
-        text = _mention_all_text(users)
-        if not text:
-            failure = "没读到可艾特的群成员，请稍后再试 🙂"
-    if failure:
-        await send_reply(chat_id, failure)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：艾特群里每个人",
-                       failure, sender)
-        print(f"[REPLY][AT-ALL] {failure[:20]}")
-        return True
-    # 出站 send_reply 会把 @名字 转成钉钉真 at；记录只写这次投递
-    sent = await send_reply(chat_id, text)
-    if sent:
-        record_history(chat_id,
-                       f"{display_name(sender, sender_id)} 问：艾特群里每个人",
-                       text, sender)
-        print(f"[REPLY][AT-ALL] {len(users)} 人 -> 成功")
-    else:
-        fail2 = "消息发送失败，艾特没成功，请稍后再试 🙂"
-        await send_reply(chat_id, fail2)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：艾特群里每个人",
-                       fail2, sender)
-    return True
+    return _is_mention_all(intent, question) or _intent_actionable(intent, question)
 
 
-def _mention_all_text(members: list[dict]) -> str:
-    """构造「艾特全群」正文：只用成员真实昵称/姓名，逐个 @，交给出站转真 at。"""
+def _mention_all_text(members: list[dict], message: str = "") -> str:
+    """构造「艾特全群」正文：正文在前、真实昵称 @ 在后，交给出站转真 at。"""
     names = []
     for m in members or []:
         if not isinstance(m, dict):
@@ -9125,7 +9150,9 @@ def _mention_all_text(members: list[dict]) -> str:
             names.append(name)
     if not names:
         return ""
-    return "各位注意：" + " ".join(f"@{n}" for n in names)
+    ats = " ".join(f"@{n}" for n in names)
+    body = str(message or "").strip()
+    return f"{body}\n{ats}" if body else f"各位注意：{ats}"
 
 
 async def _at_members_provider(chat_id: str) -> list[dict]:

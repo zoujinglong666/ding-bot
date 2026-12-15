@@ -301,6 +301,51 @@ def _pending_write_cancel_actual() -> str:
 
 # ---------------------------------------------------------------- 打卡定时提醒
 
+def _pending_write_mention_all_actual() -> str:
+    """艾特全群是写操作：先挂起，回「确认」后才真的 @ 全员并带上正文。"""
+    from agent_core import pending_action
+
+    sent: list[str] = []
+
+    async def fake_reply(chat_id, text):
+        sent.append(text)
+        return True
+
+    async def fake_roster(full):
+        return ("cid", [
+            {"name": "Carter（邹京龙）", "nick": "邹京龙"},
+            {"name": "Felix（赖福彬）", "nick": "赖福彬"},
+        ], [], True)
+
+    async def fake_full(cid):
+        return cid
+
+    ctx = {"chat_id": "cid-golden-at", "sender": "测试用户", "sender_id": "u-golden",
+           "question": "艾特群里所有人 说新年快乐"}
+    pending_action.clear_all()
+    try:
+        with patch.object(reply_bot, "send_reply", fake_reply), \
+                patch.object(reply_bot, "_group_roster", fake_roster), \
+                patch.object(reply_bot, "resolve_full_cid", fake_full):
+            ask, struct = _run(reply_bot._run_tool_impl(
+                "mention_all", {"message": "新年快乐"}, dict(ctx)))
+            reply = _run(reply_bot.maybe_handle_pending_action(
+                "cid-golden-at", "测试用户", "u-golden", "确认"))
+            again = _run(reply_bot.maybe_handle_pending_action(
+                "cid-golden-at", "测试用户", "u-golden", "确认"))
+    finally:
+        reply_bot._WRITE_SEEN.clear()
+        pending_action.clear_all()
+    ok = ("确认要" in ask and "新年快乐" in ask and struct is None
+          and len(sent) == 1 and "新年快乐" in sent[0]
+          and "@邹京龙" in sent[0] and "@赖福彬" in sent[0]
+          and "已在本群艾特全体成员" in reply
+          and "已经确认执行过" in again and len(sent) == 1)
+    if not ok:
+        return f"ask={ask!r} reply={reply!r} again={again!r} sent={sent}"
+    return "OK"
+
+
 def _clock_slots_actual() -> str:
     from agent_core.clock_reminder import due_slots
     got = {
@@ -3447,6 +3492,9 @@ def build_cases() -> list[Case]:
         C("pending_write_cancel", "回「取消」不执行，挂起项收尾为 cancelled",
           "OK", _pending_write_cancel_actual, match="eq",
           repro="见 _pending_write_cancel_actual"),
+        C("pending_write_mention_all", "艾特全群先挂起，确认后才 @ 全员并带上正文",
+          "OK", _pending_write_mention_all_actual, match="eq",
+          repro="见 _pending_write_mention_all_actual（mock 群成员/发送，不发真消息）"),
         C("mr_create_success", "新建 MR：走 POST 且带正确标题/不 squash/不删源分支",
           "ok=True created=True", _mr_create_success,
           repro="见 _mr_create_success（模拟 GitLab 返回）"),
@@ -3890,7 +3938,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=5989 compact=True sparse_schema=True no_ignored=True "
+          "chars=5998 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("daily_report_filters_merges", "日报过滤分支合并记录，只保留实质提交",

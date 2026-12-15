@@ -587,7 +587,7 @@ minutes 查会议纪要
 knowledge 制度/流程/政策/建议类问答
 contact_info 查某人联系方式
 work_chat_export 管理员按人+时间导出下班后工作聊天；slots 必给 person/start/end，可选 workdays
-action 要求执行操作
+action 执行操作；艾特全群 action=mention_all，message=正文
 unspoken 查谁没发言/潜水，只找未发言者，不总结发言内容
 speaker_stats 统计谁发言最多/最少/排名，针对已发言者，与 unspoken 相反
 redpacket 查谁发过红包/红包统计
@@ -603,8 +603,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 
 <rules>
 1 明确说网上/联网/百度/谷歌 → web_search；问 example_repo 组件用法 → code_qa；要画/生成图片 → image_gen。
-2 多个编号问题、「请回答以上问题」、「先…再…」串联 → multi_task；subtasks 按原文顺序保留，不合并。
-3 relationship/person_profile/leader 尽量填 slots：target_ref(原指代)、target_name(仅明确人名)、target_type(person/bot/unknown)、relation、attribute、comparison；机器人名/职位名/组织名不能填 target_name。两人关系只要两个人名已明确就直接 commit，comparison/attribute 可留空，不得因这些字段空而 ask_clarify。
+2 多个编号问题或「先…再…」串联 → multi_task；subtasks 按原文顺序保留。
+3 relationship/person_profile/leader 尽量填 slots：target_ref(原指代)、target_name(仅明确人名)、target_type(person/bot/unknown)、relation、attribute、comparison；机器人名/职位名/组织名不能填 target_name。两人关系人名明确就 commit，不得因 comparison/attribute 空而 ask_clarify。
 4 unspoken/redpacket/whole_org 必给 slots.time；whole_org 另给 category、scope=org。「群里几个人/群里有谁」→ group_members，scope=group。
 5 问群主身份 → person_profile，target/target_ref 填「群主」；问群主性格/偏好 → chitchat(casual_mode=persona_observation)。
 6 问候祝福按用户表达的真实时段给 slots.time_of_day（morning/noon/evening/night/unknown）；结合发送时刻与语义判断，不要靠固定意象词表。
@@ -617,11 +617,11 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 13 高管 criteria 由代码补全，无需输出。
 14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list。
 15 sub_questions 覆盖每个诉求，answer_type=count|list|link|boolean|text。
-15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。不要用关键词猜，按需求语义填。
+15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。按需求语义填。
 15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
 16 关键槽位缺失且无法可靠推出 → next_action=ask_clarify、need_clarify=true，clarify_question 只问一个点。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
-18 写操作（发消息/创建/删除/触发构建）先确认对象再 commit。
+18 写操作（发消息/创建/删除/触发构建）直接 commit，系统挂起；不要自己问「确认吗」。
 19 需要外部数据的意图必须在 plan 给工具步骤；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 </rules>
 
@@ -682,7 +682,11 @@ _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
              "action", "branch", "source", "gender", "casual_mode", "content_need",
-             "start", "end", "workdays")
+             "start", "end", "workdays", "message")
+
+# 槽位默认截断到 40 字；正文类槽位允许更长，避免「说一句话」被截半句。
+_SLOT_LIMITS = {"message": 200}
+_SLOT_DEFAULT_LIMIT = 40
 
 
 
@@ -1061,7 +1065,8 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
     for k in _SLOT_KEYS:
         v = raw_slots.get(k)
         if isinstance(v, (str, int, float)) and str(v).strip():
-            slots[k] = str(v).strip()[:40]
+            limit = _SLOT_LIMITS.get(k, _SLOT_DEFAULT_LIMIT)
+            slots[k] = str(v).strip()[:limit]
     # 数组槽位：模型直接给提示词/子任务，代码只执行，不靠模板“猜”语义
     for key, limit in (("prompts", 4), ("subtasks", 6)):
         values = raw_slots.get(key)

@@ -185,12 +185,80 @@ class ParkTest(unittest.TestCase):
         """需要确认的工具在契约里声明，执行器只读这一处（不另立白名单）。"""
         from agent_core.tool_spec import spec_from_registry
 
-        for name in ("send_dm", "send_group_message", "trigger_build"):
+        for name in ("send_dm", "send_group_message", "mention_all", "trigger_build"):
             self.assertTrue(spec_from_registry(name, reply_bot.TOOL_REGISTRY)
                             .requires_confirmation, name)
         for name in ("search_chat", "jenkins_log", "memory_save"):
             self.assertFalse(spec_from_registry(name, reply_bot.TOOL_REGISTRY)
                              .requires_confirmation, name)
+
+
+class MentionAllTest(unittest.TestCase):
+    """艾特全群也是写操作：先挂起（确认问句由系统生成），确认后才真的 @ 全员。"""
+
+    def setUp(self):
+        pending_action.clear_all()
+        self.sent: list[tuple[str, str]] = []
+
+        async def fake_reply(chat_id, text):
+            self.sent.append((chat_id, text))
+            return True
+
+        async def fake_roster(full):
+            return ("cid-at", [
+                {"name": "Carter（邹京龙）", "nick": "邹京龙"},
+                {"name": "Felix（赖福彬）", "nick": "赖福彬"},
+            ], [], True)
+
+        async def fake_full(cid):
+            return cid
+
+        self._patches = [
+            patch.object(reply_bot, "send_reply", fake_reply),
+            patch.object(reply_bot, "_group_roster", fake_roster),
+            patch.object(reply_bot, "resolve_full_cid", fake_full),
+        ]
+        for p in self._patches:
+            p.start()
+        reply_bot._WRITE_SEEN.clear()
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+        reply_bot._WRITE_SEEN.clear()
+        pending_action.clear_all()
+
+    def test_park_then_confirm_sends_once(self):
+        ctx = {"chat_id": "cid-at", "sender": "邹京龙", "sender_id": "u-admin",
+               "question": "艾特群里所有人 说新年快乐"}
+        ask, struct = _runner(reply_bot._run_tool_impl(
+            "mention_all", {"message": "新年快乐"}, dict(ctx)))
+        self.assertIsNone(struct, "挂起阶段不能产出事实证据")
+        self.assertIn("确认要", ask)
+        self.assertIn("新年快乐", ask)
+        self.assertEqual(self.sent, [], "未确认就真的发出去了")
+
+        reply = _runner(reply_bot.maybe_handle_pending_action(
+            "cid-at", "邹京龙", "u-admin", "确认"))
+        self.assertEqual(len(self.sent), 1)
+        chat_id, text = self.sent[0]
+        self.assertEqual(chat_id, "cid-at")
+        self.assertIn("新年快乐", text)
+        self.assertIn("@邹京龙", text)
+        self.assertIn("@赖福彬", text)
+        self.assertIn("已在本群艾特全体成员", reply)
+
+        again = _runner(reply_bot.maybe_handle_pending_action(
+            "cid-at", "邹京龙", "u-admin", "确认"))
+        self.assertIn("已经确认执行过", again)
+        self.assertEqual(len(self.sent), 1, "连点两次确认不能重复 @ 全员")
+
+    def test_executable_action_skips_model_clarify(self):
+        intent = {"intent": "action", "mode": "clarify", "missingSlots": [],
+                  "slots": {"action": "mention_all", "message": "新年快乐"},
+                  "plan": [{"step": 1, "input": {"tool": "send_group_message"}}]}
+        self.assertTrue(reply_bot._clarify_is_executable(
+            intent, "艾特群里所有人 说新年快乐"))
 
 
 class GroupPrivacyTest(unittest.TestCase):

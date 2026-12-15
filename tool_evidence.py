@@ -110,7 +110,7 @@ TOOL_SOURCES = {
     "gitlab_search_code": "GitLab 代码搜索",
     "memory_save": "长期记忆", "memory_search": "长期记忆",
     "create_calendar_event": "钉钉日历", "send_group_message": "本群发送",
-    "read_message_thread": "本群消息", "create_todo": "钉钉待办",
+    "mention_all": "本群艾特", "read_message_thread": "本群消息", "create_todo": "钉钉待办",
     "list_group_members": "本群成员",
     "list_approvals": "钉钉审批", "approval_detail": "钉钉审批",
     "handle_approval": "钉钉审批", "submit_leave": "钉钉审批",

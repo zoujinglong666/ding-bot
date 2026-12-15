@@ -106,6 +106,9 @@ def describe(rec: dict, detail: bool | None = None) -> str:
         return f"向{who}私聊发送「{_clip(args.get('text') or args.get('markdown'))}」"
     if tool == "send_group_message":
         return f"在本群发送「{_clip(args.get('markdown') or args.get('text'))}」"
+    if tool == "mention_all":
+        body = _clip(args.get("message"))
+        return f"在本群艾特所有人发送「{body}」" if body else "在本群艾特所有人"
     if tool == "trigger_build":
         return "触发一次 Jenkins 构建"
     return f"执行「{tool or '未知操作'}」"
