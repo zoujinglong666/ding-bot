@@ -70,8 +70,10 @@ class TestDmEntryParsing(unittest.TestCase):
         self.assertIn("user", args)
         self.assertIn(OWNER, args)
         # 长文本改走 --body-stdin（命令行参数会被 32K 上限/换行切割破坏），
-        # 正文经 stdin_text 传入，不再拼进 argv。
+        # 正文经 stdin_text 传入，不再拼进 argv；私聊同样走 markdown，
+        # 这样 [文字](链接) 能渲染成可点文字而不是露出 URL。
         self.assertIn("--body-stdin", args)
+        self.assertIn("--markdown", args)
         self.assertEqual(mock_dws.await_args.kwargs.get("stdin_text"), "请假方案")
 
 

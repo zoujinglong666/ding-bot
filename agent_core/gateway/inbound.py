@@ -20,6 +20,7 @@ class InboundGateway:
         skip_senders: list[str] | None = None,
         proxy_chat: bool = False,
         bound_group: str | None = None,
+        fixed_command: Callable[[str], str] | None = None,
     ):
         self.group_ids = group_ids or []
         self.robot_name = robot_name
@@ -32,6 +33,7 @@ class InboundGateway:
         self.skip_senders = skip_senders or []
         self.proxy_chat = proxy_chat
         self.bound_group = bound_group
+        self.fixed_command = fixed_command
 
     def is_group_allowed(self, cid: str) -> bool:
         if self.bound_group is None:
@@ -57,6 +59,11 @@ class InboundGateway:
         # 也不能把本条消息当成新一轮 @ 触发，否则回复任何含 @ 的历史消息都会自触发。
         question = self.extract_question(content)
         if question is None:
+            # 固定命令（如「打卡」）不需要 @ 机器人：它是无副作用的只读指令，
+            # 整句纯指令才命中，避免把群里的普通发言都惊动起来。
+            fixed = self.fixed_command(content) if self.fixed_command else ""
+            if fixed:
+                return True, fixed
             if not (self.proxy_chat and (self.group_ids or self.bound_group)):
                 return False, None
             cleaned = self.clean_text(content)

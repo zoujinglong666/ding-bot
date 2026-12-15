@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import io
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -117,10 +118,35 @@ def _clock_reply_actual() -> str:
     if not handled or len(sent) != 1:
         return f"handled={handled} sent={len(sent)}"
     text = sent[0]
-    if (reply_bot.ATTENDANCE_DEEPLINK in text
+    if not (reply_bot.ATTENDANCE_DEEPLINK in text
             and reply_bot.ATTENDANCE_PAGE_URL in text):
+        return f"缺链接: {text[:80]}"
+    # 用户可见文字不能露明文 URL（只在 markdown 链接目标里）
+    visible = re.sub(r"\]\([^)]*\)", "]", text)
+    if "http" in visible or "dingtalk://" in visible:
+        return f"URL 未隐藏: {visible[:80]}"
+    return "OK"
+
+
+def _clock_group_bare_actual() -> str:
+    from agent_core.content_semantics import fixed_group_command
+    from agent_core.gateway.inbound import InboundGateway
+
+    gw = InboundGateway(
+        ["cid-1"], "智能小助手", lambda a, b: a == b, lambda eid: True,
+        lambda evt: "",
+        lambda content: (content.split("@智能小助手", 1)[1].strip()
+                         if "@智能小助手" in content else None),
+        lambda text: text, lambda evt: False,
+        fixed_command=fixed_group_command)
+    ok, question = gw.fast_path_ok(
+        {"event_id": "1", "sender": "张三", "content": "打卡"})
+    denied = [t for t in ("大家好", "今天打卡了吗", "别打卡")
+              if gw.fast_path_ok(
+                  {"event_id": t, "sender": "张三", "content": t})[0]]
+    if ok and question == "打卡" and not denied:
         return "OK"
-    return f"缺链接: {text[:80]}"
+    return f"ok={ok} question={question} denied={denied}"
 
 
 # ---------------------------------------------------------------- MR 创建
@@ -3162,6 +3188,9 @@ def build_cases() -> list[Case]:
         C("clock_reply_single_link", "打卡命令只回一条消息，含深链与 https 兜底链接",
           "OK", _clock_reply_actual,
           repro="见 _clock_reply_actual（mock 发送，不发真消息）"),
+        C("clock_group_bare_trigger", "群聊不 @ 也能用「打卡」触发，普通发言不惊动",
+          "OK", _clock_group_bare_actual, match="eq",
+          repro="见 _clock_group_bare_actual（InboundGateway 固定命令白名单）"),
         C("mr_create_success", "新建 MR：走 POST 且带正确标题/不 squash/不删源分支",
           "ok=True created=True", _mr_create_success,
           repro="见 _mr_create_success（模拟 GitLab 返回）"),

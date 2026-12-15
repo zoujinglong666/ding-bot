@@ -229,10 +229,12 @@ async def _send_direct_chunk(text: str, chat_id: str) -> bool:
     if dm_entry.strip_command(text) is not None:
         text = f"回复：\n{text}"
     # 长文本走 --body-stdin：命令行参数受 32K 上限且多行文本会被换行切割，
-    # stdin 最多支持 256 KiB，彻底规避传参破坏
+    # stdin 最多支持 256 KiB，彻底规避传参破坏。
+    # 私聊同样走 markdown：机器人回复本来就按 markdown 排版，且能渲染
+    # 隐藏 URL 的 [文字](链接)，与群聊观感一致（纯文本在 markdown 下正常显示）。
     out = await run_dws(
         ["chat", "+messages-send", "--as", "user",
-         "--open-dingtalk-id", open_id, "--text", "-", "--body-stdin",
+         "--open-dingtalk-id", open_id, "--markdown", "-", "--body-stdin",
          "--yes", "-f", "json"],
         timeout=45, stdin_text=text,
     )

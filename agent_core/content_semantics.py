@@ -118,6 +118,20 @@ def _detect_command(ask: str, raw_intent: str = "") -> str:
     return ""
 
 
+def fixed_group_command(text: str) -> str:
+    """群聊里不 @ 机器人也允许触发的固定命令：只认整句纯指令。
+
+    返回规范化后的指令文本（同时作为 question 入队）；非固定命令返回空串。
+    目前只放行「打卡」入口——它是无副作用的只读链接，不触发任何写操作；
+    提问与否定句（「今天打卡了吗」「别打卡」）不命中，仍按普通群聊处理。
+    """
+    clean = MENTION_RE.sub(" ", str(text or "")).strip()
+    ask = _ask_text(clean)
+    if _CLOCK_CMD_RE.match(ask):
+        return ask
+    return ""
+
+
 def _detect_target(ask: str) -> str:
     if SELF_LEADER_RE.search(ask):
         return "self_leader"

@@ -40,7 +40,7 @@ from agent_core import relevance as relevance_mod
 from agent_core import session as session_mod
 from agent_core import speak_gate as speak_gate_mod
 from agent_core.code_sandbox import CalculationError, run as run_calculation
-from agent_core.content_semantics import ContentSemantics, analyze_content
+from agent_core.content_semantics import ContentSemantics, analyze_content, fixed_group_command
 from agent_core.context import compact_history
 from agent_core.delivery.coverage import resolve_gaps as resolve_coverage_gaps
 from agent_core.delivery.render import (
@@ -405,7 +405,8 @@ def _inbound_gateway() -> InboundGateway:
     _gateway_cache = InboundGateway(
         GROUP_IDS, ROBOT_NAME, same_group, mark_seen, _quoted_context,
         extract_question, clean_text, _is_redpacket_msg,
-        skip_senders=skip_senders, proxy_chat=PROXY_CHAT, bound_group=_bound_group)
+        skip_senders=skip_senders, proxy_chat=PROXY_CHAT, bound_group=_bound_group,
+        fixed_command=fixed_group_command)
     _gateway_key = key
     return _gateway_cache
 
@@ -6365,9 +6366,9 @@ async def maybe_handle_clock_command(chat_id: str, sender: str, sender_id: str,
     command = semantics.command if semantics else ""
     if command != "attendance:clock":
         return False
-    text = ("📌 打卡入口：点下面的链接直达钉钉考勤页\n"
-            f"[👉 打开钉钉打卡]({ATTENDANCE_DEEPLINK})\n\n"
-            f"手机端如果没跳转，点这里：{ATTENDANCE_PAGE_URL}")
+    text = ("📌 打卡入口\n"
+            f"[👉 点我打开钉钉打卡]({ATTENDANCE_DEEPLINK})\n\n"
+            f"手机端没跳转？[点这里打开考勤页]({ATTENDANCE_PAGE_URL})")
     await compose_turn(
         Turn(chat_id, sender, sender_id, question, text, "CLOCK"),
         send=send_reply, record=record_history,
