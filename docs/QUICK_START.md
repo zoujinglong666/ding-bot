@@ -132,9 +132,11 @@ DM_COMMAND_PREFIX=/
 | 打卡定时提醒 | `CLOCK_REMINDER_ENABLED=1`、`CLOCK_REMINDER_TIMES=08:55,18:30` | 默认开 |
 | 禅道任务播报 | `ZENTAO_POLL_ENABLED=1`、`ZENTAO_POLL_SECONDS=300` | 默认开，间隔最小 60 秒 |
 
-## 5. 禅道 bug → CodeBuddy 自动修复（进阶）
+## 5. 禅道 bug → CodeBuddy 修复（进阶）
 
-流程：私聊发 bug 链接或 `/修复#7746` → 抓禅道详情 → CodeBuddy 在隔离工作区生成 diff → 私聊发回 diff → 你回 `确认落盘` → 应用到固定仓库当前工作区（**不提交、不推送**）。
+**机器人不会主动修复任何 bug**：轮询发现新 bug 只给你发通知，不调用 CodeBuddy；只有你明确发链接并确认后才修。
+
+完整流程：私聊发 bug 链接或 `/修复#7746` → 机器人抓详情、回摘要并问「确认修复？」→ **你回复 `确认修复`** → CodeBuddy 在隔离工作区生成 diff 发回 →（若开了落盘）你再回 `确认落盘` → 应用到固定仓库当前工作区（**不提交、不推送**）。没有你的确认，机器人不会改动任何文件。
 
 ### 5.1 额外准备
 
@@ -149,13 +151,13 @@ DM_COMMAND_PREFIX=/
 | `ZENTAO_BASE_URL` | `https://zentao.dev.ctonetech.net` | 禅道地址，改成你自己的 |
 | `ZENTAO_ACCOUNT` | `carter` | 禅道账号 |
 | `ZENTAO_PASSWORD` | `xxx` | 禅道密码 |
-| `ZENTAO_FIX_REPO` | `D:\workCode\AiWorkCode\ctmy_erp_vue.git` | **固定仓库绝对路径**；留空则退回两步确认（回 `确认 <仓库绝对路径>`） |
+| `ZENTAO_FIX_REPO` | `D:\workCode\AiWorkCode\ctmy_erp_vue.git` | 默认仓库绝对路径（省去每次填路径）；留空则确认修复时须带仓库路径 |
 | `ZENTAO_FIX_APPLY` | `1` | 开启「确认后落盘」；留空只展示 diff，不改原仓库 |
 | `CODING_AGENT` | 留空 | 留空 = 用 CodeBuddy CLI；要换 trae 才填 `trae` |
 | `CODING_AGENT_BIN` | 留空 | `buddycn` 不在 PATH 时填它的绝对路径 |
 | `HANDLE_TIMEOUT` | `900` | **必须大于 `CODING_AGENT_TIMEOUT`（默认 600）**，否则长任务会被看门狗掐断 |
 
-> 可以先只填 `ZENTAO_ACCOUNT` / `ZENTAO_PASSWORD` 试跑：此时发链接会走两步确认，不会改任何仓库文件。
+> 可以先只填 `ZENTAO_ACCOUNT` / `ZENTAO_PASSWORD` 试跑：此时发链接回摘要 + 问「确认修复？」，你回复后才会调用 CodeBuddy，不确认就不会改任何仓库文件。
 
 ## 6. 启动
 
@@ -183,7 +185,8 @@ AI 自动回复机器人已启动
 1. 群里 `@智能小助手 你好` → 收到回复。
 2. 私聊自己发 `你好` → 收到回复（需配好管理员 ID）。
 3. 打开 `health.json`：`pid` 有值、`heartbeat` 在刷新（30 秒内变化即正常）。
-4. 禅道：私聊 `/修复#7746` → 收到摘要和 diff → 回 `确认落盘` → 到前端仓库 `git status` 应看到改动。
+4. 禅道：私聊 `/修复#7746` → 收到摘要及「确认修复？」→ 回 `确认修复` → 收到 diff →（开了落盘时）回 `确认落盘` → 到前端仓库 `git status` 应看到改动。
+   - 只回摘要、不回 `确认修复` 时，机器人不会调用 CodeBuddy，也不会改任何文件。
 
 ## 8. 常见问题
 
@@ -196,10 +199,12 @@ AI 自动回复机器人已启动
 | `/修复#7746` 报「找不到编码智能体 CLI」 | `buddycn` 不在 PATH 或未登录 | 确认 `buddycn` 可执行且已登录，或填 `CODING_AGENT_BIN` |
 | CLI 跑几分钟后无回复，日志出现「处理超时(240s)」 | `HANDLE_TIMEOUT` < `CODING_AGENT_TIMEOUT` | 把 `HANDLE_TIMEOUT` 设为 900 |
 | 回 `确认落盘` 报 `git apply --check 失败` | 上次改动已落盘，上下文不匹配 | 先提交或撤销上次的改动，再修新 bug |
+| 发 `/私聊某人说…` 回「没有发送私聊」 | 模型没真正调用发送工具却说了"成功"，被证据门禁拦下（防止骗你） | 按提示说清发给谁、发什么；真正发送前会让你确认 |
 | 想关掉某个自动播报 | 环境变量开关 | `ZENTAO_POLL_ENABLED=0`、`APPROVAL_NOTIFY_ENABLED=0`、`CLOCK_REMINDER_ENABLED=0` |
 
 ## 9. 安全提醒
 
 - `.env`、`groups.json`、`*.sqlite`、`health.json` 都已被 gitignore，**不要**用 `git add -f` 提交它们。
+- 机器人**绝不主动修复 bug**：轮询只通知，必须你本人发链接并回 `确认修复` 才会调用 CodeBuddy。
 - 禅道修复只在隔离工作区分析；确认落盘也只做 `git apply`，**不会 commit / push**。
 - 涉及个人文件、日程、私聊、禅道的写操作默认只对管理员开放（`ADMIN_OPEN_DINGTALK_IDS`）。

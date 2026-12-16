@@ -9547,26 +9547,21 @@ def _snapshot_from_lists(lists: dict) -> dict[str, str]:
 
 
 async def _trigger_new_bug_fix(url: str) -> None:
-    """轮询发现新 bug → 以管理员身份进入 zentao_flow 的确认→修复流程。
+    """轮询发现新 bug → 只私聊通知，不建修复状态、不调 CodeBuddy。
 
-    确认只由 zentao_flow.continue_flow 解释（I6），这里不另判「确认」。
+    绝不由轮询主动发起修复（也不问确认）；用户想修时自己发链接走
+    zentao_flow.start，那里才请求「确认修复」。通知文本由 prepare_bug_notice
+    一处生成，这里只负责发送。I3：读取失败照实告知，不静默。
     """
     import zentao_flow
 
     oid = _owner_open_id()
     if not oid:
-        print("[ZENTAO] 未配置管理员 openDingTalkId，新 bug 无法发起确认")
+        print("[ZENTAO] 未配置管理员 openDingTalkId，新 bug 无法通知")
         return
-    try:
-        summary = await zentao_flow.start(dm_entry.chat_id_for(oid), oid, url)
-    except Exception as e:
-        # I3 故障必告：读不到 bug 就明确说，不能静默丢掉这次触发
-        await send_owner_dm(
-            f"禅道新增 bug 读取失败（{type(e).__name__}）：{url}\n请手动发链接重试。")
-        print(f"[ZENTAO] 新 bug 读取失败: {type(e).__name__}: {e}")
-        return
-    ok = await send_owner_dm(summary)
-    print(f"[ZENTAO] 新 bug #{zentao_tools.bug_id_from_url(url)} 确认请求发送"
+    notice = await zentao_flow.prepare_bug_notice(url)
+    ok = await send_owner_dm(notice)
+    print(f"[ZENTAO] 新 bug #{zentao_tools.bug_id_from_url(url)} 通知（未修复）发送"
           f"{'成功' if ok else '失败'}")
 
 
@@ -9591,7 +9586,7 @@ async def zentao_status_poller():
                 text = "📋 禅道任务变更播报：\n" + "\n".join(changes[:20])
                 ok = await send_owner_dm(text)
                 print(f"[ZENTAO] 播报 {len(changes)} 条变更，发送{'成功' if ok else '失败'}")
-            # 新增 bug 进同一套确认→修复流程；首轮只建基线，不重放历史 bug
+            # 新增 bug 只私聊通知（不主动修复）；首轮只建基线，不重放历史 bug
             for url in new_bugs:
                 await _trigger_new_bug_fix(url)
         except asyncio.CancelledError:

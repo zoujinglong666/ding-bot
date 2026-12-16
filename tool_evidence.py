@@ -399,12 +399,28 @@ def _enforce_build_fact(answer: str, observations: list[dict]) -> str:
             + "\n\n（实际触发的任务：`main.example_repo`，仅 test 环境。）")
 
 
+# 无真实 send_dm 证据却声称发送成功：I4（事实必有据）+ I6（写操作必确认）。
+# 2026-12-16 事故：模型只查了通讯录就输出「已私聊发送成功。」，用户以为发了实际没发。
+DM_NOT_SENT = ("这次没有发送私聊——我不能只凭一句回复就说已经发出去了。"
+               "请确认要发给谁、发什么内容，我再发。")
+
+
 def _enforce_dm_privacy(answer: str, observations: list[dict]) -> str:
-    """私聊成功后，群聊只回确认，不复述收件人姓名与私聊正文"""
+    """私聊发送的唯一裁决点（双向门禁）。
+
+    - 有真实 send_dm 成功证据：群聊只回「已私聊发送成功。」，不复述收件人与正文；
+    - 无证据却声称成功：拦下编造话术，明确告知未发送（不允许用话术冒充写操作完成）。
+    """
     sent = any(
         o.get("tool") == "send_dm" and "已私聊发送成功" in str(o.get("result") or "")
         for o in observations)
-    return "已私聊发送成功。" if sent else answer
+    if sent:
+        return "已私聊发送成功。"
+    # 只拦「声称已发送成功」这句；模型正常答复（澄清/查人/拒绝）原样放行。
+    if re.search(r"(?:已|已经)?私聊发送成功|已发送成功|私聊成功", str(answer or "")):
+        print("[GROUND] 拦截无证据的「私聊发送成功」话术")
+        return DM_NOT_SENT
+    return answer
 
 
 # 群聊取证模式：唯一裁决点。

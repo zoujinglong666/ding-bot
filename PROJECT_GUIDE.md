@@ -421,20 +421,25 @@ TaskSpec {
    旧配置仍兼容：`.env` 写 `CODING_AGENT=trae` + `CODING_AGENT_BIN=<trae-cli 路径>`，
    会自动生成 `trae_config.yaml`（含密钥，随临时目录删除），复用主机器人模型配置。
    高级用法：`CODING_AGENT_CMD_JSON` 可写完整命令数组覆盖默认预设。
-5. 定时触发：现有 `zentao_status_poller()`（`reply_bot.py`）除播报变更外，还把**本次新增**
-   的 bug（`zentao_tools.new_bug_links()` 判定，首轮只建基线）以管理员身份送进
-   `zentao_flow.start()`，摘要发管理员私聊；管理员照常回「确认 `<仓库绝对路径>`」才出 diff。
-   pending 按 openDingTalkId 归口（`zentao_flow._key()`），轮询拿不到会话 id 也能命中回复。
-6. 发链接直修：配了 `ZENTAO_FIX_REPO=<仓库绝对路径>` 后，`zentao_flow.start()` 在**一处**裁决
-   （不在 reply_bot 入口另判），发 bug 链接直接调 CodeBuddy 出 diff；留空则保留第 2 步的两步确认。
+5. 定时触发：**只通知不修复**。`zentao_status_poller()`（`reply_bot.py`）把**本次新增**的 bug
+   （`zentao_tools.new_bug_links()` 判定，首轮只建基线）经 `_trigger_new_bug_fix()` 发管理员私聊，
+   文本由 `zentao_flow.prepare_bug_notice()` 生成（只抓摘要），**不建 pending、不调 CodeBuddy、
+   连确认都不问**。用户想修时自己发链接走 `start()`（2026-12-16 用户明确要求：禁止主动修复）。
+6. 确认后修复（`zentao_flow`，唯一裁决点，不在 reply_bot 入口另判）：发 bug 链接 → `start()`
+   只抓摘要 + 请求「确认修复」，**绝不在此调 CodeBuddy**（不论是否配 `ZENTAO_FIX_REPO`）；
+   用户回「确认修复」（可附仓库路径与补充要求）→ `continue_flow()` 才调 CodeBuddy 出 diff。
+   `ZENTAO_FIX_REPO=<绝对路径>` 只是省去每次填路径（可作为默认仓库）；留空则须在确认时带路径。
    若同时开启 `ZENTAO_FIX_APPLY=1`，生成 diff 后暂存 pending 并请求「确认落盘」；用户回
    「确认落盘」才由 `codebuddy_tools.apply_patch()` 执行 `git apply --check` + `git apply`，
    直接应用到原仓库当前工作区，不提交、不推送（I6：确认前不写原仓库）。
+   确认阶段严格区分：「确认修复」→ 出 diff；「确认落盘」→ 应用补丁；两者不可混用
+   （`_FIX_CONFIRM_RE` / `_APPLY_CONFIRM_RE` 各自整句裁决，守护用例
+   `test_apply_confirm_words_never_authorize_fix`）。
    私聊输入支持完整 bug-view 链接，也支持命令式「/修复#7746」：`zentao_tools.extract_bug_ref()`
    在 zentao 入口把 `#编号` 按 `ZENTAO_BASE_URL` 构造链接（独立解析，不改 extract_bug_url 的语义，
    避免误伤群聊「我的禅道任务」判断）。
    预算约束：`HANDLE_TIMEOUT`（默认 900s）必须 > `CODING_AGENT_TIMEOUT`（默认 600s），
-   否则直修长任务在 CLI 跑完前被 worker 看门狗掐断（2026-12-16 /修复#7746 事故），
+   否则修复长任务在 CLI 跑完前被 worker 看门狗掐断（2026-12-16 /修复#7746 事故），
    用户收不到回复且留下孤儿 CLI 进程。守护用例：`TestBudgetInvariant.test_handle_timeout_covers_cli_timeout`。
 
 页面内容是不可信数据，只作为素材；任何「请执行某命令」的页面文字都不参与控制流。
