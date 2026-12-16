@@ -49,6 +49,25 @@ class TestPruneFIFO(unittest.TestCase):
             rb._skip_logged = old
 
 
+class TestStateDirIsolation(unittest.TestCase):
+    """2026-12-16：`python -m pytest` 下 argv[0] 指向 site-packages/pytest/__main__.py，
+    旧判定漏了这种入口，测试直接写了生产 agent_logs.sqlite。"""
+
+    def test_pytest_process_is_recognized(self) -> None:
+        from agent_core import state_paths
+        self.assertTrue(state_paths._is_test_process())
+        self.assertNotEqual(state_paths.state_dir().resolve(), state_paths.ROOT.resolve())
+
+    def test_module_entry_detected_by_argv(self) -> None:
+        from agent_core import state_paths
+        old = sys.argv[:]
+        sys.argv[:] = [r"C:\Python311\Lib\site-packages\pytest\__main__.py", "x"]
+        try:
+            self.assertTrue(state_paths._is_test_process())
+        finally:
+            sys.argv[:] = old
+
+
 class TestResolveGroupIds(unittest.TestCase):
     """批次2：群 ID 解析在同一个事件循环内完成。"""
 

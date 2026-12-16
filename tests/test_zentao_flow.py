@@ -135,28 +135,35 @@ class TestZentaoFlow(unittest.TestCase):
         self.assertEqual(parsed["fields"]["状态"], "激活")
 
     def test_start_and_confirm_without_path(self) -> None:
-        with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
-            first = asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
-        self.assertIn("登录页偶发 500", first)
-        self.assertIn("确认", first)
-        asked = asyncio.run(zentao_flow.continue_flow("cid", "oid", "确认"))
-        self.assertIn("缺仓库路径", asked)
+        # 同上：本机 .env 的 ZENTAO_FIX_REPO/ZENTAO_FIX_APPLY 不能参与这条断言
+        with patch.dict("os.environ", {"ZENTAO_FIX_REPO": "", "ZENTAO_FIX_APPLY": ""}):
+            with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+                first = asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+            self.assertIn("登录页偶发 500", first)
+            self.assertIn("确认", first)
+            asked = asyncio.run(zentao_flow.continue_flow("cid", "oid", "确认"))
+            self.assertIn("缺仓库路径", asked)
 
     def test_confirm_generates_diff_only(self) -> None:
-        with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
-            asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
-        with patch.object(codebuddy_tools, "generate_patch",
-                          AsyncMock(return_value="--- a/x.py\n+++ b/x.py")) as mock:
-            out = asyncio.run(zentao_flow.continue_flow(
-                "cid", "oid", "确认 D:\\workCode\\demo 只改登录接口"))
-        self.assertIn("```diff", out)
-        self.assertIn("+++ b/x.py", out)
-        args = mock.await_args.args
-        self.assertEqual(args[1], "D:\\workCode\\demo")
-        self.assertIn("只改登录接口", args[2])
-        # 完成后状态清除，重复确认不会再次调用 CodeBuddy
-        self.assertIsNone(asyncio.run(zentao_flow.continue_flow("cid", "oid", "确认 D:\\x")))
-        self.assertEqual(mock.await_count, 1)
+        # `reply_bot` 导入时 load_dotenv(override=True)：本机 .env 若开着
+        # ZENTAO_FIX_APPLY，这里的「只展示不落盘」就不再是默认场景。
+        # 场景断言必须显式固定该开关，不能依赖进程环境（否则整库一起跑才失败）。
+        with patch.dict("os.environ", {"ZENTAO_FIX_APPLY": ""}):
+            with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+                asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+            with patch.object(codebuddy_tools, "generate_patch",
+                              AsyncMock(return_value="--- a/x.py\n+++ b/x.py")) as mock:
+                out = asyncio.run(zentao_flow.continue_flow(
+                    "cid", "oid", "确认 D:\\workCode\\demo 只改登录接口"))
+            self.assertIn("```diff", out)
+            self.assertIn("+++ b/x.py", out)
+            args = mock.await_args.args
+            self.assertEqual(args[1], "D:\\workCode\\demo")
+            self.assertIn("只改登录接口", args[2])
+            # 完成后状态清除，重复确认不会再次调用 CodeBuddy
+            self.assertIsNone(asyncio.run(
+                zentao_flow.continue_flow("cid", "oid", "确认 D:\\x")))
+            self.assertEqual(mock.await_count, 1)
 
     def test_confirm_fix_without_repo_prompts_path(self) -> None:
         """「确认修复」不带路径且无默认仓库：提示补路径，绝不认为已授权修复。"""

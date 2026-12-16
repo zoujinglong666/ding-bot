@@ -34,6 +34,9 @@ def _is_test_process() -> bool:
     2026-12-09 属性测试用 `python -m unittest` 启动，argv[0] 是标准库里的
     unittest/__main__.py，只看脚本名会漏判，结果又往生产库写了 1382 行日志。
     """
+    # pytest 在用例执行期会设置该变量；导入期（收集模块）还没有，因此下面还要看 argv。
+    if os.getenv("PYTEST_CURRENT_TEST", "").strip():
+        return True
     if len(sys.argv) > 1:
         module = sys.argv[1]
         if module in ("unittest", "pytest", "hypothesis") or module.startswith("tests."):
@@ -42,9 +45,15 @@ def _is_test_process() -> bool:
     if not argv or argv.startswith("-"):
         return False
     script = Path(argv).resolve()
-    return (script.parent.name == "tests"
+    if (script.parent.name == "tests"
             or script.name.startswith("test_")
-            or script.name in ("pytest", "py.test"))
+            or script.name.lower() in ("pytest", "py.test", "pytest.exe", "py.test.exe")):
+        return True
+    # `python -m pytest` 的 argv[0] 是 site-packages/pytest/__main__.py：
+    # 只看脚本名会漏判，测试就会直接写生产库（2026-12-16 回放器自检踩到）。
+    if "site-packages" in script.parts and "pytest" in script.parts:
+        return True
+    return False
 
 
 def state_dir() -> Path:
