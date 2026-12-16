@@ -57,8 +57,13 @@ for stage in (_stage_admission, _stage_intent, _stage_plan,
 
 - 准入类判断集中在 `_stage_admission`，意图类集中在 `_stage_intent`，其余同理；
 - 快路径的「顺序 + 能不能跑」只在 `pipeline.plan.eligible_fast_paths` 一处裁决（I5）；
-- 模型异常话术只在 `pipeline.degrade.decide_failure` 一处裁决（I3）；
-- 覆盖仍只有 `coverage.resolve_gaps` 一个入口（I2）；
+- 模型异常的分类与对外话术只在 `pipeline.degrade` 一处：
+  `decide_failure`（主链裁决）/ `error_text`（已知原因字符串 → 话术）/
+  `failure_text`（异常 → 话术，非模型链路返回空串，供子任务与创作类复用）；
+  任何模块不得自拼 `MODEL_ERROR_ANSWER` 模板（I3）；
+- 覆盖只有 `coverage` 一个入口（I2）：`resolve_gap_items`（缺口是什么）、
+  `gap_count`（补答后还剩几条没覆盖，`render.ensure_answer_complete` 只用它比较补答前后）；
+  `render` 不再接收遗留的 `fallback_sub_questions`，也不再自己调 `verify_task_completion`；
 - 发送仍只有 `compose_turn` 一个出口（I1）。
 
 ---
@@ -72,6 +77,13 @@ for stage in (_stage_admission, _stage_intent, _stage_plan,
 - `agent_core/pipeline/*` 不得导入 `reply_bot`、不得调用 `send_reply` / `compose_turn`；
 - `Decision` 构造契约、准入矩阵、快路径准入、降级话术矩阵。
 
+`tests/test_ownership_guards.py` 守住两条唯一归属：
+
+- 覆盖：`render.ensure_answer_complete` 无 `fallback_sub_questions` 参数、
+  函数体内不得直接调用 `verify_task_completion`、补答有效性走 `coverage.gap_count`；
+- 话术：除 `pipeline/degrade.py` 外任何模块不得出现 `MODEL_ERROR_ANSWER.format(`，
+  `reply_bot` 里不得重新声明 `RATE_LIMIT_ANSWER` / `MODEL_ERROR_ANSWER` / 通用兜底文案。
+
 `tests/test_p1_replay_equivalence.py` 继续守住对外行为：同一份黄金录音重放后，
 发送条数/内容/工具调用/异常与基线逐字一致。
 
@@ -83,8 +95,8 @@ for stage in (_stage_admission, _stage_intent, _stage_plan,
 |---|---|---|
 | 一个新的确定性命令 | `_stage_admission` + 对应 handler | 不要在意图阶段或发送阶段再判一次 |
 | 一条新的快路径 | `fast_path.FAST_PATHS` **和** `pipeline.plan.FAST_PATH_ORDER` | 不要在 handler 里自带「要不要执行」 |
-| 一个新的模型异常话术 | `pipeline.degrade` | 不要在 reply_bot 分支里写 `if "429" in str(e)` |
-| 一个新的子诉求补答规则 | `delivery.coverage` | 不要在 handler 里再写分句正则 |
+| 一个新的模型异常话术 | `pipeline.degrade`（`decide_failure` / `error_text` / `failure_text`） | 不要在任何分支里自己 `.format(MODEL_ERROR_ANSWER, ...)` 或写 `if "429" in str(e)` |
+| 一个新的子诉求补答规则 | `delivery.coverage`（`resolve_gap_items` / `gap_count`） | 不要在 handler 里再写分句正则，也不要在 `render` 里自调 `verify_task_completion` |
 | 一个新的发送旁路 | 先问「能不能走 `compose_turn`」 | 不要直调 `send_reply` |
 
 ---

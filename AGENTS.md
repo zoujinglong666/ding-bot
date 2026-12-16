@@ -142,9 +142,9 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
 | 宿槽归一 | `agent_core/query_fragments.py` |
 | 策略分发 | `agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
-| 覆盖校验（I2 唯一入口） | `agent_core/delivery/coverage.py` `resolve_gaps` |
-| 覆盖兜底补答 | `agent_core/delivery/render.py` `ensure_answer_complete` |
-| 模型异常策略 | `reply_bot.py` `_note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
+| 覆盖校验（I2 唯一入口） | `agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
+| 覆盖兜底补答 | `agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
+| 模型异常策略 | 分类与话术：`agent_core/pipeline/degrade.py`（`decide_failure` / `error_text` / `failure_text`）；本轮状态：`reply_bot._note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
 | 文本发送（I1 唯一出口） | `agent_core/turn.py` `compose_turn`（polish/notice/send/record 编排）+ `say`；`reply_bot._send_turn_answer`（回合答复）/ `_say`（回合外通知，不写历史）只是注入包装；传输实现 `message_delivery.send_reply` |
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
@@ -249,11 +249,14 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                           回合外文本走 reply_bot._say（不写历史）
 
 待清理（只减不增）：
-  已收敛：`_handle_event_impl` 594 行 / 105 if → 六阶段（准入/意图/计划/覆盖/发送）+ 31 行编排 / 2 if
+  已收敛：`_handle_event_impl` 594 行 / 105 if → 六阶段（准入/意图/计划/覆盖/发送）+ 32 行编排 / 2 if
             （2026-12-16：阶段只返回 Decision；纯裁决在 agent_core/pipeline/，见 docs/PIPELINE.md；
               守卫 tests/test_pipeline_phases.py：主链 ≤5 if、pipeline 模块不得 send_reply/导入 reply_bot）
-  待收敛：模型失败话术在 `answer_with_tools` / 群体画像 / 按发言创作里仍各判一次 429 与模型异常；
-           下一轮统一改调 `pipeline.degrade.decide_failure`，删掉这些副本（只减不增）
+  已收敛：模型失败话术只在 `pipeline.degrade`（`decide_failure` / `error_text` / `failure_text`）；
+           `answer_with_tools` / 多任务子题 / 群体画像 / 按发言创作不再自拼 `MODEL_ERROR_ANSWER`，
+           `reply_bot` 里 `MODEL_ERROR_ANSWER.format(` 归零（2026-12-16，守卫 tests/test_ownership_guards.py）
+  已收敛：`ensure_answer_complete` 删掉 `fallback_sub_questions` 与自调 `verify_task_completion`，
+           补答是否有效统一用 `coverage.gap_count` 判定（分句与 sub_questions 同源，I2）
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
             （多任务 2026-12-14 再收敛：INTRO + 逐条 + 完成语 N+2 条 → 汇总后一次发；
               ≥5 个子任务按 1,2 / 3,4 / 5… 每 2 个一组发，避免单条超长；<5 一次发完）
@@ -287,7 +290,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 |---|---|---|
 | **P0** ✅ | 历史事故写成黄金用例（红包抢答、只答一半、模型中断、编号多问、空格分隔复合句） | 已落地：`redpacket_worth_matrix` / `rest_clause_matrix` / `model_error_notice` / `golden_multi_task_split` / `golden_model_error_answer` / `fast_path_matrix_consistent` |
 | **P1** ✅ | 抽取 `Turn` + `compose`，全部发送收敛到一处，行为保持不变 | `p1_single_send_exit`（AST 守卫）+ `p1_replay_equivalence`（黄金录音 diff 零阻断） |
-| **P2** ⏳ | 六阶段裁决已落地（`_stage_*` + `agent_core/pipeline/`，主链 31 行 / 2 个 if）；覆盖判定已统一到 `coverage.resolve_gaps`；剩余：让 `ensure_answer_complete` 复用同一入口并删除其重复判定 | `tests/test_pipeline_phases.py` 架构守卫 + P0 全绿，且换行/顿号/「然后」变体也绿 |
+| **P2** ✅ | 六阶段裁决（`_stage_*` + `agent_core/pipeline/`，主链 32 行 / 2 个 if）；覆盖判定与补答有效性统一到 `coverage`（`resolve_gap_items` / `gap_count`）；模型失败话术统一到 `pipeline.degrade` | `tests/test_pipeline_phases.py` + `tests/test_ownership_guards.py` 架构守卫 + P0 全绿，且换行/顿号/「然后」变体也绿 |
 | **P3** ✅ | 快路径注册表 `FAST_PATHS` + 不可信来源默认 deny（`untrusted=deny/allow/pattern`） | `fast_path_matrix_consistent` 覆盖 deny/allow/pattern 三类 |
 | **P4** | 分阶段预算 + 故障策略集中到单点 | 高延迟回合可解释、可截断 |
 

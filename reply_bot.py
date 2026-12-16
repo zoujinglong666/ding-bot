@@ -97,9 +97,8 @@ from agent_core.pipeline.admission import IMPL_REFUSAL, decide_inbound
 from agent_core.pipeline.plan import eligible_fast_paths
 from agent_core.pipeline.degrade import (
     GENERIC_ANSWER, MODEL_ERROR_ANSWER, RATE_LIMIT_ANSWER, decide_failure,
+    error_text, failure_reason, failure_text,
     is_rate_limit as _is_rate_limit,
-    looks_like_model_error as _looks_like_model_error,
-    model_error_brief as _model_error_brief,
 )
 from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
 from agent_core.semantic_router import route as semantic_route
@@ -605,7 +604,7 @@ def _note_model_error(exc: Exception, chat_id: str = "") -> None:
         return
     print(f"[MODEL] 模型异常 | {detail}")
     # 记到本轮上下文：后续若走固定命令兜底，答复末尾会补一句「模型异常」说明
-    reason = _model_error_brief(exc)
+    reason = failure_reason(exc)
     if not MODEL_TURN_ERROR.get():
         MODEL_TURN_ERROR.set(reason)
     _trace_set("model_error", reason)
@@ -4209,16 +4208,16 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                     ),
                     timeout=min(60.0, remaining))
                 text = resp.choices[0].message.content or ""
-        except TimeoutError:
+        except TimeoutError as e:
             print("[WARN] LLM 调用超时")
-            reason = "模型响应超时"
+            reason = failure_reason(e)
             _mark_answer_model_error(chat_id, reason)
             return None, reason
         except Exception as e:
             # 连接中断/网关 5xx 此前会一路抛到最外层变成「AI 开小差」，
             # 用户看不出是模型挂了；这里统一记成可解释的原因并进入短冷却。
             _note_model_error(e, chat_id)
-            reason = _model_error_brief(e)
+            reason = failure_reason(e)
             print(f"[WARN] 回答模型异常: {type(e).__name__}: {e} → {reason}")
             _mark_answer_model_error(chat_id, reason)
             return None, reason
@@ -4242,11 +4241,11 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
         fail_reason = _model_answer_failed(chat_id)
         if fail_reason:
             _trace_set("model_error", fail_reason)
-            return MODEL_ERROR_ANSWER.format(reason=fail_reason), tool_used
+            return error_text(fail_reason), tool_used
         text, model_err = await _call_answer_model()
         if text is None:
             if model_err:
-                return MODEL_ERROR_ANSWER.format(reason=model_err), tool_used
+                return error_text(model_err), tool_used
             return "这个问题处理超时了，换个问法再 @ 我试试 🙏", tool_used
         # 工具标记可能在正文中间（LLM 先说话再输出标记），全文检索第一个 [TOOL]；JSON 可能跨行
         m = re.search(r"\[TOOL\]\s*(\w+)\s*(\{.*)?", text, re.S)
@@ -4324,7 +4323,7 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
             if final_text:
                 return await _finalize_text(final_text), tool_used
         if final_err:
-            return MODEL_ERROR_ANSWER.format(reason=final_err), tool_used
+            return error_text(final_err), tool_used
     return "这个问题多轮检索后仍没有解决，换个问法再试试 🙏", tool_used
 
 
@@ -4660,9 +4659,8 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
         except Exception as e:
             _note_model_error(e, chat_id)
             print(f"[MULTI-TASK] 子任务{idx}失败: {type(e).__name__}: {e}")
-            answer = (MODEL_ERROR_ANSWER.format(reason=_model_error_brief(e))
-                      if _looks_like_model_error(e)
-                      else f"（这题处理失败：{type(e).__name__}）")
+            # 是否算模型失败、怎么说，只由 pipeline.degrade 判（I3）。
+            answer = failure_text(e) or f"（这题处理失败：{type(e).__name__}）"
         answer = str(answer or "").strip()
         if IMAGE_TAG in answer:
             text_before, img_prompt, text_after = _split_image_answer(answer)
@@ -4966,7 +4964,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         # 规则兜底也要走同一契约（mode/missingSlots/gate）；远端新增的弃权约束叠加其上：
         # 没认出来就显式标 abstain，不能伪装成 general 继续走工具链。
         fallback = _normalize_intent_result({}, fallback, q, context)
-        fallback = mark_abstain(fallback, model_error=_model_error_brief(e))
+        fallback = mark_abstain(fallback, model_error=failure_reason(e))
         _trace_set("abstain_kind", fallback.get("abstain_kind") or "")
         _trace_set("intent_mode", fallback.get("mode"))
         _trace_set("intent_missing_slots", fallback.get("missingSlots") or [])
@@ -6098,7 +6096,7 @@ async def _answer_group_chat_profile(chat_id: str, sender: str, question: str,
     except Exception as e:
         print(f"[PROFILE][GROUP] 画像生成失败: {type(e).__name__}: {e}")
         _note_model_error(e, chat_id)
-        return (f"⚠️ 生成群体画像时模型异常（{_model_error_brief(e)}），"
+        return (f"⚠️ 生成群体画像时模型异常（{failure_reason(e)}），"
                 "这次没有生成，稍后再 @ 我一次试试 🙏")
     traits = []
     for item in ((obj or {}).get("traits") or [])[:5]:
@@ -6180,7 +6178,7 @@ async def _answer_chat_grounded_creative(chat_id: str, sender: str, question: st
     except Exception as e:
         print(f"[CHAT-CREATIVE] 生成失败: {type(e).__name__}: {e}")
         _note_model_error(e, chat_id)
-        return (f"⚠️ 按群发言创作时模型异常（{_model_error_brief(e)}），"
+        return (f"⚠️ 按群发言创作时模型异常（{failure_reason(e)}），"
                 "这次没有生成，稍后再 @ 我一次试试 🙏")
     if not text:
         return None
@@ -6700,7 +6698,7 @@ async def ensure_answer_complete(chat_id: str, sender: str, question: str,
         str(normalized.get("intent") or ""))
     return await render_ensure_answer_complete(
         chat_id, sender, question, answer, normalized,
-        verify_task_completion, _fallback_sub_questions,
+        verify_task_completion,
         {name: INTENT_ROUTES[name][1] for name in ANSWER_COMPLETE_INTENTS},
         sender_id, deadline, on_gap=_record_gap)
 

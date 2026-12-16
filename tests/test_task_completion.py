@@ -53,7 +53,7 @@ class TestTaskCompletion(unittest.TestCase):
         out = asyncio.run(ensure_answer_complete(
             "chat-1", "张三", "去找一下利益申报的文件发到群里", DONE_ANSWER,
             {"intent": "document_qa", "sub_questions": SUBS},
-            verify_task_completion, _fallback_sub_questions, {},
+            verify_task_completion, {},
         ))
         self.assertEqual(out, DONE_ANSWER)
         self.assertNotIn("暂时没拿到可靠信息", out)
@@ -62,7 +62,7 @@ class TestTaskCompletion(unittest.TestCase):
         out = asyncio.run(ensure_answer_complete(
             "chat-1", "张三", "去找一下利益申报的文件发到群里", "好的。",
             {"intent": "document_qa", "sub_questions": SUBS},
-            verify_task_completion, _fallback_sub_questions, {},
+            verify_task_completion, {},
         ))
         self.assertIn("暂时没拿到可靠信息", out)
 

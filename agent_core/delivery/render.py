@@ -118,7 +118,7 @@ def clean_image_prompts(slots: dict) -> list[str]:
 
 async def ensure_answer_complete(
     chat_id: str, sender: str, question: str, answer: str, intent: dict,
-    verify_task_completion: Callable, fallback_sub_questions: Callable,
+    verify_task_completion: Callable,
     handler_map: dict, sender_id: str = "", deadline: float | None = None,
     on_gap: Callable | None = None,
 ) -> str:
@@ -143,8 +143,8 @@ async def ensure_answer_complete(
             print(f"[VERIFY] 补答失败: {e}")
             extra = None
         if (extra and str(extra).strip()
-                and len(verify_task_completion(extra, missing))
-                < len(verify_task_completion(answer, missing))):
+                and coverage.gap_count(extra, missing, verify_task_completion)
+                < coverage.gap_count(answer, missing, verify_task_completion)):
             answer = extra
     remaining = coverage.resolve_gap_items(question, intent, answer, verify_task_completion)
     if remaining:

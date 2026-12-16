@@ -6,7 +6,8 @@
 - 超时/连接/网关 → 模型异常话术，明确告知并让用户重试；
 - 其它异常 → 通用兜底话术。
 
-`reply_bot` 只调用 `classify_failure`，不再在各分支重复判异常类型。
+`reply_bot` 只调用 `decide_failure` / `error_text` / `failure_text`，
+不再在各分支重复判异常类型，也不自己拼接异常话术。
 """
 from __future__ import annotations
 
@@ -69,6 +70,31 @@ def decide_failure(exc: BaseException | None) -> Decision:
         return Decision(DEGRADE, answer=MODEL_ERROR_ANSWER.format(reason=reason),
                         tag="DEGRADE", reason=reason)
     return Decision(DEGRADE, answer=GENERIC_ANSWER, tag="DEGRADE", reason="unknown")
+
+
+def error_text(reason: str) -> str:
+    """已有原因字符串（短冷却记录/模型返回的失败原因）→ 对外说明。
+
+    话术拼接只在这里：任何分支想告诉用户「模型这次异常」都必须经它，
+    否则模板参数会各写一份，迟早出现两套口径。
+    """
+    return MODEL_ERROR_ANSWER.format(reason=str(reason or "模型无响应"))
+
+
+def failure_text(exc: BaseException | None) -> str:
+    """模型链路异常 → 对外说明；非模型链路异常返回空串。
+
+    供「一条消息里的子任务/创作类回答」复用：这些场景不适合回整段降级话术，
+    但「这算不算模型失败、原因是什么」必须与主链同一判据。
+    """
+    if not looks_like_model_error(exc):
+        return ""
+    return error_text(model_error_brief(exc))
+
+
+def failure_reason(exc: BaseException | None) -> str:
+    """异常 → 一句用户能懂的原因（唯一实现）。"""
+    return model_error_brief(exc)
 
 
 def classify_failure(exc: BaseException | None) -> str:

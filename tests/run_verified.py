@@ -3214,7 +3214,7 @@ def _golden_single_person_coverage() -> str:
     out = _run(agent_core_render.ensure_answer_complete(
         "cid", "邹京龙", "公司老板是谁", answer,
         {"intent": "executives", "sub_questions": subs},
-        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions, {}))
+        agent_intent.verify_task_completion, {}))
     return f"missing={len(missing)} notice={'没拿到可靠信息' in out}"
 
 
@@ -3238,7 +3238,7 @@ def _golden_coverage_silent_with_answer() -> str:
     out = _run(agent_core_render.ensure_answer_complete(
         "cid", "邹京龙", "产品经理都有谁，他们的汇报线", answer,
         {"intent": "role_members", "sub_questions": subs},
-        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions, {},
+        agent_intent.verify_task_completion, {},
         on_gap=on_gap))
     return (f"notice={'没拿到可靠信息' in out} logged={bool(gaps)} "
             f"kept={answer in out}")
@@ -3250,7 +3250,7 @@ def _golden_coverage_notice_without_answer() -> str:
     out = _run(agent_core_render.ensure_answer_complete(
         "cid", "邹京龙", "产品经理都有谁", "",
         {"intent": "role_members", "sub_questions": subs},
-        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions, {}))
+        agent_intent.verify_task_completion, {}))
     return f"notice={'没拿到可靠信息' in out}"
 
 
@@ -3308,8 +3308,7 @@ def _golden_coverage_unified_entry() -> str:
 
     _run(render.ensure_answer_complete(
         "cid", "邹京龙", question, answer, intent,
-        agent_intent.verify_task_completion, agent_intent._fallback_sub_questions,
-        {}, on_gap=on_gap))
+        agent_intent.verify_task_completion, {}, on_gap=on_gap))
     return f"gaps={len(gaps)} logged={bool(seen)}"
 
 

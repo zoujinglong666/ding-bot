@@ -110,3 +110,14 @@ def resolve_gaps(
     """文本形态的缺口列表（兼容旧调用方）。"""
     return [str(item.get("text") or "")
             for item in resolve_gap_items(question, intent, answer, verify)]
+
+
+def gap_count(
+    answer: str, gaps: list | None, verify: Callable[[str, list], list] | None = None,
+) -> int:
+    """在一份已知缺口清单上，统计仍未被这份答案覆盖的条数。
+
+    补答是否有用只看这个数：`render` 不再自己调 `verify_task_completion` 比较两次，
+    否则「什么算覆盖」会多出第二个判据。
+    """
+    return len(missing_sub_questions(answer, gaps, verify))
