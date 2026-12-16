@@ -134,7 +134,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 | 关注点 | 位置 |
 |---|---|
-| 主链路（一大段 if 链，**重构靶点**） | `reply_bot.py` `_handle_event_impl`（约 6487 行起），快路径链约 6799–6930 行 |
+| 主链编排（**只做**取事件→走阶段→发结果） | `reply_bot.py` `_handle_event_impl`（约 31 行 / ≤5 个 if） |
+| 六阶段裁决（准入/意图/计划/覆盖/发送/降级） | `reply_bot._stage_admission` / `_stage_intent` / `_stage_plan` / `_stage_coverage` / `_stage_compose`；纯裁决见 `agent_core/pipeline/`（`decision.py` / `admission.py` / `plan.py` / `degrade.py`），说明见 `docs/PIPELINE.md` |
 | 请求包装/trace | `reply_bot.handle_event` |
 | 快路径门禁 | `agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny） |
 | 向量准入（唯一裁决点） | `agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
@@ -165,7 +166,9 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 - 群聊免 @ / 私聊免 `/` 的唯一例外是 `pending_action.accepts_bare_reply`：只对该会话里刚被问过确认的那个人、只在 TTL 内有效。
 - `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
 - `PROJECT_GUIDE.md` 为 GBK 编码。
-- 单文件 `reply_bot.py` 约 8000 行，**禁止整体重写**；只做定点抽取（先抽 `Turn`，再抽阶段）。
+- 单文件 `reply_bot.py` 仍很大，**禁止整体重写**；判断一律下沉到六阶段（`_stage_*`）或
+  `agent_core/pipeline/`。新增判断时先问「属于准入/意图/计划/覆盖/发送/降级哪一类」，
+  不要在 `_handle_event_impl` 里加 if（守卫：`tests/test_pipeline_phases.py` 要求主链 ≤5 个 if）。
 - 回放同一个问题两次会被 `_route_question_hits`（同一问题反复路由防抖）和 FAQ `CACHE` 拦住，
   表现为第二轮「试了几次还是拿不准」或「（来自缓存）」。`runner._reset_runtime_state` 每回合清零，
   **不要**在测试里手动绕开这条。
@@ -246,6 +249,11 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                           回合外文本走 reply_bot._say（不写历史）
 
 待清理（只减不增）：
+  已收敛：`_handle_event_impl` 594 行 / 105 if → 六阶段（准入/意图/计划/覆盖/发送）+ 31 行编排 / 2 if
+            （2026-12-16：阶段只返回 Decision；纯裁决在 agent_core/pipeline/，见 docs/PIPELINE.md；
+              守卫 tests/test_pipeline_phases.py：主链 ≤5 if、pipeline 模块不得 send_reply/导入 reply_bot）
+  待收敛：模型失败话术在 `answer_with_tools` / 群体画像 / 按发言创作里仍各判一次 429 与模型异常；
+           下一轮统一改调 `pipeline.degrade.decide_failure`，删掉这些副本（只减不增）
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
             （多任务 2026-12-14 再收敛：INTRO + 逐条 + 完成语 N+2 条 → 汇总后一次发；
               ≥5 个子任务按 1,2 / 3,4 / 5… 每 2 个一组发，避免单条超长；<5 一次发完）
@@ -279,7 +287,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 |---|---|---|
 | **P0** ✅ | 历史事故写成黄金用例（红包抢答、只答一半、模型中断、编号多问、空格分隔复合句） | 已落地：`redpacket_worth_matrix` / `rest_clause_matrix` / `model_error_notice` / `golden_multi_task_split` / `golden_model_error_answer` / `fast_path_matrix_consistent` |
 | **P1** ✅ | 抽取 `Turn` + `compose`，全部发送收敛到一处，行为保持不变 | `p1_single_send_exit`（AST 守卫）+ `p1_replay_equivalence`（黄金录音 diff 零阻断） |
-| **P2** ⏳ | 覆盖判定已统一到 `coverage.resolve_gaps`；剩余：让 `ensure_answer_complete` 复用同一入口并删除其重复判定 | P0 全绿，且换行/顿号/「然后」变体也绿 |
+| **P2** ⏳ | 六阶段裁决已落地（`_stage_*` + `agent_core/pipeline/`，主链 31 行 / 2 个 if）；覆盖判定已统一到 `coverage.resolve_gaps`；剩余：让 `ensure_answer_complete` 复用同一入口并删除其重复判定 | `tests/test_pipeline_phases.py` 架构守卫 + P0 全绿，且换行/顿号/「然后」变体也绿 |
 | **P3** ✅ | 快路径注册表 `FAST_PATHS` + 不可信来源默认 deny（`untrusted=deny/allow/pattern`） | `fast_path_matrix_consistent` 覆盖 deny/allow/pattern 三类 |
 | **P4** | 分阶段预算 + 故障策略集中到单点 | 高延迟回合可解释、可截断 |
 

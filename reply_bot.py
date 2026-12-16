@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 from collections import OrderedDict, deque
+from dataclasses import dataclass, field
 from datetime import datetime
 
 import aiohttp
@@ -87,6 +88,19 @@ from agent_core.web_fetch import fetch_url
 from agent_core.verifier import redact_unsupported, verify_answer_evidence
 from agent_core.confidence import calibrate as calibrate_intent
 from agent_core import intent_admission
+# 六阶段裁决层：阶段只返回 Decision，发送仍只有 compose_turn 一个出口。
+from agent_core.pipeline.decision import (
+    CONTINUE, DEGRADE, REPLY, STOP, Decision,
+    proceed as _proceed, stop as _stop, reply as _reply,
+)
+from agent_core.pipeline.admission import IMPL_REFUSAL, decide_inbound
+from agent_core.pipeline.plan import eligible_fast_paths
+from agent_core.pipeline.degrade import (
+    GENERIC_ANSWER, MODEL_ERROR_ANSWER, RATE_LIMIT_ANSWER, decide_failure,
+    is_rate_limit as _is_rate_limit,
+    looks_like_model_error as _looks_like_model_error,
+    model_error_brief as _model_error_brief,
+)
 from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
 from agent_core.semantic_router import route as semantic_route
 from agent_core.semantic_router import warmup as semantic_router_warmup
@@ -510,52 +524,15 @@ _DECISION_MEMO: dict[tuple[str, str, str, bool], tuple[float, set[str] | None]] 
 MODEL_COOLDOWN = int(os.getenv("MODEL_COOLDOWN_SECONDS", "60"))
 _model_block_until = 0.0  # 无群上下文时的全局冷却
 _model_block_by_chat: dict[str, float] = {}  # 按群冷却：一群限流不再拖垮所有群
-# 429 降级统一话术：固定命令仍可用，纯问答等冷却结束
-RATE_LIMIT_ANSWER = ("模型额度暂时用尽（429 限流）。构建、查构建日志等固定命令仍可用；"
-                     "纯问答大约 1 分钟后恢复，或升级套餐/更换 API Key 🙏")
+# 429 降级话术的唯一实现已移到 agent_core.pipeline.degrade（导入见上方）。
 # typed contract 门禁从影子切到实跑：所有意图的 clarify/reject 都必须在同一处裁决。
 INTENT_GATE_ENFORCE_ALL = os.getenv("INTENT_GATE_ENFORCE_ALL", "1") != "0"
 
-# 回答模型硬故障（超时/连接中断，非 429）统一话术：
-# 这类问题必须模型作答，模型不可达时必须明确告知，不能拿降级结果冒充答案（2026-12-08 红包事故）。
-MODEL_ERROR_ANSWER = ("⚠️ 这个问题需要模型来答，但模型服务这次异常（{reason}）。"
-                      "为了不给你一个错误答案，我先停在这里，稍后再 @ 我一次试试；"
-                      "查群成员、构建状态这类固定命令不受影响 🙏")
+# 回答模型硬故障话术与异常分类的唯一实现：agent_core.pipeline.degrade。
 # 回答模型故障后的按群短冷却：模型已不可达时继续干等 60s 只会更糟，先直接说明。
 MODEL_ERROR_COOLDOWN = int(os.getenv("MODEL_ERROR_COOLDOWN_SECONDS", "20"))
 _model_answer_fail_until: dict[str, float] = {}
 _model_answer_fail_reason: dict[str, str] = {}
-
-
-def _is_rate_limit(exc: Exception) -> bool:
-    s = str(exc or "").lower()
-    return "429" in s or "rate limit" in s
-
-
-def _model_error_brief(exc: Exception) -> str:
-    """把模型异常压缩成一句用户能懂的原因。"""
-    if _is_rate_limit(exc):
-        return "接口限流(429)"
-    name = type(exc).__name__
-    if "Timeout" in name or "timeout" in name.lower():
-        return "模型响应超时"
-    if "Connection" in name:
-        return "模型连接中断"
-    if "RateLimit" in name or "Quota" in name:
-        return "模型额度受限"
-    return f"模型调用失败（{name}）"
-
-
-def _looks_like_model_error(exc: Exception) -> bool:
-    """粗判异常是否来自模型链路（网络/超时/网关），用于决定是否说「模型异常」。"""
-    if _is_rate_limit(exc) or isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
-        return True
-    name = type(exc).__name__
-    if any(t in name for t in ("APIConnection", "APIError", "APITimeout",
-                               "RateLimit", "Timeout", "Connection")):
-        return True
-    s = str(exc or "").lower()
-    return any(k in s for k in ("connection error", "timed out", "timeout", "rate limit"))
 
 
 def _mark_answer_model_error(chat_id: str, reason: str) -> None:
@@ -925,7 +902,7 @@ INTENT_TIMEOUT = float(os.getenv("INTENT_TIMEOUT", "15.0"))
 INTENT_CHAIN_TIMEOUT = min(60.0, INTENT_TIMEOUT * max(1, len(INTENT_MODELS)))
 
 # 实现细节一律不外泄：识别已迁至 ContentSemantics.risk_flags。
-_IMPL_REFUSAL = "这个我不方便透露哈，可以问我能帮你做什么。"
+_IMPL_REFUSAL = IMPL_REFUSAL  # 兼容旧引用；唯一实现见 agent_core.pipeline.admission
 
 
 histories: dict[tuple[str, str], deque] = {}
@@ -7797,206 +7774,221 @@ async def _redirect_leave_to_dm(evt: dict, question: str) -> bool:
     return True
 
 
-async def _handle_event_impl(evt: dict, question: str):
-    """处理一条已通过路由与清洗的提问（在 worker 协程内执行，同群串行）"""
-    chat_id = str(evt.get("conversation_id") or "")
-    is_dm = dm_entry.is_direct(chat_id)
-    # 防御性群校验（正常路径已在路由层过滤）；私聊入口不是群，单独放行
-    if not is_dm and not is_group_allowed(chat_id):
-        print(f"[SKIP] 非目标群消息: {str(chat_id)[-8:]}")
-        return
-    # 发送人昵称是不可信输入：清洗换行/控制字符并截断，避免提示词注入
-    sender = clean_sender(clean_text(str(evt.get("sender") or "")))
-    sender_id = str(evt.get("sender_open_dingtalk_id") or "")
-    admin = is_admin(sender_id, sender)
-    media_only = bool(evt.get("_media_only"))
-    raw_text = question.strip()
-    deadline = time.monotonic() + max(30, HANDLE_TIMEOUT - 15)
+@dataclass
+class _TurnState:
+    """一轮对话的阶段间共享状态。
 
-    async def reply_with_history(answer: str, tag: str) -> bool:
-        # 唯一出口在 _send_turn_answer：异常说明、投递、成功后写历史只实现一次。
+    阶段只读/写这里的结构化事实；是否发送由阶段返回的 `Decision` 决定，
+    真正的发送只发生在 `_handle_event_impl` 与显式旁路（`_say` / 卡片）。
+    """
+
+    evt: dict
+    question: str
+    chat_id: str
+    is_dm: bool
+    sender: str
+    sender_id: str
+    admin: bool
+    media_only: bool
+    raw_text: str
+    deadline: float
+    semantics: object = None
+    decision: object = None
+    intent: dict = field(default_factory=dict)
+    calib: dict = field(default_factory=dict)
+    img_desc: str | None = None
+    answer: str = ""
+    tag: str = "REPLY"
+    tool_used: bool = False
+    faq_key: tuple | None = None
+    from_dispatch: bool = False
+
+    async def reply(self, answer: str, tag: str) -> bool:
+        # 唯一文本出口：异常说明、投递、成功后写历史只实现一次。
         return await _send_turn_answer(
-            chat_id, answer, question, sender, sender_id, tag)
+            self.chat_id, answer, self.question, self.sender, self.sender_id, tag)
 
-    # 私聊控制台的自检和空命令先走确定性回复，不依赖模型，也不写群历史语义。
-    if is_dm:
-        if is_dm_self_check(raw_text):
-            await reply_with_history(
-                f"{display_name(sender, sender_id)}，在的～私聊控制台已连通。"
-                "直接输入问题就能对话；请假直接说日期和类型即可。", "DM-PING")
-            return
-        if not raw_text and not media_only:
-            await reply_with_history(
-                "请用 / 开头输入命令；直接输入问题也可以对话。", "DM-USAGE")
-            return
-    print(f"[MSG] {sender}@{str(chat_id)[-8:]}: {_safe_log_text(chat_id, question)}")
-    semantics = analyze_content(question, evt, sender, sender_id)
-    journal_emit("content.analyzed", semantics=semantics.as_log_dict())
+
+async def _stage_admission(ctx: _TurnState) -> Decision:
+    """准入：白名单 / 私聊固定回复 / 安全边界 / 确定性命令 / 图片 / 请假 / URL 直取。"""
+    verdict = decide_inbound(
+        is_dm=ctx.is_dm,
+        group_allowed=is_group_allowed(ctx.chat_id),
+        dm_self_check=is_dm_self_check(ctx.raw_text),
+        raw_text=ctx.raw_text,
+        media_only=ctx.media_only,
+        name=display_name(ctx.sender, ctx.sender_id),
+    )
+    if verdict.action == STOP:
+        print(f"[SKIP] 非目标群消息: {str(ctx.chat_id)[-8:]}")
+        return verdict
+    if verdict.action == REPLY:
+        return verdict
+    print(f"[MSG] {ctx.sender}@{str(ctx.chat_id)[-8:]}: {_safe_log_text(ctx.chat_id, ctx.question)}")
+    ctx.semantics = analyze_content(ctx.question, ctx.evt, ctx.sender, ctx.sender_id)
+    journal_emit("content.analyzed", semantics=ctx.semantics.as_log_dict())
     # 实现细节属于安全边界：任何人不答，避免泄露模型/架构/提示词/密钥线索。
-    if "implementation_probe" in semantics.risk_flags:
-        await reply_with_history(_IMPL_REFUSAL, "PRIVACY")
-        print(f"[REPLY][PRIVACY] -> {sender}: 实现细节拒绝回答")
-        return
+    if "implementation_probe" in ctx.semantics.risk_flags:
+        print(f"[REPLY][PRIVACY] -> {ctx.sender}: 实现细节拒绝回答")
+        return _reply(_IMPL_REFUSAL, "PRIVACY")
     # 确定性控制命令由内容语义层识别，在模型之前执行。
-    if await maybe_handle_proxy_command(chat_id, sender, sender_id, question, admin, semantics):
-        return
-    if await maybe_handle_merge_command(chat_id, sender, sender_id, question, admin, semantics):
-        return
-    if await maybe_handle_clock_command(chat_id, sender, sender_id, question, semantics):
-        return
+    if await maybe_handle_proxy_command(
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin, ctx.semantics):
+        return _stop()
+    if await maybe_handle_merge_command(
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin, ctx.semantics):
+        return _stop()
+    if await maybe_handle_clock_command(
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.semantics):
+        return _stop()
     # 禅道任务联动：「我的禅道任务」确定性查询（触发词窄口径，其余交回管线）
     if await maybe_handle_zentao_task_command(
-            chat_id, sender, sender_id, question, admin, is_dm):
-        return
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin, ctx.is_dm):
+        return _stop()
     # 待确认写操作：上一轮问过「确认要…吗？」，这一轮的「确认/取消」必须落到那个动作上，
     # 不能再交给意图模型重新理解（2026-12-15：「确认」被构建日志快路径抢答）。
-    pending_reply = await maybe_handle_pending_action(chat_id, sender, sender_id, question)
+    pending_reply = await maybe_handle_pending_action(
+        ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question)
     if pending_reply:
-        await reply_with_history(pending_reply, "WRITE-CONFIRM")
-        return
+        return _reply(pending_reply, "WRITE-CONFIRM")
     # 一句话审批：「同意/拒绝 审批」确定性快路径（仅管理员，走写确认网关挂起）。
     # 必须排在 pending_action 之后：有挂起动作时「同意」要优先续跑那个动作。
     approval_reply = await maybe_handle_approval_command(
-        chat_id, sender, sender_id, question, admin)
+        ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin)
     if approval_reply:
-        await reply_with_history(approval_reply, "APPROVAL")
-        return
+        return _reply(approval_reply, "APPROVAL")
     # 定时任务管理：取消/清空/列表确定性快路径（管理员）
     reminder_reply = await maybe_handle_reminder_command(
-        chat_id, sender, sender_id, question, admin)
+        ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin)
     if reminder_reply:
-        await reply_with_history(reminder_reply, "REMINDER-MGT")
-        return
+        return _reply(reminder_reply, "REMINDER-MGT")
     # 输入规整：图片先解析成文本，让意图识别和后续回答看到完整问题。
     img_desc = None
     try:
         img_desc = await asyncio.wait_for(
-            describe_inbound_image(evt),
-            timeout=min(45.0, max(5.0, _remaining(deadline))))
+            describe_inbound_image(ctx.evt),
+            timeout=min(45.0, max(5.0, _remaining(ctx.deadline))))
     except TimeoutError:
         print("[IMG-IN] 图片解析超时")
     except Exception as e:
         print(f"[IMG-IN] 图片解析异常: {e}")
+    ctx.img_desc = img_desc
     if img_desc:
-        base_q = question.strip() or "请看看这张图片"
-        question = (f"{base_q}\n（用户随消息发了一张图片，图片内容："
-                    f"{img_desc.strip()[:_IMG_DESC_MAX]}）")
+        base_q = ctx.question.strip() or "请看看这张图片"
+        ctx.question = (f"{base_q}\n（用户随消息发了一张图片，图片内容："
+                        f"{img_desc.strip()[:_IMG_DESC_MAX]}）")
         print(f"[IMG-IN] 图片已解析: {img_desc.strip()[:60]}")
-    elif media_only:
-        await _say(chat_id, "图片/文件没读懂，可以补一句文字说明想让我做什么吗？🙏")
-        return
+    elif ctx.media_only:
+        await _say(ctx.chat_id, "图片/文件没读懂，可以补一句文字说明想让我做什么吗？🙏")
+        return _stop()
     # 请假草稿续跑：草稿已记住类型/时间，用户回「明天」「病假」「确认提交」
     # 直接续跑，比走意图模型快一个数量级，也避免模型重新问一遍。
-    if admin:
+    if ctx.admin:
         import leave_flow
-        if not is_dm:
+        if not ctx.is_dm:
             # 群里发起或续聊请假：一个字都不回，整单转到私聊控制台执行。
             # 群里出现假期类型/时间/事由/代理人就等于全公司广播，隐私优先。
             has_draft = bool(leave_flow.load_draft(
-                leave_flow.draft_key(chat_id, sender_id, sender)))
-            if has_draft or (raw_text and leave_flow.is_leave_request(question)):
-                if await _redirect_leave_to_dm(evt, question):
-                    return
+                leave_flow.draft_key(ctx.chat_id, ctx.sender_id, ctx.sender)))
+            if has_draft or (ctx.raw_text and leave_flow.is_leave_request(ctx.question)):
+                if await _redirect_leave_to_dm(ctx.evt, ctx.question):
+                    return _stop()
                 # 2026-12-08 修复：私聊不可用改为 fail-closed，只回一句不含
                 # 假期类型/时间/事由/代理人的提示。
                 # 原因：旧代码此时继续走群内请假快路径，等于把隐私方案广播到群里。
-                await reply_with_history(
+                return _reply(
                     "请假涉及隐私，请先在和自己的聊天窗口里打开私聊入口后再试；"
                     "当前私聊入口暂不可用，群里不会展示请假详情。", "LEAVE-DM-DOWN")
-                return
         # 禅道 bug → CodeBuddy 补丁：两步人工介入，只在私聊里展示 bug 正文与 diff。
-        if is_dm:
+        if ctx.is_dm:
             import zentao_flow
-            zreply = await zentao_flow.continue_flow(chat_id, sender_id, question)
+            zreply = await zentao_flow.continue_flow(ctx.chat_id, ctx.sender_id, ctx.question)
             if zreply:
-                await reply_with_history(zreply, "ZENTAO")
-                return
+                return _reply(zreply, "ZENTAO")
             # 支持完整 bug-view 链接，也支持命令式「修复#7746」；question 已剥 / 前缀。
             # 只在确认流程未命中时解析，且必须显式给出链接或 #编号，不误伤普通聊天。
-            bug_url = zentao_tools.extract_bug_ref(question) or zentao_tools.extract_bug_url(raw_text)
+            bug_url = (zentao_tools.extract_bug_ref(ctx.question)
+                       or zentao_tools.extract_bug_url(ctx.raw_text))
             if bug_url:
-                zreply = await zentao_flow.start(chat_id, sender_id, bug_url)
-                await reply_with_history(zreply, "ZENTAO")
-                return
+                zreply = await zentao_flow.start(ctx.chat_id, ctx.sender_id, bug_url)
+                return _reply(zreply, "ZENTAO")
         # 2026-12-08 修复：「查看我的请假」走审批查询，不再误回请假模板。
         # 原因：查询语义含“请假”二字，旧快路径把它当成发起请假。
-        if raw_text and leave_flow.is_leave_query(question):
-            if not is_dm:
-                await reply_with_history(
+        if ctx.raw_text and leave_flow.is_leave_query(ctx.question):
+            if not ctx.is_dm:
+                return _reply(
                     "请假记录涉及隐私，请到和自己的聊天窗口里发「查看我的请假」。",
                     "LEAVE-QUERY-PRIVACY")
-            else:
-                qctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
-                        "question": question}
-                text, _obs = await _run_tool_impl(
-                    "list_approvals",
-                    {"scope": "submitted", "limit": 10, "keyword": "休假申请"},
-                    qctx, timeout=60)
-                if text.startswith(TOOL_GUARD_PREFIX):
-                    text = text[len(TOOL_GUARD_PREFIX):].strip()
-                await reply_with_history(text, "LEAVE-QUERY")
-            return
+            qctx = {"chat_id": ctx.chat_id, "sender": ctx.sender, "sender_id": ctx.sender_id,
+                    "question": ctx.question}
+            text, _obs = await _run_tool_impl(
+                "list_approvals",
+                {"scope": "submitted", "limit": 10, "keyword": "休假申请"},
+                qctx, timeout=60)
+            if text.startswith(TOOL_GUARD_PREFIX):
+                text = text[len(TOOL_GUARD_PREFIX):].strip()
+            return _reply(text, "LEAVE-QUERY")
         # 只发了一张图（多半是补病假条）：草稿已出方案就直接并进去重新预览
-        if img_desc and not raw_text:
-            leave_reply = await maybe_attach_leave_photo(chat_id, sender, sender_id)
+        if ctx.img_desc and not ctx.raw_text:
+            leave_reply = await maybe_attach_leave_photo(ctx.chat_id, ctx.sender, ctx.sender_id)
             if leave_reply:
-                await reply_with_history(leave_reply, "LEAVE")
-                return
+                return _reply(leave_reply, "LEAVE")
         # 2026-12-08 修复：未一次给全字段时先发可复制模板。
         # 原因：原流程逐字段追问，用户要来回多轮；模板一次收齐类型/时间/事由/代理人。
-        if raw_text:
-            ukey = str(sender_id or sender or "").strip()
+        if ctx.raw_text:
+            ukey = str(ctx.sender_id or ctx.sender or "").strip()
             defaults = {
                 "agent": leave_flow.user_default(ukey, "agent"),
                 "hire_date": leave_flow.user_default(ukey, "hire_date"),
             }
-            if leave_flow.needs_leave_template(question, defaults):
-                await reply_with_history(leave_flow.build_leave_template(defaults),
-                                         "LEAVE-TEMPLATE")
-                return
-        leave_reply = await maybe_continue_leave(chat_id, sender, sender_id, question)
+            if leave_flow.needs_leave_template(ctx.question, defaults):
+                return _reply(leave_flow.build_leave_template(defaults), "LEAVE-TEMPLATE")
+        leave_reply = await maybe_continue_leave(
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question)
         if leave_reply:
-            await reply_with_history(leave_reply, "LEAVE")
-            return
+            return _reply(leave_reply, "LEAVE")
         # 首次请假请求：窄口径规则命中就直接进工具，省掉一轮意图模型。
         # 只覆盖「明确在为自己发起请假」的说法，制度/查询类由 is_leave_request 挡掉。
         # raw_text 为空说明只发了一张图：图片描述里的「请假」字样不能被当成用户请求。
-        if raw_text and leave_flow.is_leave_request(question):
-            if leave_flow.detect_confirm(question):
+        if ctx.raw_text and leave_flow.is_leave_request(ctx.question):
+            if leave_flow.detect_confirm(ctx.question):
                 # 没有草稿却收到「确认提交」：多半是重复确认或已超时，别新建一单
-                await reply_with_history(
+                return _reply(
                     "现在没有待提交的请假方案（可能已经提交，或草稿超过 15 分钟失效了）。"
                     "要请假直接说一句「明天请一天病假」就行。", "LEAVE")
-                return
             leave_reply = await _leave_fast_run(
-                _leave_args_from_text(question),
-                {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
-                 "question": question})
-            await reply_with_history(leave_reply, "LEAVE")
-            return
+                _leave_args_from_text(ctx.question),
+                {"chat_id": ctx.chat_id, "sender": ctx.sender, "sender_id": ctx.sender_id,
+                 "question": ctx.question})
+            return _reply(leave_reply, "LEAVE")
     # 显式 URL + 总结要求：直接抓原文，不走 search_web 猜主题。
     if await maybe_summarize_url(
-            chat_id, sender, sender_id, question, deadline, reply_with_history):
-        return
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.deadline, ctx.reply):
+        return _stop()
     # 阶段 A-4：同一问题被反复路由时停止重试，直接问用户（防一直错一直重试）
-    reset_route_handoffs(chat_id, sender)
-    if route_question_exhausted(chat_id, sender, question):
-        await _say(chat_id, "这个问题我已经试了几次还是拿不准，"
-                            "能换个说法或补充一下范围吗？")
-        print(f"[ROUTE] 同一问题重复路由超限，停止重试: {question[:40]!r}")
-        return
-    note_route_question(chat_id, sender, question)
+    reset_route_handoffs(ctx.chat_id, ctx.sender)
+    if route_question_exhausted(ctx.chat_id, ctx.sender, ctx.question):
+        await _say(ctx.chat_id, "这个问题我已经试了几次还是拿不准，"
+                                "能换个说法或补充一下范围吗？")
+        print(f"[ROUTE] 同一问题重复路由超限，停止重试: {ctx.question[:40]!r}")
+        return _stop()
+    note_route_question(ctx.chat_id, ctx.sender, ctx.question)
+    return _proceed()
+
+
+async def _stage_intent(ctx: _TurnState) -> Decision:
+    """意图：向量召回 + 准入 + 模型分类 + 语义改写 + 弃权/门禁。"""
     # 阶段 B：向量路由层先行，命中就跳过意图大模型（省 token 与延迟）
     # route() 是同步的（首次调用要加载 embedding 模型、约 16s），必须放线程池，
     # 否则会阻塞整个事件循环，连心跳与其它群的消息一起卡住。
-    vr = await asyncio.to_thread(semantic_route, question)
+    vr = await asyncio.to_thread(semantic_route, ctx.question)
     route_agreement = None
-    admission = intent_admission.check(question, vr)
-    _trace_set("route_validation", {"action": admission.action,
-                                    "reason": admission.reason,
-                                    "evidence": admission.evidence})
-    if vr.get("accepted") and admission.action == intent_admission.ALLOW:
-        intent = _intent_from_route(question, vr)
+    vec_verdict = intent_admission.check(ctx.question, vr)
+    _trace_set("route_validation", {"action": vec_verdict.action,
+                                    "reason": vec_verdict.reason,
+                                    "evidence": vec_verdict.evidence})
+    if vr.get("accepted") and vec_verdict.action == intent_admission.ALLOW:
+        intent = _intent_from_route(ctx.question, vr)
         print(f"[ROUTE] 向量层命中 intent={intent['intent']} score={vr['score']} "
               f"margin={vr['margin']} backend={vr.get('backend')} "
               f"例句={vr.get('matched_example')!r}")
@@ -8004,15 +7996,15 @@ async def _handle_event_impl(evt: dict, question: str):
         # 模型意图优先：语义判断全部在 classify_intent_llm 完成。
         # 向量 accepted 但准入层拦下时同样交回模型。
         if vr.get("accepted"):
-            print(f"[ROUTE] 向量准入拦截({admission.reason}) intent={vr.get('intent')} "
-                  f"score={vr.get('score')} evidence={admission.evidence}")
+            print(f"[ROUTE] 向量准入拦截({vec_verdict.reason}) intent={vr.get('intent')} "
+                  f"score={vr.get('score')} evidence={vec_verdict.evidence}")
         intent = await classify_intent_llm(
-            question, sender, sender_id, deadline,
-            context=_recent_context(chat_id, sender), chat_id=chat_id)
+            ctx.question, ctx.sender, ctx.sender_id, ctx.deadline,
+            context=_recent_context(ctx.chat_id, ctx.sender), chat_id=ctx.chat_id)
         # 校准资格唯一归属 intent_admission：准入层已 DEFER 的向量不可信，
         # 不能再拿它的 top 意图压低模型置信度（2026-12-14 审查修复）。
         if vr.get("intent") and intent_admission.agreement_eligible_after_admission(
-                vr, admission):
+                vr, vec_verdict):
             route_agreement = ("agree" if vr["intent"] == intent.get("intent")
                                else "disagree")
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 顶层={vr.get('intent')} "
@@ -8020,15 +8012,17 @@ async def _handle_event_impl(evt: dict, question: str):
         else:
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 不参与一致性校准")
     # 岗位人数等修复只由 intent_layer 裁决并回写，主链路不再单独打补丁。
-    semantics = analyze_content(question, evt, sender, sender_id, intent_decision=intent)
-    decision = semantics.decision
+    ctx.semantics = analyze_content(
+        ctx.question, ctx.evt, ctx.sender, ctx.sender_id, intent_decision=intent)
+    decision = ctx.semantics.decision
+    ctx.decision = decision
     journal_emit("intent.decided", decision=decision.as_log_dict())
     _ctx_text, _ctx_sources = project_context(
-        question=question, recent=_recent_context(chat_id, sender),
+        question=ctx.question, recent=_recent_context(ctx.chat_id, ctx.sender),
         decision=decision.as_log_dict())
     journal_emit("context.built", sources=_ctx_sources, chars=len(_ctx_text))
     if decision.raw_intent != decision.intent or decision.conflicts:
-        print(f"[INTENT-LAYER] {question[:40]!r}: {decision.as_log_dict()}")
+        print(f"[INTENT-LAYER] {ctx.question[:40]!r}: {decision.as_log_dict()}")
     if decision.intent != decision.raw_intent or decision.route == "legacy":
         intent = decision.apply_to(intent)
     # trace 只记最终执行的意图；模型原始意图在发生改写时另存 intent_raw。
@@ -8038,24 +8032,24 @@ async def _handle_event_impl(evt: dict, question: str):
     # 校准分数必须回写：下游 _intent_allowed_tools 读 intent["confidence"]，
     # 不回写则 route_disagree 压到 0.6 的判定形同虚设，仍按原始高置信放行。
     intent["confidence"] = calib["score"]
+    ctx.calib = calib
     print(f"[CONF] score={calib['score']} band={calib['band']} "
           f"reasons={calib['reasons']}")
     # 显式弃权：规则兜底/限流时「没认出来」不能再伪装成 general 进工具链。
     # 必须早于 _skip_clarify、contract 门禁与所有快路径，否则卡片回灌会绕过澄清继续查工具。
     if str(intent.get("intent") or "") == ABSTAIN_INTENT:
         note = str(intent.get("clarify_question") or ABSTAIN_CLARIFY)
-        await reply_with_history(f"{display_name(sender, sender_id)}，{note}", "ABSTAIN")
-        return
+        return _reply(f"{display_name(ctx.sender, ctx.sender_id)}，{note}", "ABSTAIN")
 
     # 2026-12-08 新增：优先意图接统一 mode/missingSlots 门禁，其余意图仅影子观察。
     # 原因：confidence/actionable_plan 互相覆盖造成“查询变创建、吐槽变查人”。
-    intent = apply_intent_contract(intent, question)
+    intent = apply_intent_contract(intent, ctx.question)
     gate = decide_gate(intent)
     intent["gate"] = gate
     _trace_set("intent_gate", gate)
     _trace_set("intent_mode", intent.get("mode"))
     _trace_set("intent_missing_slots", intent.get("missingSlots") or [])
-    if not evt.get("_skip_clarify") and (
+    if not ctx.evt.get("_skip_clarify") and (
             INTENT_GATE_ENFORCE_ALL or str(intent.get("intent") or "") in GATED_INTENTS):
         _log(f"[INTENT-GATE] intent={intent.get('intent')} mode={intent.get('mode')} "
              f"missing={intent.get('missingSlots') or []} decision={gate}")
@@ -8064,7 +8058,7 @@ async def _handle_event_impl(evt: dict, question: str):
             # 动作已具体（如 action=mention_all）时，模型的 clarify 实际是在问
             # 「确认要执行吗」。确认必须由 pending_action 挂起后生成，不能让模型
             # 这句话直接发出去，否则用户回「确认」时没有动作可续（I6）。
-            if not missing and _clarify_is_executable(intent, question):
+            if not missing and _clarify_is_executable(intent, ctx.question):
                 print("[INTENT-GATE] 动作已可执行，跳过模型澄清，交给写操作挂起/执行")
             else:
                 labels = {"leave_type": "请假类型", "start": "开始时间", "end": "结束时间",
@@ -8074,22 +8068,22 @@ async def _handle_event_impl(evt: dict, question: str):
                 text = str(intent.get("clarify_question") or "").strip()
                 if not text:
                     text = ("请补充：" + "、".join(parts)) if parts else "能再说明一下你的具体需求吗？"
-                answer = f"{display_name(sender, sender_id)}，{text}"
+                answer = f"{display_name(ctx.sender, ctx.sender_id)}，{text}"
                 await compose_turn(
-                    Turn(chat_id, sender, sender_id, question, answer, "INTENT-GATE"),
+                    Turn(ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, answer, "INTENT-GATE"),
                     send=send_reply, record=record_history,
                     notice=_with_model_error_notice,
                     safe_log=_safe_log_text, display_name=display_name)
-                print(f"[REPLY][INTENT-GATE] -> {sender}")
-                return
+                print(f"[REPLY][INTENT-GATE] -> {ctx.sender}")
+                return _stop()
         if gate == "reject":
-            answer = f"{display_name(sender, sender_id)}，这个请求我不能执行。"
+            answer = f"{display_name(ctx.sender, ctx.sender_id)}，这个请求我不能执行。"
             await compose_turn(
-                Turn(chat_id, sender, sender_id, question, answer, "INTENT-GATE-REJECT"),
+                Turn(ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, answer, "INTENT-GATE-REJECT"),
                 send=send_reply, record=None, notice=lambda x: x,
                 safe_log=_safe_log_text, display_name=display_name)
-            print(f"[REPLY][INTENT-GATE] -> {sender}")
-            return
+            print(f"[REPLY][INTENT-GATE] -> {ctx.sender}")
+            return _stop()
     # 门禁通过后映射到现有 handler；新意图名仍保留在 trace 的 intent_raw。
     raw_intent = str(intent.get("intent") or "")
     if raw_intent in ROUTE_ALIASES:
@@ -8100,196 +8094,200 @@ async def _handle_event_impl(evt: dict, question: str):
         intent["intent"] = route_intent(raw_intent)
         # trace.intent 跟着写最终 handler 名，alias 前后不再各记一份。
         _trace_set("intent", str(intent.get("intent") or ""))
+    ctx.intent = intent
     # 2026-12-08 新增：闲聊域统一入口；吐槽继续走主对话，画像走群聊证据链路。
     if str(intent.get("intent") or "") == "chitchat":
         casual = await maybe_answer_casual_chat(
-            chat_id, sender, question, deadline, sender_id, admin, intent.get("slots"))
+            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline,
+            ctx.sender_id, ctx.admin, intent.get("slots"))
         if casual:
-            await reply_with_history(casual, "CASUAL")
-            return
+            return _reply(casual, "CASUAL")
+    return _proceed()
+
+
+async def _stage_plan(ctx: _TurnState) -> Decision:
+    """计划：澄清 / 结构化动作 / 多任务 / 快路径 / 工具规划与执行。
+
+    确定性 handler 自己发的消息仍走 compose_turn（I1 单出口）；
+    本阶段只对「要不要继续、发什么」作出裁决。
+    """
+    intent = ctx.intent
+    decision = ctx.decision
+    calib = ctx.calib
     # 点选卡片回灌的消息已经回答过一次澄清，任何层都不能再挂同一张卡，
     # 否则「收到你的选择…我继续处理～」之后立刻又问一遍，形成死循环。
     # 字面已可执行（有 plan+关键槽位，或结构化动作如 mention_all）时同样跳过所有澄清层。
-    clarify_answered = (bool(evt.get("_skip_clarify"))
-                        or _clarify_is_executable(intent, question))
+    clarify_answered = (bool(ctx.evt.get("_skip_clarify"))
+                        or _clarify_is_executable(intent, ctx.question))
     if (not clarify_answered and calib["should_clarify"]
             and len(calib["candidates"]) >= 2
-            and await route_clarify_flow(evt, question, calib["candidates"],
+            and await route_clarify_flow(ctx.evt, ctx.question, calib["candidates"],
                                          str(intent.get("intent") or ""))):
-        return
+        return _stop()
     if not clarify_answered and decision.need_clarify:
         clarify_question = decision.clarify_question or str(intent.get("clarify_question") or "")
         if clarify_question:
-            clarify = f"{display_name(sender, sender_id)}，{clarify_question}"
-            await reply_with_history(clarify, "CLARIFY")
-            return
+            return _reply(f"{display_name(ctx.sender, ctx.sender_id)}，{clarify_question}",
+                          "CLARIFY")
     # 艾特全群：模型判成 action/mention_all，必须真的构造全员@消息；
     # 这是写操作，统一经写网关挂起，用户回「确认」后再发（I6）。
-    if _is_mention_all(intent, question):
+    if _is_mention_all(intent, ctx.question):
         slots = intent.get("slots") if isinstance(intent.get("slots"), dict) else {}
-        tool_ctx = {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
-                    "question": question, "evidence": [], "intent_decision": intent}
+        tool_ctx = {"chat_id": ctx.chat_id, "sender": ctx.sender, "sender_id": ctx.sender_id,
+                    "question": ctx.question, "evidence": [], "intent_decision": intent}
         text, struct = await run_tool_structured(
             "mention_all", {"message": str(slots.get("message") or "").strip()},
             tool_ctx)
         answer = str((struct or {}).get("raw") or text or "").strip()
         if answer.startswith(TOOL_GUARD_PREFIX):
             answer = answer[len(TOOL_GUARD_PREFIX):].strip()
-        await reply_with_history(answer or "艾特全群未能执行，请稍后再试", "AT-ALL")
-        return
+        return _reply(answer or "艾特全群未能执行，请稍后再试", "AT-ALL")
     # 多问题：Plan-and-Solve，拆成子任务逐个处理，最后按原顺序汇总。
     if intent.get("intent") == "multi_task" and await maybe_answer_multi_task(
-            chat_id, sender, sender_id, question, intent, deadline, admin):
-        return
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, intent, ctx.deadline, ctx.admin):
+        return _stop()
     # 图片生成：按意图模型给出的 prompts 执行，正则只做安全拦截，不参与语义判断。
     if intent.get("intent") == "image_gen" and await maybe_answer_image_intent(
-            chat_id, sender, question, intent, deadline):
-        return
+            ctx.chat_id, ctx.sender, ctx.question, intent, ctx.deadline):
+        return _stop()
     if intent.get("intent") == "build" and await maybe_answer_build_intent(
-            chat_id, sender, sender_id, question, intent, admin):
-        return
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, intent, ctx.admin):
+        return _stop()
+    # 快路径顺序与准入只由 pipeline.plan 一处裁决（I5）。
+    fast = eligible_fast_paths(intent, decision.scope, ctx.question)
     # 产品链接（蓝湖/设计稿/原型）：确定性查询/新增，门槛由 fast_path 注册表声明。
-    if _model_allows_fast_path("product_link", intent, decision.scope, question):
+    if "product_link" in fast:
         # 写分支（admin + URL → 改产品链接配置）此前绕过写网关，无审计无校验。
-        new_url = _extract_url(question)
-        if new_url and admin:
-            write_ctx = {"sender": sender, "sender_id": sender_id,
-                         "chat_id": chat_id, "question": question}
+        new_url = _extract_url(ctx.question)
+        if new_url and ctx.admin:
+            write_ctx = {"sender": ctx.sender, "sender_id": ctx.sender_id,
+                         "chat_id": ctx.chat_id, "question": ctx.question}
             verdict = validate_write_action("product_link", {"url": new_url}, write_ctx)
             audit_write("product_link", {"url": new_url}, write_ctx, verdict)
             if not verdict.get("ok"):
                 print(f"[WRITE][product_link] 拒绝：{verdict.get('reason')}")
-                await reply_with_history(
+                return _reply(
                     str(verdict.get("message") or "未执行：写操作校验未通过"), 'PRODUCT-LINK')
-                return
         product_answer = await maybe_answer_product_link(
-            chat_id, sender, question, sender_id, admin)
+            ctx.chat_id, ctx.sender, ctx.question, ctx.sender_id, ctx.admin)
         if product_answer:
-            await reply_with_history(product_answer, 'PRODUCT-LINK')
-            return
+            return _reply(product_answer, 'PRODUCT-LINK')
     # 群主是谁：确定性解析，模型判成人员事实时也允许，避免澄清绕圈。
-    if _model_allows_fast_path("group_owner", intent, decision.scope):
+    if "group_owner" in fast:
         owner_answer = await maybe_answer_group_owner(
-            chat_id, question,
+            ctx.chat_id, ctx.question,
             slots=(intent or {}).get("slots") if isinstance(intent, dict) else None)
         if owner_answer:
-            await reply_with_history(owner_answer, 'GROUP-OWNER')
-            return
+            return _reply(owner_answer, 'GROUP-OWNER')
     # 统一策略路由：角色扮演 / V2 构建排障 / 群聊统计；策略内部同样模型优先。
     policy_answer, policy_tag = await maybe_handle_policies(
-        chat_id, sender, sender_id, question, admin, intent_decision=intent)
+        ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin, intent_decision=intent)
     if policy_answer:
         if IMAGE_BATCH_TAG in policy_answer:
             handled, policy_answer = await handle_batch_image_answer(
-                chat_id, sender, question, policy_answer, deadline)
+                ctx.chat_id, ctx.sender, ctx.question, policy_answer, ctx.deadline)
             if handled:
-                return
+                return _stop()
         # 确定性查人快路径只答自己那一问；同一条消息里剩下的诉求必须补答（I2）。
         # 漏答判定统一走 coverage.resolve_gaps，不再在本分支自带正则。
         gaps = resolve_coverage_gaps(
-            question, intent, policy_answer, verify_task_completion) \
+            ctx.question, intent, policy_answer, verify_task_completion) \
             if (policy_tag or "") in _PERSON_POLICY_TAGS else []
         rest_q = "，".join(gaps)
-        if rest_q and _remaining(deadline) > 10:
+        if rest_q and _remaining(ctx.deadline) > 10:
             print(f"[POLICY] 剩余诉求交回管线补答: {rest_q[:60]}")
             try:
                 extra, _ = await answer_with_tools(
-                    chat_id, sender, rest_q, sender_id, deadline, admin=admin,
+                    ctx.chat_id, ctx.sender, rest_q, ctx.sender_id, ctx.deadline, admin=ctx.admin,
                     prior_context=f"上一条问题的真实查询结果：\n{str(policy_answer)[:600]}")
             except Exception as e:
-                _note_model_error(e, chat_id)
+                _note_model_error(e, ctx.chat_id)
                 print(f"[POLICY] 剩余诉求补答失败: {type(e).__name__}: {e}")
                 extra = ""
             extra = str(extra or "").strip()
             if extra:
                 policy_answer = str(policy_answer).rstrip() + "\n\n" + extra
-        await reply_with_history(policy_answer, policy_tag or 'POLICY')
-        return
+        return _reply(policy_answer, policy_tag or 'POLICY')
     # 复合指令统一走模型 multi_task/plan：不再保留独立的复合执行器，
     # 避免绕过 coverage/compose 与第二诉求丢失。
     # 群成员比对（谁没发言）：模型判为 unspoken 时走确定性核对。
-    if _model_allows_fast_path("unspoken", intent, decision.scope):
+    if "unspoken" in fast:
         unspoken_slots = (intent or {}).get("slots") if isinstance(intent, dict) else None
         unspoken = await maybe_answer_unspoken(
-            chat_id, sender, question, deadline, slots=unspoken_slots)
+            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, slots=unspoken_slots)
         if unspoken:
-            rest_q = _clauses_after(question, _UNSPOKEN_SPLIT_RE)
+            rest_q = _clauses_after(ctx.question, _UNSPOKEN_SPLIT_RE)
             if rest_q:
                 print(f"[UNSPOKEN] 同条消息还有其它诉求，继续处理: {rest_q}")
                 try:
                     rest_answer, _ = await answer_with_tools(
-                        chat_id, sender, rest_q, sender_id, deadline, admin=admin)
+                        ctx.chat_id, ctx.sender, rest_q, ctx.sender_id, ctx.deadline, admin=ctx.admin)
                 except Exception as e:
                     print(f"[UNSPOKEN] 其余诉求回答失败: {e}")
                     rest_answer = "其余的问题这次没查成，稍后再 @ 我一次试试 🙏"
                 unspoken = "\n\n".join(x for x in (unspoken, rest_answer) if str(x).strip())
-            await reply_with_history(unspoken, 'UNSPOKEN')
-            return
+            return _reply(unspoken, 'UNSPOKEN')
     # Jenkins 日志/状态/构建：模型判为执行或通用类时走确定性网关。
-    if _model_allows_fast_path("pipeline_log", intent, decision.scope):
-        log_answer = await maybe_answer_pipeline_log(question, intent=intent)
+    if "pipeline_log" in fast:
+        log_answer = await maybe_answer_pipeline_log(ctx.question, intent=intent)
         if log_answer:
-            await reply_with_history(log_answer, 'JENKINS-LOG')
-            return
-        status_answer = await maybe_answer_pipeline_status(question)
+            return _reply(log_answer, 'JENKINS-LOG')
+        status_answer = await maybe_answer_pipeline_status(ctx.question)
         if status_answer:
-            await reply_with_history(status_answer, 'STATUS')
-            return
-    if _model_allows_fast_path("build", intent, decision.scope):
-        if requested_build_branches(question):
-            reply = await _tool_trigger_build({}, {"question": question})
-            await reply_with_history(reply, "BUILD")
-            return
-        if question and _is_build_request(question):
+            return _reply(status_answer, 'STATUS')
+    if "build" in fast:
+        if requested_build_branches(ctx.question):
+            build_reply = await _tool_trigger_build({}, {"question": ctx.question})
+            return _reply(build_reply, "BUILD")
+        if ctx.question and _is_build_request(ctx.question):
             ts = pending_build_prompt.get("_")
             from_prompt = bool(ts and time.time() - ts <= BUILD_PROMPT_TTL)
             pending_build_prompt.pop("_", None)
             ok, build_msg = await trigger_jenkins_build()
-            sent = await reply_with_history(build_msg, "BUILD")
-            print(f"[REPLY][JENKINS] -> {sender}: {'成功' if sent else '失败'} "
+            sent = await ctx.reply(build_msg, "BUILD")
+            print(f"[REPLY][JENKINS] -> {ctx.sender}: {'成功' if sent else '失败'} "
                   f"(trigger={ok}, 来源={'询问回复' if from_prompt else '直接命令'})")
-            return
+            return _stop()
     # 统计类确定性处理：红包 / 全集团 / 最高领导，均由模型意图裁决。
     fast_slots = (intent or {}).get("slots") if isinstance(intent, dict) else None
-    if _model_allows_fast_path("redpacket", intent, decision.scope, question):
+    if "redpacket" in fast:
         rp_answer = await maybe_answer_redpacket(
-            chat_id, sender, question, deadline, slots=fast_slots)
+            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, slots=fast_slots)
         if rp_answer:
-            await reply_with_history(rp_answer, 'REDPACKET')
-            return
-    if _model_allows_fast_path("whole_org", intent, decision.scope):
+            return _reply(rp_answer, 'REDPACKET')
+    if "whole_org" in fast:
         org_answer = await maybe_answer_whole_org(
-            chat_id, sender, question, deadline, sender_id,
+            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, ctx.sender_id,
             slots=fast_slots, scope=decision.scope)
         if org_answer:
-            await reply_with_history(org_answer, 'ORG')
-            return
-    if _model_allows_fast_path("top_leader", intent, decision.scope):
+            return _reply(org_answer, 'ORG')
+    if "top_leader" in fast:
         leader_answer = await maybe_answer_top_leader(
-            chat_id, sender, question, deadline, sender_id,
+            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, ctx.sender_id,
             slots=(intent or {}).get("slots") if isinstance(intent, dict) else None)
         if leader_answer:
-            await reply_with_history(leader_answer, "LEADER")
-            return
+            return _reply(leader_answer, "LEADER")
     # 429 降级：模型不可用时，群聊记录类问题直接给原文证据，保证「查得到」。
-    if _model_blocked(chat_id) and question:
-        chat_answer = await maybe_answer_chat_evidence(chat_id, sender, question)
+    if _model_blocked(ctx.chat_id) and ctx.question:
+        chat_answer = await maybe_answer_chat_evidence(ctx.chat_id, ctx.sender, ctx.question)
         if chat_answer:
-            await reply_with_history(chat_answer, 'CHAT-EVIDENCE-FALLBACK')
-            return
+            return _reply(chat_answer, 'CHAT-EVIDENCE-FALLBACK')
     # 取证门禁（唯一裁决 = chat_evidence_need）：内容型问题被模型塞进名单类意图时，
     # 不让确定性 handler 答成员列表，改写为 knowledge 走群聊原文取证。
     # 「没查到」由下游证据门禁如实说明，不编造、不用名单冒充答案。
     before_grounding = str(intent.get("intent") or "")
-    intent = _apply_grounding_override(question, intent)
+    intent = _apply_grounding_override(ctx.question, intent)
+    ctx.intent = intent
     if intent.get("_grounded_chat"):
-        print(f"[GROUND] 取证门禁接管 {before_grounding}->knowledge: {question[:40]}")
-    tag, answer = await dispatch_intent(intent, chat_id, sender, question, sender_id, deadline, admin)
+        print(f"[GROUND] 取证门禁接管 {before_grounding}->knowledge: {ctx.question[:40]}")
+    tag, answer = await dispatch_intent(
+        intent, ctx.chat_id, ctx.sender, ctx.question, ctx.sender_id, ctx.deadline, ctx.admin)
     if answer:
-        answer = await ensure_answer_complete(
-            chat_id, sender, question, answer, intent, sender_id, deadline)
-        await reply_with_history(answer, tag)
-        return
+        # 确定性 handler 的答案也要过覆盖校验；编排点按 dispatch 的 tag 发送。
+        ctx.answer = answer
+        ctx.tag = tag or "REPLY"
+        ctx.from_dispatch = True
+        return _proceed()
     intent_hint = ""
     if intent.get("goal"):
         intent_hint = f"{intent['goal']}；期望输出形态：{intent.get('answer_shape', 'text')}"
@@ -8299,98 +8297,143 @@ async def _handle_event_impl(evt: dict, question: str):
         intent_hint += ("\n本轮是查群聊原文的内容型问题：必须调用 search_chat/read_message_thread "
                         "拿真实发言，依据原文回答；没有相关发言就如实说「群里没查到相关记录」，"
                         "禁止用成员名单或通讯录信息代替。")
-    RUNTIME_CONSTRAINTS.add(chat_id, sender, question)
-    constraint_text = RUNTIME_CONSTRAINTS.text(chat_id, sender)
+    RUNTIME_CONSTRAINTS.add(ctx.chat_id, ctx.sender, ctx.question)
+    constraint_text = RUNTIME_CONSTRAINTS.text(ctx.chat_id, ctx.sender)
     if constraint_text:
         intent_hint = f"{intent_hint}\n用户明确约束（必须遵守）：\n{constraint_text}"
     # 按意图收窄规划器可见工具（低置信/复合问题自动回全量）
-    allowed_tools = _intent_allowed_tools(intent, admin, question)
+    allowed_tools = _intent_allowed_tools(intent, ctx.admin, ctx.question)
     if allowed_tools:
         print(f"[INTENT] 工具白名单 intent={intent.get('intent')} -> {sorted(allowed_tools)}")
     # FAQ 回答缓存（§5.9）：同群相同问题 30min 秒回，命中不计 LLM 成本
-    faq_key = ("faq", chat_id, sender_id, admin, question.strip().lower())
+    faq_key = ("faq", ctx.chat_id, ctx.sender_id, ctx.admin, ctx.question.strip().lower())
     reliable_intent = str(intent.get("source") or "") not in _UNRELIABLE_INTENT_SOURCES
-    faq_cached = CACHE.get(faq_key) if sender_id and reliable_intent else None
+    faq_cached = CACHE.get(faq_key) if ctx.sender_id and reliable_intent else None
     if faq_cached:
-        answer = faq_cached + "\n\n（来自缓存）"
-        await reply_with_history(answer, "CACHE")
-        return
+        return _reply(faq_cached + "\n\n（来自缓存）", "CACHE")
+    ctx.faq_key = faq_key
     # 意图路由（F19）：仅在意图分类已怀疑「需要澄清」时才二次确认，省一次模型调用
-    if (not evt.get("_skip_clarify") and not _intent_actionable(intent, question)
+    if (not ctx.evt.get("_skip_clarify") and not _intent_actionable(intent, ctx.question)
             and intent.get("need_clarify")):
-        route = await route_intent(chat_id, question, sender)
+        route = await route_intent(ctx.chat_id, ctx.question, ctx.sender)
         if (route and route[0] == "clarify" and route[1] >= CLARIFY_CONFIDENCE_MIN
-                and await clarify_flow(evt, question, deadline)):
-            return
+                and await clarify_flow(ctx.evt, ctx.question, ctx.deadline)):
+            return _stop()
     try:
         answer, tool_used = await answer_with_tools(
-            chat_id, sender, question, sender_id, deadline, admin=admin,
+            ctx.chat_id, ctx.sender, ctx.question, ctx.sender_id, ctx.deadline, admin=ctx.admin,
             allowed_tools=allowed_tools, intent_hint=intent_hint,
             intent_decision=intent)
     except Exception as e:
-        _note_model_error(e, chat_id)
+        _note_model_error(e, ctx.chat_id)
         print(f"[ERROR] AI 生成失败: {type(e).__name__}: {e}")
-        if _is_rate_limit(e):
-            answer = RATE_LIMIT_ANSWER
-        elif _looks_like_model_error(e):
-            # 模型链路异常：明确告诉用户是模型问题，而不是含糊的「AI 开小差」
-            answer = MODEL_ERROR_ANSWER.format(reason=_model_error_brief(e))
-        else:
-            answer = "AI 开小差了，稍后再 @ 我一次吧 🙏"
+        # 降级裁决只由 pipeline.degrade 给出（I3），本处不再各自判异常类型。
+        answer = decide_failure(e).answer
         tool_used = False
     if not str(answer).strip():  # LLM 空回复兜底（防 webhook 400403 空文本）
         print("[WARN] LLM 返回空内容，使用兜底话术")
         answer = "这个问题我暂时没想好怎么回，换个问法再试试 🙏"
-    # 对外称呼：一律使用本人原名/群昵称，不再替换成「主人」
-    answer = await ensure_answer_complete(
-        chat_id, sender, question, answer, intent, sender_id, deadline)
+    ctx.answer = answer
+    ctx.tool_used = tool_used
+    ctx.tag = "REPLY"
+    return _proceed()
 
+
+async def _stage_coverage(ctx: _TurnState) -> Decision:
+    """覆盖：最终答案逐条核对子诉求（I2 唯一入口 delivery.coverage）。"""
+    if not str(ctx.answer or "").strip():
+        return _proceed()
+    # 对外称呼：一律使用本人原名/群昵称，不再替换成「主人」
+    ctx.answer = await ensure_answer_complete(
+        ctx.chat_id, ctx.sender, ctx.question, ctx.answer, ctx.intent,
+        ctx.sender_id, ctx.deadline)
+    if ctx.from_dispatch:
+        # 确定性 handler 的答案不走画图/缓存旁路，按原 tag 直接发送。
+        return _reply(ctx.answer, ctx.tag or "REPLY")
+    return _proceed()
+
+
+async def _stage_compose(ctx: _TurnState) -> Decision:
+    """发送：图片/视频旁路、FAQ 缓存与最终一次文本答复。"""
+    answer = ctx.answer
     if IMAGE_BATCH_TAG in answer:
         handled, answer = await handle_batch_image_answer(
-            chat_id, sender, question, answer, deadline)
+            ctx.chat_id, ctx.sender, ctx.question, answer, ctx.deadline)
         if handled:
-            return
+            return _stop()
     # 画图路由：[IMAGE] <提示词> 只占标记所在的那一行；前后文字答案必须保留。
     if IMAGE_TAG in answer:
         text_before, img_prompt, after = _split_image_answer(answer)
         print(f"[IMG] 画图请求，提示词: {img_prompt[:60]}")
-        await _say(chat_id, f"收到，正在为「{_ask_text(question or '')[:30]}」作画，稍等几秒 🎨")
-        budget = min(150.0, _remaining(deadline))
+        await _say(ctx.chat_id, f"收到，正在为「{_ask_text(ctx.question or '')[:30]}」作画，稍等几秒 🎨")
+        budget = min(150.0, _remaining(ctx.deadline))
         if budget < 15:
             answer = "\n\n".join(x for x in (text_before, "图片生成时间不够了，稍后再 @ 我试试 🙏", after) if x)
         else:
             url = await generate_image(img_prompt, timeout=budget)
             if url:
-                answer = "\n\n".join(x for x in (
+                img_answer = "\n\n".join(x for x in (
                     text_before, f"🎨 画好啦：\n\n![图片]({url})", after) if x)
-                sent = await _say(chat_id, answer)
+                sent = await _say(ctx.chat_id, img_answer)
                 if sent:
                     # 历史里只记「发了一张图」，不把图片地址写进上下文。
-                    record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                                   "（已生成并发送一张图片，并保留文字答案）", sender)
-                print(f"[REPLY] 图片+文字 -> {sender}: {'成功' if sent else '失败'}")
-                return
+                    record_history(ctx.chat_id, f"{display_name(ctx.sender, ctx.sender_id)} 问：{ctx.question}",
+                                   "（已生成并发送一张图片，并保留文字答案）", ctx.sender)
+                print(f"[REPLY] 图片+文字 -> {ctx.sender}: {'成功' if sent else '失败'}")
+                return _stop()
             answer = "\n\n".join(x for x in (
                 text_before, "图片生成失败了，换个描述再 @ 我试试 🙏", after) if x)
     elif VIDEO_TAG in answer:
-        if not admin:
+        if not ctx.admin:
             answer = "视频生成仅管理员可用，当前成员没有权限。"
         else:
             vid_prompt = answer.split(VIDEO_TAG, 1)[1].strip()
             print(f"[VIDEO] 视频请求，提示词: {vid_prompt[:60]}")
-            await _say(chat_id, f"🎬 收到，正在生成视频「{vid_prompt[:40]}」（约 1-2 分钟），完成后直接发群里～")
-            spawn(generate_and_send_video(chat_id, sender, vid_prompt))
-            record_history(chat_id, f"{sender} 问：{question}", "（正在生成视频，稍后发群）", sender)
-            return
-    elif sender_id and not tool_used and _should_cache_answer(answer, intent):
+            await _say(ctx.chat_id, f"🎬 收到，正在生成视频「{vid_prompt[:40]}」（约 1-2 分钟），完成后直接发群里～")
+            spawn(generate_and_send_video(ctx.chat_id, ctx.sender, vid_prompt))
+            record_history(ctx.chat_id, f"{ctx.sender} 问：{ctx.question}", "（正在生成视频，稍后发群）", ctx.sender)
+            return _stop()
+    elif ctx.faq_key and ctx.sender_id and not ctx.tool_used and _should_cache_answer(answer, ctx.intent):
         # FAQ 缓存只存正向答案：拒答/未找到/兜底类回复不缓存（§5.9）
-        CACHE.set(faq_key, answer, int(os.getenv("FAQ_TTL", "1800")))
-
-    # 2026-12-08 修复：投递成功才记历史，私聊只记脱敏摘要。
-    # 原因：旧顺序先记后发，发送失败也会污染上下文；私聊明文会落到 histories.json。
-    await _send_turn_answer(chat_id, answer, question, sender, sender_id, "REPLY")
+        CACHE.set(ctx.faq_key, answer, int(os.getenv("FAQ_TTL", "1800")))
     if (CACHE.hits + CACHE.misses) % 50 == 0:
         print(CACHE.stats())
+    # 唯一文本出口交给编排点（内部经 agent_core.turn.compose_turn）。
+    return _reply(answer, "REPLY")
+
+
+async def _handle_event_impl(evt: dict, question: str):
+    """取事件 → 六阶段裁决 → 发结果。
+
+    阶段顺序固定：准入 → 意图 → 计划 → 覆盖 → 发送；降级由计划阶段调用
+    `agent_core.pipeline.degrade.classify_failure` 裁决话术。阶段只返回 Decision，
+    真正发送只发生在下面这一处（旁路 `_say`/卡片在阶段内，均标注了理由）。
+    """
+    chat_id = str(evt.get("conversation_id") or "")
+    ctx = _TurnState(
+        evt=evt,
+        question=question,
+        chat_id=chat_id,
+        is_dm=dm_entry.is_direct(chat_id),
+        sender=clean_sender(clean_text(str(evt.get("sender") or ""))),
+        sender_id=str(evt.get("sender_open_dingtalk_id") or ""),
+        admin=False,
+        media_only=bool(evt.get("_media_only")),
+        raw_text=question.strip(),
+        deadline=time.monotonic() + max(30, HANDLE_TIMEOUT - 15),
+    )
+    ctx.admin = is_admin(ctx.sender_id, ctx.sender)
+    for stage in (_stage_admission, _stage_intent, _stage_plan,
+                  _stage_coverage, _stage_compose):
+        decision = await stage(ctx)
+        if decision.action in (REPLY, DEGRADE):
+            await ctx.reply(decision.answer, decision.tag)
+            return
+        if decision.action == STOP:
+            return
+    # 所有阶段都没有给出发送裁决 = 实现错误；宁可少答，不可静默（I3）。
+    print("[PIPELINE] 未产生答复裁决，按降级说明")
+    await ctx.reply(GENERIC_ANSWER, "PIPELINE-ERROR")
 
 
 # ---------- 并发调度（PRD §5.2 / §5.8） ----------

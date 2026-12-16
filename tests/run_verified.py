@@ -1976,7 +1976,8 @@ def _product_link_gate() -> str:
 def _route_not_blocking() -> str:
     """回归：路由必须走线程池，否则首次加载 embedding 会卡住事件循环。"""
     src = open("reply_bot.py", encoding="utf-8").read()
-    return f"to_thread={'await asyncio.to_thread(semantic_route, question)' in src}"
+    # 只认「在线程池里调用 semantic_route」，参数名随阶段重构变化不影响判定。
+    return f"to_thread={'asyncio.to_thread(semantic_route' in src}"
 
 
 def _log_store_async() -> str:
