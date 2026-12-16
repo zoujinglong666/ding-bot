@@ -58,7 +58,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 1. **先复现**：用真实事故构造黄金用例写进 `tests/run_verified.py`，跑出失败基线。没有失败用例不动代码。
 2. **定位归属层**：这个 bug 属于哪个阶段（入站 / 意图 / 执行 / 覆盖 / 发送）？只能改那一层。
 3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
-4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 229 例；pytest 873 例）。
+4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 231 例；pytest 958 例）。
 5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
 6. **重启验证**：重启 `reply_bot.py`，确认真实链路生效。
 
@@ -150,6 +150,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 引用上下文（群聊/私聊唯一入口） | `chat_tools.with_quoted_context`（拼进问题）+ `agent_intent.strip_quoted`（切子问题/指令匹配前剥掉）；引用块只占首行 |
 | 写操作待确认（挂起→确认→执行） | `agent_core/pending_action.py`（`ack_kind` / `park` / `close` / `accepts_bare_reply`，`StateDict("pending_write")`）+ 契约 `requires_confirmation` + `reply_bot.maybe_handle_pending_action`（唯一执行点，`confirmed=True` 重放） |
 | 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
+| 回合回放/差分（P0） | `agent_core/replay/`：`seams.py`（不确定性边界唯一登记表）→ `recorder`/`player` → `runner.replay_turn`（同一 `handle_event`）→ `diff`；`audit` 直接查历史 journal。用法见 `docs/REPLAY.md` |
 | 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
 
 ### 已知陷阱
@@ -163,12 +164,30 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 - `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
 - `PROJECT_GUIDE.md` 为 GBK 编码。
 - 单文件 `reply_bot.py` 约 8000 行，**禁止整体重写**；只做定点抽取（先抽 `Turn`，再抽阶段）。
+- 回放同一个问题两次会被 `_route_question_hits`（同一问题反复路由防抖）和 FAQ `CACHE` 拦住，
+  表现为第二轮「试了几次还是拿不准」或「（来自缓存）」。`runner._reset_runtime_state` 每回合清零，
+  **不要**在测试里手动绕开这条。
+- `python -m pytest` 的 `argv[0]` 是 `site-packages/pytest/__main__.py`：`state_paths._is_test_process`
+  曾漏判，测试会直接写生产 `agent_logs.sqlite`/`histories.json`（2026-12-16 回放器自检踩到）。
+  现按「`PYTEST_CURRENT_TEST` / `site-packages+pytest` / `tests` 目录」三重判定；
+  守护用例 `tests/test_runtime_state.py::TestStateDirIsolation`。
+- `reply_bot` 导入时 `load_dotenv(override=True)`：本机 `.env` 会写进测试进程，
+  于是「默认行为」断言在整库跑时才失败（2026-12-16 禅道用例）。断言默认值时必须
+  `patch.dict("os.environ", {...: ""})` 显式置空，不要依赖进程环境。
 
 ---
 
 ## 6. 存量债务与迁移顺序（下一个 Agent 的主线任务）
 
-当前状态：P0 已完成（黄金用例见 `tests/run_verified.py` 中带 `P0 黄金` 标注的用例）。已清理的补丁：
+当前状态：P0 已完成（黄金用例见 `tests/run_verified.py` 中带 `P0 黄金` 标注的用例）。
+
+2026-12-16 补上 P0 的最后一环——**回合回放器**（`agent_core/replay/` + `docs/REPLAY.md`）：
+录下真实回合的模型/工具/发送/路由，用同一个 `reply_bot.handle_event` 重放，
+`diff` 逐项比对发送/工具/异常，`audit` 直接查历史 journal。
+黄金用例 `replay_harness_contract`（同一录音重放一致；未录音调用必须上报）。
+**P1 的每一步都必须先有零阻断项的 `diff`，否则不许动 `Turn` 抽取。**
+
+已清理的补丁：
 
 ```text
 已清理（禁止重新引入）：
@@ -259,8 +278,16 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 ## 7. 验证与交付
 
 ```powershell
-# 单元用例（基线：229 例全 PASS）
+# 单元用例（基线：231 例全 PASS）
 python -X utf8 tests/run_verified.py --kinds unit
+
+# pytest 全量（基线：958 passed）
+python -X utf8 -m pytest tests --ignore=tests/properties -q
+
+# 回合回放 / 差分 / 历史审计（详见 docs/REPLAY.md）
+python -X utf8 -m agent_core.replay audit --since 2026-12-15      # 不录音也能查 I1/I6 违规
+python -X utf8 -m agent_core.replay replay --cassette x.jsonl --out base.json --strict
+python -X utf8 -m agent_core.replay diff --baseline base.json --candidate after.json
 
 # 语法/导入自检
 python -X utf8 -c "import reply_bot"

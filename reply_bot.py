@@ -2283,7 +2283,7 @@ async def maybe_handle_pending_action(chat_id: str, sender: str, sender_id: str,
             owner = str(others[0].get("sender") or "发起人")
             return (f"这个操作是 {owner} 发起的，需要他本人回复「确认」执行；"
                     "其他人的确认不生效。")
-        return ("现在没有待确认的操作（可能已经执行过，或者超过 "
+        return (f"{pending_action.NO_PENDING_ANSWER}（可能已经执行过，或者超过 "
                 f"{max(1, pending_action.DEFAULT_TTL // 60)} 分钟失效了）。")
     if rec.get("status") == "confirmed":
         return "这个操作刚刚已经确认执行过了，没有重复执行。"
@@ -9739,6 +9739,12 @@ def main():
     # 出站真 at：注入群成员来源，@群成员名 才会被转成钉钉真 at
     from message_delivery import set_at_member_provider
     set_at_member_provider(_at_members_provider)
+    # 回合录音（可选）：REPLAY_RECORD=<jsonl> 时把模型/工具/发送/路由录下来，
+    # 供 `python -m agent_core.replay` 离线重放做等价性验证；未设置时零行为变化。
+    _replay_record = os.getenv("REPLAY_RECORD", "").strip()
+    if _replay_record:
+        from agent_core.replay.recorder import install_file_recorder
+        install_file_recorder(_replay_record)
     if not os.getenv("AGNES_API_KEY"):
         raise SystemExit("请先在 .env 中填写 AGNES_API_KEY")
     webhooks = [ROBOT_WEBHOOK, *(cfg.webhook for cfg in EXTRA_GROUP_DELIVERIES.values())]

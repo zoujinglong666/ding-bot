@@ -45,6 +45,14 @@ CANCEL = (
     "不用了", "不执行", "先不发", "撤销掉",
 )
 
+# 确认问句的固定构件：文案与「有没有挂起动作」的审计必须共用同一份，
+# 否则 audit 会退化成另写一套关键词表（与 CONFIRM_STRICT 同一个归属点）。
+CONFIRM_PREFIX = "确认要"
+CONFIRM_REPLY_HINT = "回复「确认」执行"
+# 应答落空时的唯一文案：审计靠它识别「用户确认了，却没有动作可执行」——
+# 这正是「模型自问确认句但没挂起」在用户侧留下的最终症状。
+NO_PENDING_ANSWER = "现在没有待确认的操作"
+
 _PUNCT_RE = re.compile(r"[\s。！？!?~～.,，、；;：:]+")
 
 _STORE = StateDict("pending_write")
@@ -119,8 +127,8 @@ def confirm_question(rec: dict) -> str:
     hint = ""
     if str((rec or {}).get("tool") or "") == "send_dm" and not _is_direct(rec):
         hint = "（收件人和正文不在群里复述）"
-    return (f"确认要{describe(rec)}吗？{hint}\n"
-            f"回复「确认」执行，回复「取消」放弃"
+    return (f"{CONFIRM_PREFIX}{describe(rec)}吗？{hint}\n"
+            f"{CONFIRM_REPLY_HINT}，回复「取消」放弃"
             f"（{minutes} 分钟内有效，仅发起人本人确认生效）。")
 
 
@@ -153,7 +161,7 @@ def park(chat_id: str, sender: str, sender_id: str, tool: str, args: dict,
                 not fingerprint or old.get("fingerprint") != fingerprint):
             return {"status": "busy", "question": (
                 f"你还有一个操作在等确认：{describe(old)}。\n"
-                "回复「确认」执行、回复「取消」放弃；处理完这一条我再看新的。"),
+                f"{CONFIRM_REPLY_HINT}、回复「取消」放弃；处理完这一条我再看新的。"),
                 "record": old}
         _STORE.set(key, rec, DEFAULT_TTL)
     return {"status": "parked", "question": confirm_question(rec), "record": rec}

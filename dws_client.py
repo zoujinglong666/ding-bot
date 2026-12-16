@@ -67,6 +67,12 @@ class TTLLRUCache:
         while len(self._data) > self._maxsize:
             self._data.popitem(last=False)
 
+    def clear(self) -> None:
+        """清空缓存（回放/测试需要从「冷启动」状态重跑同一回合）。"""
+        self._data.clear()
+        self.hits = 0
+        self.misses = 0
+
     def stats(self) -> str:
         total = self.hits + self.misses
         rate = f"{self.hits / total * 100:.0f}%" if total else "0%"

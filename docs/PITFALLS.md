@@ -35,6 +35,10 @@
 | 18 | 12-15 | 打卡入口只在私聊生效、链接露出明文 URL | 入站网关 + 出站格式 | `6c4e796` → `c2f289b` |
 | 19 | 12-15 | 每日打卡提醒用内存 sleep 拼时刻，重启即丢/重复 | 排期与去重状态层 | 本次审查 |
 | 20 | 12-15 12:32 | 私聊回「确认」，机器人贴出 Jenkins 控制台日志 | 意图澄清 + 快路径门禁 | 本次审查 |
+| 21 | 12-16 | `python -m pytest` 把日志写进生产库 | 状态路径判定 | 见坑 21 |
+| 22 | 12-16 | 回放同一问题第二次被判「试了几次还是拿不准」 | 回放器（跨回合缓存） | 见坑 22 |
+| 23 | 12-16 | 禅道用例单独跑绿、整库跑红 | 测试环境泄漏 | 见坑 23 |
+| 24 | 12-16 | 审计只认「回复确认执行」，漏掉事故原话 | 回放审计 | 见坑 24 |
 
 ---
 
@@ -1672,6 +1676,181 @@ return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
 - `create_todo` / `create_calendar_event` / `handle_approval` 目前不挂起（前者可撤销、
   后两者各有自己的流程）。要加只需在契约里写一行 `requires_confirmation: True`，
   这是刻意留的单一开关。
+
+---
+
+## 坑 21：`python -m pytest` 把测试日志写进生产库（状态路径判定漏了一种入口）
+
+### 现象
+
+回放器自检时按老办法跑 `python -X utf8 -m pytest tests/test_replay.py -q`，随后在
+`agent_logs.sqlite` 里看到 `sender='回放测试'` 的 34 条 `request_traces`、304 条
+`journal_events`、63 行 `console_logs`，`histories.json` 里也多出
+`cid-replay-1 回放测试` 两个会话。
+
+### 根因
+
+`state_paths._is_test_process()` 只认三类入口：`argv[1]` 是 `pytest/unittest`、
+脚本在 `tests/` 目录下、脚本名以 `test_` 开头。而 `python -m pytest` 的 `argv[0]` 是
+`.../site-packages/pytest/__main__.py`，`argv[1]` 是用例文件 `tests/test_replay.py`
+（`startswith("tests.")` 不匹配带斜杠的路径），三条全落空 → 判定成生产进程 →
+状态目录回落到仓库根目录。
+
+### 修法
+
+在**唯一判定点**补两条结构性依据，并保留 `PYTEST_CURRENT_TEST`：
+
+```python
+if os.getenv("PYTEST_CURRENT_TEST", ""):        # 用例执行期 pytest 自己设置
+    return True
+...
+if "site-packages" in script.parts and "pytest" in script.parts:
+    return True
+```
+
+### 黄金用例
+
+`tests/test_runtime_state.py::TestStateDirIsolation`
+- 本进程（pytest 启动）必须判定为测试进程，且 `state_dir()` 不是仓库根目录；
+- 直接构造 `argv[0]=.../site-packages/pytest/__main__.py` 也必须判定为测试进程。
+
+### 教训
+
+「测试不写生产库」这条不变量只能由一个函数保证。它漏判时**没有任何症状**，
+只在几天后从库里看到脏数据——所以判断依据要取自**结构性特征**（包的安装位置、
+pytest 自己设的环境变量），而不是"启动命令长什么样"。
+
+---
+
+## 坑 22：回放同一问题第二次直接「试了几次还是拿不准」/「来自缓存」
+
+### 现象
+
+同一份录音连续 `replay` 两遍：第一遍正常回答，第二遍变成
+`这个问题我已经试了几次还是拿不准` 或历史缓存里的答案。回放器因此**自己就不确定**，
+差分自然全红。
+
+### 根因
+
+两个跨回合的有意防抖被回放继承：
+
+1. `reply_bot._route_question_hits`：生产上防「同一问题反复路由（模型抽风时无限重试）」，
+   同问题超过 `ROUTE_QUESTION_LIMIT` 直接拒绝；
+2. `reply_bot.CACHE`（`dws_client.TTLLRUCache`）里的 FAQ 缓存：第一轮成功后写入，
+   第二轮 1800 秒内直接命中 `[REPLY][CACHE]`，不再走模型。
+
+它们对线上是正确的，对回放是污染：回放要的是"同一个回合从冷启动跑一遍"。
+
+### 修法
+
+`runner._reset_runtime_state()` 在**每个回合开始前**清零跨回合缓存——
+`_route_question_hits` / `_route_handoffs` / `_WRITE_SEEN` / `CACHE` / `_AT_MEMBERS_CACHE`，
+并重置向量层缓存；**不清** `pending_action`（挂起→确认必须跨轮）。
+`TTLLRUCache` 为此补了 `clear()`（生产代码里唯一新增的方法，仅清状态）。
+
+### 黄金用例
+
+`tests/test_replay.py::ReplayTurnTest::test_single_send_and_deterministic`
+（同一录音重放两遍，发送内容与条数必须完全一致）；
+`tests/run_verified.py::replay_harness_contract`。
+
+### 教训
+
+回放不是"再跑一次"，而是"从同一个初始状态再跑一次"。凡是"跨回合记忆"（防抖计数、
+缓存、限流余额）都必须在回放入口显式清零；反过来，**业务上要跨轮的状态**（待确认动作）
+必须保留——两者混在一起时，以「这一轮看到它会不会改变答案」为标准区分。
+
+---
+
+## 坑 23：禅道用例单独跑绿、整库跑红（`.env` 泄漏进测试进程）
+
+### 现象
+
+`python -m pytest tests/test_zentao_flow.py -q` → 33 passed；
+`python -m pytest tests -q --ignore=tests/properties` → 同两个用例失败：
+
+```
+AssertionError: '待确认落盘：请回复「确认落盘」应用补丁，或「取消」放弃。' is not None
+```
+
+### 根因
+
+`reply_bot.py` 在导入时执行 `load_dotenv(override=True)`，而本机 `.env` 里写着
+`ZENTAO_FIX_APPLY=1`、`ZENTAO_FIX_REPO=...`。整库跑时**先**有别的用例 `import reply_bot`，
+环境变量被写进进程；`test_confirm_generates_diff_only` 假设"默认只出 diff、不落盘"，
+于是拿到的是"开启落盘"的分支。单独跑该文件时没有谁 import `reply_bot`，所以绿。
+
+### 修法
+
+这类**场景断言**必须在用例里显式固定被断言的那几个开关，而不是依赖进程环境：
+
+```python
+with patch.dict("os.environ", {"ZENTAO_FIX_APPLY": "", "ZENTAO_FIX_REPO": ""}):
+    ...
+```
+
+（该用例组里已有三处显式设 `ZENTAO_FIX_APPLY=1` 的正向用例，缺的只是默认场景。）
+
+### 教训
+
+"测试依赖本机配置"和"测试写生产库"是同一类病：判定依据取自环境而不是用例本身。
+凡断言"默认行为"的用例，都要把对应开关显式置空；断言"开启行为"的用例，显式置 1。
+——不要反过来在生产代码里为测试改 `load_dotenv`：那是让业务为测试让步。
+
+---
+
+## 坑 24：审计只认「回复“确认”执行」，漏掉事故原话
+
+### 现象
+
+`agent_core.replay audit` 上线后拿 2026-12-16 艾特全群事故的两条 trace 试跑，
+`tb4ae9122`（问了确认句）没有报出任何问题，只有 `t1c758925`（「现在没有待确认的操作」）
+被报出。事故原话是：
+
+```
+邹京龙，确认要在当前群艾特所有人并发送“新年快乐”吗？
+```
+
+——**没有**「回复「确认」执行」这行提示，因为它是模型自己拼的，不是 `confirm_question()` 生成的。
+
+### 根因
+
+审计最初用 `pending_action.CONFIRM_REPLY_HINT` 作为"这是确认问句"的判据。
+但这个常量只存在于**系统生成**的确认问句里；模型自问的确认句不会带它，
+于是最该抓的那一类恰好漏掉。
+
+### 修法
+
+判据换成 `CONFIRM_PREFIX`（`confirm_question` 同样使用的那一个构件）+ "这是一句问话"：
+
+```python
+def is_confirm_ask(answer: str) -> bool:
+    text = str(answer or "").strip()
+    if not text or CONFIRM_PREFIX not in text:
+        return False
+    return "吗？" in text or text.endswith("？") or text.endswith("?")
+```
+
+并补一条从**结果侧**看的信号：答复里出现 `NO_PENDING_ANSWER`（「现在没有待确认的操作」
+已成为 `pending_action` 的常量，`reply_bot.maybe_handle_pending_action` 也用同一个），
+记为 `ack_without_pending`（warn：也可能只是用户随口说了句「确认」）。
+
+### 黄金用例
+
+`tests/test_replay.py::AuditTest`
+- 事故原话（无提示语）→ `confirmation_without_pending`（blocking）；
+- 同一句 + `write.pending` → 干净；
+- `如果你确认要发送，我会先挂起…`（不是问句）→ 不误报；
+- 「现在没有待确认的操作」→ `ack_without_pending`。
+
+实跑复核：`python -X utf8 -m agent_core.replay audit --traces tb4ae9122,t1c758925`
+→ 两条都报出，退出码 1。
+
+### 教训
+
+审计/评测这类"事后判定"同样受"唯一归属点"约束：判据必须来自产生该文案的**同一个常量**，
+否则改一处文案就静默失效。另外，**从结果侧取证**（用户确认后落空）比从**话术侧猜**
+（这句话是不是在问确认）稳定得多——前者是状态，后者是措辞。
 
 ---
 

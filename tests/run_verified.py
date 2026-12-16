@@ -1536,6 +1536,47 @@ def _jenkins_no_false_queue_timeout() -> str:
             f"ok={str(ok).lower()}")
 
 
+def _replay_harness_contract() -> str:
+    """P0 回放器：同一份录音重放两遍必须一致；录音里没有的调用必须上报而不是静默通过。"""
+    import asyncio
+    import json
+
+    import dm_entry
+    from agent_core.replay import cassette as cassette_mod
+    from agent_core.replay import runner
+
+    chat = "cid-golden-replay"
+    dm_entry.register(chat, "u-golden")
+    cas = cassette_mod.Cassette()
+    cas.add("turn", request={"chat_id": chat, "sender": "回放黄金",
+                             "sender_id": "u-golden", "question": "你好",
+                             "message_id": "m-golden"}, response={})
+    cas.add("route", request={"question": "你好"}, response={
+        "intent": None, "score": 0.0, "margin": 0.0, "accepted": False,
+        "candidates": [], "matched_example": "", "reason": "not_whitelisted",
+        "backend": "ngram", "neg_margin": 0.0})
+    intent_json = json.dumps({
+        "intent": "chitchat", "confidence": 0.9, "slots": {},
+        "next_action": "commit",
+        "evidence": [{"quote": "你好", "supports": "打招呼"}],
+    }, ensure_ascii=False)
+    cas.add("model", request={}, response={"content": intent_json})
+    cas.add("model", request={}, response={"content": "黄金回答"})
+    cas.add("send", request={"chat_id": chat, "text": "黄金回答"}, response={"ok": True})
+    turn = cas.turns()[0]
+    first = asyncio.run(runner.replay_turn(cas, turn))
+    second = asyncio.run(runner.replay_turn(cas, turn))
+    same = first.sends == second.sends == [{"chat_id": chat, "text": "黄金回答"}]
+    # 删掉模型录音：管线仍会调用模型，回放器必须把它报成 unmatched（不静默成功）
+    missing = cassette_mod.Cassette(
+        entries=[e for e in cas.entries if e.kind != "model"])
+    miss = asyncio.run(runner.replay_turn(missing, missing.turns()[0]))
+    reported = any(u["kind"] == "model" for u in miss.unmatched)
+    ok = same and reported and not first.unmatched
+    return (f"same={same} reported={reported} unmatched={len(first.unmatched)} "
+            f"ok={str(ok).lower()}")
+
+
 def _daily_report_filters_merges() -> str:
     """日报只统计实质性提交：分支合并记录不得进入条目与计数。"""
     import pipeline_service as ps
@@ -3941,6 +3982,10 @@ def build_cases() -> list[Case]:
           "chars=5998 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
+        C("replay_harness_contract",
+          "P0 回放器：同一录音重放一致，未录音调用必须上报",
+          "same=True reported=True unmatched=0 ok=true",
+          _replay_harness_contract, match="eq"),
         C("daily_report_filters_merges", "日报过滤分支合并记录，只保留实质提交",
           "merge_in_report=False count_ok=True detail_ok=True ok=true",
           _daily_report_filters_merges, match="eq"),
