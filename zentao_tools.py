@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 from urllib.parse import urlparse
@@ -34,6 +35,26 @@ def extract_bug_url(text: str) -> str:
 def bug_id_from_url(url: str) -> str:
     m = BUG_URL_RE.search(str(url or ""))
     return m.group(1) if m else ""
+
+
+# 私聊命令里的 bug 引用：#7746 / Bug#7746 / 修复#7746（私聊入口已剥掉 / 前缀）
+_BUG_REF_RE = re.compile(r"(?:bug|缺陷)?\s*#\s*(\d{1,9})", re.I)
+
+
+def extract_bug_ref(text: str) -> str:
+    """从文本解析禅道 bug：完整 bug-view 链接优先，其次 #编号构造链接。
+
+    只认 `#数字` 这种显式引用，普通句子（「修复一下这个 bug」）返回空，
+    避免误触发抓取。base 取 ZENTAO_BASE_URL（与 fetch_bug 同源）。
+    """
+    url = extract_bug_url(text)
+    if url:
+        return url
+    m = _BUG_REF_RE.search(str(text or ""))
+    if not m:
+        return ""
+    base = os.getenv("ZENTAO_BASE_URL", DEFAULT_BASE).strip().rstrip("/")
+    return f"{base}/bug-view-{m.group(1)}.html"
 
 
 def _config() -> tuple[str, str, str]:
@@ -165,3 +186,219 @@ async def fetch_bug(url: str, timeout: int = 45) -> dict:
     if not bug["title"] and not bug["raw_text"]:
         raise ZentaoError("禅道页面没有可读取的内容（可能需要权限或页面结构已变）。")
     return bug
+
+
+# ==================== 我的任务/bug 列表：查询 + 状态变更播报 ====================
+# 只读抓取登录账号的「我的地盘」列表页；禅道页面属于不可信数据，解析失败的字段
+# 一律留空，绝不编造。凭据支持按人绑定（ZENTAO_USER_MAP），没有绑定则回落
+# 服务账号（仅管理员）。
+
+TASK_STATUS = {
+    "wait": "未开始", "doing": "进行中", "done": "已完成", "pause": "已暂停",
+    "cancel": "已取消", "closed": "已关闭",
+}
+BUG_STATUS = {
+    "active": "激活", "resolved": "已解决", "closed": "已关闭",
+}
+_STATUS_WORDS = set(TASK_STATUS.values()) | set(BUG_STATUS.values())
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_VIEW_RE = re.compile(r"(task|bug)-view-(\d+)")
+
+
+def _credential_for(sender: str) -> tuple[str, str] | None:
+    """按钉钉名查 ZENTAO_USER_MAP 绑定账号；支持 "acct:pwd" 或 JSON 对象。"""
+    raw = os.getenv("ZENTAO_USER_MAP", "").strip()
+    if not raw or not sender:
+        return None
+    try:
+        mapping = json.loads(raw)
+    except ValueError:
+        return None
+    entry = mapping.get(sender)
+    if not entry:
+        return None
+    if isinstance(entry, str):
+        acct, _, pwd = entry.partition(":")
+        return (acct.strip(), pwd) if acct.strip() and pwd else None
+    if isinstance(entry, dict):
+        return (str(entry.get("account") or "").strip(),
+                str(entry.get("password") or ""))
+    return None
+
+
+def parse_list_page(html: str, kind: str, base: str = "") -> list[dict]:
+    """解析 my-task / my-bug 列表页：每行抽 id/标题/状态/日期/链接，抽不到留空。
+
+    base 传禅道站点根地址时，相对 href 会被拼成可点击的绝对链接。
+    """
+    kind = "task" if kind == "task" else "bug"
+    soup = BeautifulSoup(html or "", "html.parser")
+    items: list[dict] = []
+    seen: set[str] = set()
+    for tr in soup.find_all("tr"):
+        cells = tr.find_all("td")
+        if len(cells) < 4:
+            continue
+        raw_id = cells[0].get_text(strip=True)
+        if not raw_id.isdigit():
+            continue
+        text_cells = [c.get_text(" ", strip=True) for c in cells]
+        title, link, status, date = "", "", "", ""
+        confirm_state = ""
+        for i, cell in enumerate(cells):
+            for a in cell.find_all("a", href=True):
+                href = a.get("href") or ""
+                m = _VIEW_RE.search(href)
+                if m and m.group(1) == kind and not link:
+                    link = href if href.startswith("http") else (
+                        base.rstrip("/") + href if base else "")
+                    if not title:
+                        title = a.get_text(strip=True)
+            t = text_cells[i]
+            if not status and t in _STATUS_WORDS:
+                status = t
+            if not confirm_state and t in ("未确认", "已确认"):
+                confirm_state = t
+            if not date and _DATE_RE.fullmatch(t):
+                date = t
+        if not title:
+            title = max(text_cells[1:-1], key=len, default="")[:120]
+        if not title:
+            continue
+        # 「我的 bug」列表页没有状态列，只有「确认」列（未确认/已确认）；
+        # 出现在该列表即待处理 bug，状态如实标注激活及确认态。
+        if kind == "bug" and not status:
+            status = f"激活（{confirm_state}）" if confirm_state else "激活"
+        if raw_id in seen:
+            continue
+        seen.add(raw_id)
+        items.append({"id": raw_id, "kind": kind, "title": title[:200],
+                      "status": status, "deadline": date, "link": link})
+    return items
+
+
+def snapshot_key(item: dict) -> str:
+    return f"{item.get('kind') or 'task'}-{item.get('id')}"
+
+
+def new_item_keys(old: dict[str, str], new: dict[str, str]) -> list[str]:
+    """本次新增项的 key；「新增」语义的唯一裁决点，播报与修复触发共用。"""
+    return [key for key in (new or {}) if key not in (old or {})]
+
+
+def diff_snapshot(old: dict[str, str], new: dict[str, str]) -> list[str]:
+    """比对两次快照（key -> "状态｜标题"），输出人话变更清单；纯函数便于单测。
+
+    old 里存在而 new 消失的条目不播报（禅道从「我的」列表移除通常是转交/关闭）。
+    """
+    added = set(new_item_keys(old, new))
+    changes: list[str] = []
+    for key, desc in new.items():
+        if key in added:
+            changes.append(f"➕ 新增 {key.split('-', 1)[0].upper()} #{key.split('-', 1)[1]}：{desc}")
+            continue
+        prev = old.get(key)
+        prev_status = str(prev).split("｜", 1)[0]
+        cur_status = str(desc).split("｜", 1)[0]
+        if prev_status != cur_status:
+            changes.append(
+                f"🔄 {key.split('-', 1)[0].upper()} #{key.split('-', 1)[1]} 状态："
+                f"{prev_status} → {cur_status}（{str(desc).split('｜', 1)[1]}）")
+    return changes
+
+
+def new_bug_links(old: dict[str, str], new: dict[str, str], lists: dict) -> list[str]:
+    """本次新增且带链接的 bug；任务新增、旧 bug 一律不触发修复。"""
+    bugs = {snapshot_key(b): b for b in ((lists or {}).get("bugs") or [])}
+    return [
+        str(bugs[key].get("link") or "").strip()
+        for key in new_item_keys(old, new)
+        if key.startswith("bug-") and bugs.get(key, {}).get("link")
+    ]
+
+
+async def _fetch_my_page(session: aiohttp.ClientSession, base: str,
+                         account: str, password: str, path: str,
+                         timeout: int) -> str:
+    referer = path
+    login_url = _login_url(base, referer)
+    async with session.get(login_url, timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+        await resp.text()
+    async with session.post(
+            login_url,
+            data={"account": account, "password": password,
+                  "referer": referer, "keepLogin[]": "on"},
+            allow_redirects=True,
+            timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+        login_html = await resp.text()
+        if "登录失败" in login_html or "用户名或密码" in login_html:
+            raise ZentaoError("禅道登录失败：账号或密码错误/已过期。")
+        jump = extract_redirect(login_html)
+        target = base + path
+        if jump:
+            target = jump if jump.startswith("http") else base + jump
+    headers = {"Referer": login_url}
+    async with session.get(target, headers=headers,
+                           timeout=aiohttp.ClientTimeout(total=timeout)) as resp:
+        html = await resp.text()
+        final_url = str(resp.url)
+    if "user-login" in final_url or "用户登录" in html[:2000]:
+        raise ZentaoError("禅道登录态失效，未能读取「我的」列表页。")
+    return html
+
+
+async def fetch_my_lists(account: str | None = None,
+                         password: str | None = None,
+                         timeout: int = 45) -> dict:
+    """抓取登录账号的我的任务 + 我的 bug 列表；未传账号则用 .env 服务账号。"""
+    base, svc_account, svc_password = _config()
+    account = (account or svc_account or "").strip()
+    password = password if password is not None else svc_password
+    if not account or not password:
+        raise ZentaoError(
+            "禅道凭据未配置：请在 .env 填 ZENTAO_ACCOUNT / ZENTAO_PASSWORD，"
+            "或为该用户配置 ZENTAO_USER_MAP 绑定。")
+    out: dict[str, list[dict]] = {"tasks": [], "bugs": []}
+    jar = aiohttp.CookieJar(unsafe=True)
+    async with aiohttp.ClientSession(cookie_jar=jar) as session:
+        html = await _fetch_my_page(session, base, account, password,
+                                    "/my-task.html", timeout)
+        out["tasks"] = parse_list_page(html, "task", base)
+        html = await _fetch_my_page(session, base, account, password,
+                                    "/my-bug.html", timeout)
+        out["bugs"] = parse_list_page(html, "bug", base)
+    return out
+
+
+def format_my_lists(lists: dict, who: str = "") -> str:
+    """给人类看的紧凑列表；有链接的条目用 markdown 格式，点击可跳详情。
+
+    群聊 webhook 本就走 markdown 投递；私聊通道在检测到 markdown 链接时
+    自动切换 --markdown 发送（message_delivery._send_direct_chunk）。
+    """
+    tasks = lists.get("tasks") or []
+    bugs = lists.get("bugs") or []
+    head = f"{who}的禅道任务" if who else "禅道任务"
+    lines: list[str] = [f"{head}（任务 {len(tasks)} 项 / bug {len(bugs)} 个）："]
+
+    def _entry(item: dict, prefix: str) -> str:
+        title = str(item.get("title") or "")[:60]
+        meta = f"{item.get('status') or '状态未知'}"
+        if item.get("deadline"):
+            meta += f"，截止 {item['deadline']}"
+        label = f"#{item.get('id') or '?'} {title}"
+        link = str(item.get("link") or "")
+        body = f"[{label}]({link})" if link else label
+        return f"- {prefix}{body}（{meta}）"
+
+    if tasks:
+        lines.append("【任务】")
+        for t in tasks[:20]:
+            lines.append(_entry(t, ""))
+    if bugs:
+        lines.append("【Bug】")
+        for b in bugs[:20]:
+            lines.append(_entry(b, ""))
+    if not tasks and not bugs:
+        lines.append("- 当前没有分配给你的任务和 bug。")
+    return "\n".join(lines)

@@ -120,7 +120,8 @@ def confirm_question(rec: dict) -> str:
     if str((rec or {}).get("tool") or "") == "send_dm" and not _is_direct(rec):
         hint = "（收件人和正文不在群里复述）"
     return (f"确认要{describe(rec)}吗？{hint}\n"
-            f"回复「确认」执行，回复「取消」放弃（{minutes} 分钟内有效）。")
+            f"回复「确认」执行，回复「取消」放弃"
+            f"（{minutes} 分钟内有效，仅发起人本人确认生效）。")
 
 
 def _key(chat_id: str, sender_id: str, sender: str) -> str:
@@ -170,6 +171,30 @@ def load(chat_id: str, sender_id: str, sender: str) -> dict | None:
 def has_live(chat_id: str, sender_id: str, sender: str) -> bool:
     rec = load(chat_id, sender_id, sender)
     return bool(rec and rec.get("status") == "pending")
+
+
+def chat_pending_others(chat_id: str, sender_id: str) -> list[dict]:
+    """同群内**其他人**的 live 挂起项；他人回「确认」时给出准确提示而非「没有待确认」。
+
+    挂起按发起人隔离（key = chat_id|sender_id），发起人本人之外的确认不生效是
+    安全设计（不能替别人艾特全群/私聊），但提示必须说清楚是谁发起的。
+    """
+    prefix = f"{str(chat_id or '')}|"
+    sid = str(sender_id or "")
+    out: list[dict] = []
+    with _STORE.locked():
+        for key in list(_STORE.keys()):
+            if not key.startswith(prefix):
+                continue
+            if sid and key[len(prefix):] == sid:
+                continue
+            try:
+                rec = _STORE[key]
+            except KeyError:
+                continue
+            if isinstance(rec, dict) and rec.get("status") == "pending":
+                out.append(rec)
+    return out
 
 
 def close(chat_id: str, sender_id: str, sender: str, status: str) -> dict | None:

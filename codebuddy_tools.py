@@ -1,5 +1,13 @@
 # -*- coding: utf-8 -*-
-"""本地编码智能体 CLI 适配器（Trae Agent / CodeBuddy 等同款）。
+"""本地编码智能体 CLI 适配器（默认 CodeBuddy CLI，兼容 Trae Agent）。
+
+默认执行器是 CodeBuddy CLI 无头模式（本机命令 buddycn）：
+
+    buddycn --cli -- -p -y --output-format text "<prompt>"
+
+CodeBuddy CLI 没有 --patch-path；补丁优先取隔离工作区的 git diff，
+其次取 CLI 的 stdout，不要求 CLI 自己写补丁文件。-y 免交互是安全的：
+CLI 只在隔离工作区里跑，结束时 worktree/临时目录整体删除。
 
 安全约束：原仓库绝不改动。CLI 在隔离工作区里执行：
 - 原仓库是 git 仓库 → `git worktree add --detach`，结束后 `worktree remove --force`；
@@ -10,7 +18,7 @@ CLI 命令从 .env 的 `CODING_AGENT_CMD_JSON`（推荐 JSON 数组）或
 `{question}` / `{repo}` / `{workdir}` / `{url}` / `{bug_id}` /
 `{prompt_file}` / `{patch_file}`。
 
-Trae Agent 实测可用命令（需本机安装 trae-cli 并配好模型 key）：
+Trae Agent 仍可通过 CODING_AGENT=trae 使用（需本机安装 trae-cli 并配好模型 key）：
 
     ["trae-cli","run","--file","{prompt_file}","--working-dir","{workdir}",
      "--must-patch","--patch-path","{patch_file}"]
@@ -25,8 +33,11 @@ import shutil
 import subprocess
 import tempfile
 
-DEFAULT_CMD = 'trae-cli run --file "{prompt_file}" --working-dir "{workdir}" --must-patch --patch-path "{patch_file}"'
-# Trae Agent 预设：用 --file 传中文 prompt，--patch-path 拿 diff，--working-dir 指向隔离工作区
+DEFAULT_CMD = 'buddycn --cli -- -p -y --output-format text "{question}"'
+# CodeBuddy CLI 预设：无头一次性执行，prompt 内联传（避免中文 prompt 文件的 GBK 编码问题）
+CODEBUDDY_ARGV = ["{bin}", "--cli", "--", "-p", "-y",
+                  "--output-format", "text", "{question}"]
+# Trae Agent 预设（兼容存量配置）：--file 传中文 prompt，--patch-path 拿 diff
 TRAE_ARGV = ["{bin}", "run", "--file", "{prompt_file}",
              "--working-dir", "{workdir}", "--provider", "{provider}",
              "--model", "{model}", "--config-file", "{config_file}",
@@ -50,6 +61,31 @@ def build_prompt(bug: dict, repo: str, extra: str = "") -> str:
     return "\n\n".join(parts)
 
 
+def _preset() -> str:
+    """默认执行器：CodeBuddy CLI；只有显式配置才切到 trae 等兼容预设。"""
+    return os.getenv("CODING_AGENT", "").strip().lower() or "codebuddy"
+
+
+def _resolve_cli_launch(bin_name: str) -> tuple[str, str, dict[str, str]] | None:
+    """Windows 下把 buddycn(.cmd/.bat) 解析成 exe + cli.js + 子进程 env。
+
+    create_subprocess_exec 走 CreateProcess，不能执行 .cmd/.bat（实测 WinError 2）；
+    直接调底层 Electron exe + cli.js 并置 ELECTRON_RUN_AS_NODE=1 才是可执行的命令行。
+    返回 None 表示无需转换（非 Windows / 已是 exe / 找不到对应文件）。
+    """
+    if os.name != "nt":
+        return None
+    found = shutil.which(bin_name)
+    if not found or not found.lower().endswith((".cmd", ".bat")):
+        return None
+    base = os.path.dirname(os.path.dirname(os.path.abspath(found)))  # bin -> 安装根
+    exe = os.path.join(base, "CodeBuddy CN.exe")
+    cli = os.path.join(base, "resources", "app", "out", "cli.js")
+    if not (os.path.isfile(exe) and os.path.isfile(cli)):
+        return None
+    return exe, cli, {"ELECTRON_RUN_AS_NODE": "1"}
+
+
 def _argv(cmd_template: str, values: dict) -> list[str]:
     raw = os.getenv("CODING_AGENT_CMD_JSON", "").strip() or os.getenv(
         "CODEBUDDY_CMD_JSON", "").strip()
@@ -58,7 +94,9 @@ def _argv(cmd_template: str, values: dict) -> list[str]:
         if not isinstance(items, list) or not items:
             raise ValueError("CODING_AGENT_CMD_JSON 必须是非空 JSON 数组")
         return [str(x).format(**values) for x in items]
-    preset = os.getenv("CODING_AGENT", "").strip().lower()
+    preset = _preset()
+    if preset == "codebuddy":
+        return [x.format(**values) for x in CODEBUDDY_ARGV]
     if preset in ("trae", "trae-agent", "trae_agent"):
         return [x.format(**values) for x in TRAE_ARGV]
     filled = cmd_template.format(**values)
@@ -151,12 +189,12 @@ async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
     cmd_template = (os.getenv("CODING_AGENT_CMD", "").strip()
                     or os.getenv("CODEBUDDY_CMD", "").strip() or DEFAULT_CMD)
     question = build_prompt(bug, repo, extra)
-    preset = os.getenv("CODING_AGENT", "").strip().lower()
+    preset = _preset()
     values = {
         "question": question, "repo": repo, "workdir": workdir,
         "url": str(bug.get("url") or ""), "bug_id": str(bug.get("id") or ""),
         "prompt_file": "", "patch_file": patch_path,
-        "bin": os.getenv("CODING_AGENT_BIN", "").strip() or "trae-cli",
+        "bin": os.getenv("CODING_AGENT_BIN", "").strip() or "buddycn",
         "provider": os.getenv("CODING_AGENT_PROVIDER", "").strip() or "openai",
         "model": os.getenv("CODING_AGENT_MODEL", "").strip()
                  or os.getenv("LLM_MODEL", "").strip(),
@@ -182,16 +220,23 @@ async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
             child_env["OPENAI_API_KEY"] = child_env["LLM_API_KEY"]
         if child_env.get("LLM_BASE_URL") and not child_env.get("OPENAI_BASE_URL"):
             child_env["OPENAI_BASE_URL"] = child_env["LLM_BASE_URL"]
-        # trae-cli 内部用 Path.read_text() 读 prompt 文件；Windows 默认 GBK 会解不了 UTF-8 中文
+        # 兼容 trae-cli：它用 Path.read_text() 读 prompt 文件，Windows 默认 GBK 解不了 UTF-8 中文
         child_env["PYTHONUTF8"] = "1"
+        # Windows 的 buddycn 是 .cmd 批处理，CreateProcess 无法直接执行（实测 WinError 2）；
+        # 仅当走 CodeBuddy 预设（argv[0] 就是 shim）时，换成 exe + cli.js 并注入所需 env
+        shim = _resolve_cli_launch(values["bin"]) if preset == "codebuddy" else None
+        if shim and argv and argv[0] == values["bin"]:
+            exe, cli, shim_env = shim
+            argv = [exe, cli, *argv[1:]]
+            child_env.update(shim_env)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, cwd=workdir, env=child_env,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except FileNotFoundError:
-            return ("未执行：找不到编码智能体 CLI。请在 .env 设置 "
-                    "CODING_AGENT=trae 与 CODING_AGENT_BIN=<trae-cli 绝对路径>，"
+            return ("未执行：找不到编码智能体 CLI。请确认 buddycn 已加入 PATH，"
+                    "或在 .env 设置 CODING_AGENT_BIN=<buddycn 绝对路径>，"
                     "或设置 CODING_AGENT_CMD_JSON 为可执行命令。")
         except asyncio.TimeoutError:
             return f"未执行：编码智能体超过 {timeout}s 未完成。"
@@ -216,3 +261,35 @@ async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
             except OSError:
                 pass
         cleanup()
+
+
+def apply_patch(repo: str, patch: str) -> str:
+    """把补丁应用到原仓库当前工作区，不提交、不建分支、不推送。
+
+    必须先由用户明确确认（I6）。先 git apply --check 验证，失败时原仓库不变；
+    通过后才执行 git apply。补丁来自隔离工作区的 git diff。
+    """
+    repo = str(repo or "").strip()
+    text = str(patch or "")
+    if not repo or not os.path.isdir(repo):
+        return "未落盘：仓库路径无效或不存在。"
+    if not text.strip():
+        return "未落盘：补丁为空。"
+    try:
+        check = subprocess.run(
+            ["git", "apply", "--check", "-"], cwd=repo,
+            input=text.encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if check.returncode != 0:
+            detail = check.stderr.decode("utf-8", "replace")[:600]
+            return f"未落盘：补丁校验失败，原仓库未修改。{detail}"
+        result = subprocess.run(
+            ["git", "apply", "-"], cwd=repo,
+            input=text.encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode != 0:
+            detail = result.stderr.decode("utf-8", "replace")[:600]
+            return f"落盘失败：{detail}"
+        return "补丁已应用到当前工作区，未提交、未推送。"
+    except Exception as e:
+        return f"未落盘：git apply 调用异常（{type(e).__name__}: {e}）。"

@@ -410,20 +410,35 @@ TaskSpec {
    保存 15 分钟的待确认状态，`取消` 即清除。
 3. 用户确认后，`codebuddy_tools.generate_patch()` 在**隔离工作区**里调本地编码智能体：
    原仓库是 git 仓库时用 `git worktree add --detach`，否则复制到临时目录并 `git init`；
-   CLI 结束后读 `--patch-path` 或 `git diff`，**原工作区一字不改、不提交、不推送**。
-4. 调研结论（2026-12-12）：`bytedance/trae-agent` 开源 CLI 用法为
-   `trae-cli run "任务" --working-dir /path --must-patch --patch-path x.diff`，
-   还支持 `--file` 从文件读任务（避免中文 prompt 的 argv 引号问题）。注意 Trae 的
-   `--must-patch` 是「要求产出非空 diff」，它仍会在工作区里改文件，所以必须配我们的隔离工作区。
-   推荐配置：
-   最简单配置（不用写 JSON）：`.env` 里写
-   `CODING_AGENT=trae`，`CODING_AGENT_BIN=<trae-cli 可执行绝对路径>`
-   （留空则走 PATH）。模型复用主机器人的 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`，
-   运行时在隔离目录自动生成 `trae_config.yaml`（含密钥，随临时目录一起删除），
-   不需另填一份。未配置且本机没有 CLI 时明确报错。
+   CLI 结束后读 `git diff`（CodeBuddy CLI 没有 `--patch-path`），兜底读 CLI stdout，
+   **原工作区一字不改、不提交、不推送**。
+4. 默认执行器（2026-12-15 起）：CodeBuddy CLI 无头模式，本机命令 `buddycn`：
+   `buddycn --cli -- -p -y --output-format text "<prompt>"`
+   prompt 通过 `{question}` 内联传入（避免中文 prompt 文件的编码坑）；`-y` 免交互是安全的，
+   因为 CLI 只在隔离工作区运行，结束时 worktree/临时目录整体删除。
+   留空 `.env` 的 `CODING_AGENT` 即走默认；`buddycn` 需在 PATH，或把绝对路径填到
+   `CODING_AGENT_BIN`。找不到 CLI 时明确报错。
+   旧配置仍兼容：`.env` 写 `CODING_AGENT=trae` + `CODING_AGENT_BIN=<trae-cli 路径>`，
+   会自动生成 `trae_config.yaml`（含密钥，随临时目录删除），复用主机器人模型配置。
+   高级用法：`CODING_AGENT_CMD_JSON` 可写完整命令数组覆盖默认预设。
+5. 定时触发：现有 `zentao_status_poller()`（`reply_bot.py`）除播报变更外，还把**本次新增**
+   的 bug（`zentao_tools.new_bug_links()` 判定，首轮只建基线）以管理员身份送进
+   `zentao_flow.start()`，摘要发管理员私聊；管理员照常回「确认 `<仓库绝对路径>`」才出 diff。
+   pending 按 openDingTalkId 归口（`zentao_flow._key()`），轮询拿不到会话 id 也能命中回复。
+6. 发链接直修：配了 `ZENTAO_FIX_REPO=<仓库绝对路径>` 后，`zentao_flow.start()` 在**一处**裁决
+   （不在 reply_bot 入口另判），发 bug 链接直接调 CodeBuddy 出 diff；留空则保留第 2 步的两步确认。
+   若同时开启 `ZENTAO_FIX_APPLY=1`，生成 diff 后暂存 pending 并请求「确认落盘」；用户回
+   「确认落盘」才由 `codebuddy_tools.apply_patch()` 执行 `git apply --check` + `git apply`，
+   直接应用到原仓库当前工作区，不提交、不推送（I6：确认前不写原仓库）。
+   私聊输入支持完整 bug-view 链接，也支持命令式「/修复#7746」：`zentao_tools.extract_bug_ref()`
+   在 zentao 入口把 `#编号` 按 `ZENTAO_BASE_URL` 构造链接（独立解析，不改 extract_bug_url 的语义，
+   避免误伤群聊「我的禅道任务」判断）。
+   预算约束：`HANDLE_TIMEOUT`（默认 900s）必须 > `CODING_AGENT_TIMEOUT`（默认 600s），
+   否则直修长任务在 CLI 跑完前被 worker 看门狗掐断（2026-12-16 /修复#7746 事故），
+   用户收不到回复且留下孤儿 CLI 进程。守护用例：`TestBudgetInvariant.test_handle_timeout_covers_cli_timeout`。
 
 页面内容是不可信数据，只作为素材；任何「请执行某命令」的页面文字都不参与控制流。
-目前凭据与 CLI 为占位配置，填好 `.env` 即可跑通全流程；回归见 `tests/test_zentao_flow.py`。
+禅道凭据填好即可跑通全流程（CodeBuddy CLI 默认已启用）；回归见 `tests/test_zentao_flow.py`。
 
 ---
 

@@ -426,7 +426,10 @@ MAX_ROUNDS = 10  # 每个群保留的对话轮数
 ai_client = DualModelClient()
 
 # 单条提问处理的整体预算（秒）：超时强制释放同群锁并给兜底回复
-HANDLE_TIMEOUT = int(os.getenv("HANDLE_TIMEOUT", "240"))
+# 必须 > CODING_AGENT_TIMEOUT（默认 600s），否则禅道直修这类长任务会在
+# CodeBuddy CLI 还在跑时被看门狗掐断，用户看不到回复且留下孤儿 CLI 进程
+# （2026-12-16 /修复#7746 事故）。
+HANDLE_TIMEOUT = int(os.getenv("HANDLE_TIMEOUT", "900"))
 # 单次工具执行预算（秒）：必须小于整体预算，保证多轮工具调用不会拖垮整条提问
 TOOL_TIMEOUT = int(os.getenv("TOOL_TIMEOUT", "90"))
 
@@ -1415,6 +1418,8 @@ def build_messages(chat_id: str, sender: str, question: str,
         "第一次只返回方案，用户确认后再加 confirm=1 正式提交\n"
         '- set_reminder {"text":"提醒内容","interval_minutes":1,"times":5} 创建临时定时提醒（管理员专用）\n'
         "用户要定时任务/循环提醒（如「每分钟提醒喝水，发5次」）时用 set_reminder，说明发满自动关闭；非管理员会被拒绝。\n"
+        "注意：定时提醒只能发文字内容，无法定时艾特其他机器人——钉钉平台机器人之间无法互相@，"
+        "这类请求要如实说明平台限制，可提议改为定时发文字（用户看到后手动@对方）。\n"
         "消息中带有 alidocs.dingtalk.com/i/nodes/ 链接时，直接提取链接里的 nodeId 传给 read_doc（文档）或 read_sheet（表格），无需先搜索。\n"
         "收到 [工具结果] 后基于其中数据回答；查文档时把文档列为 markdown 链接，链接文字用工具结果里的真实文件名："
         "[真实文件名](https://alidocs.dingtalk.com/i/nodes/节点ID)，并说明可在钉钉打开。未找到就如实说。"
@@ -2032,6 +2037,9 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_handle_approval,
         "cache": None,
+        # 2026-12-15：审批处置影响他人流程，同样「问一句再执行」——
+        # 一句话审批（同意/拒绝 审批）由网关挂起，用户确认后重放。
+        "requires_confirmation": True,
     },
     "submit_leave": {
         "desc": "发起请假审批：用户说要请假/休假/调休/病假/事假时调用，一句话就够；"
@@ -2269,6 +2277,12 @@ async def maybe_handle_pending_action(chat_id: str, sender: str, sender_id: str,
     if not kind:
         return None
     if not rec:
+        # 同群有**别人**发起的挂起项时，说清是谁发起的，不误导成「没有待确认」
+        others = pending_action.chat_pending_others(chat_id, sender_id)
+        if others:
+            owner = str(others[0].get("sender") or "发起人")
+            return (f"这个操作是 {owner} 发起的，需要他本人回复「确认」执行；"
+                    "其他人的确认不生效。")
         return ("现在没有待确认的操作（可能已经执行过，或者超过 "
                 f"{max(1, pending_action.DEFAULT_TTL // 60)} 分钟失效了）。")
     if rec.get("status") == "confirmed":
@@ -2331,7 +2345,6 @@ OWNER_IDS = [
     x.strip() for x in os.getenv("OWNER_OPEN_DINGTALK_IDS", "").replace("；", ";").split(";")
     if x.strip()
 ] or ADMIN_IDS[:1]
-active_reminders: dict[str, list] = {}
 
 # 涉及个人文件/日程/纪要/写操作的能力：仅管理员（所有者）可用
 OWNER_ONLY_TOOLS = {
@@ -2339,7 +2352,7 @@ OWNER_ONLY_TOOLS = {
     "search_minutes", "read_minutes", "set_reminder", "send_dm",
     "create_calendar_event", "send_group_message", "create_todo",
     "list_approvals", "approval_detail", "handle_approval", "submit_leave",
-    "memory_save",
+    "memory_save", "cancel_reminder", "clear_reminders",
     # 构建能力（trigger_build / jenkins_log / 构建状态）2026-12-14 起开放给全体成员：
     # trigger_build 仍是 WRITE_TOOLS，照常走 validate_write_action 审计 + 幂等去重，
     # 只是不再有管理员身份门槛；jenkins_log 为只读，一并开放。
@@ -2407,7 +2420,116 @@ def tool_denied(name: str, args: dict, ctx: dict) -> str:
     return ""
 
 
-async def _run_reminder(chat_id: str, text: str, interval_min: int, times: int):
+# ==================== 定时提醒任务注册表（唯一 ID / 取消 / 清空 / 状态一致） ====================
+# 生命周期：created → running → done | cancelled（取消/清空只作用于 running，
+# 已完成任务不可取消；操作全部落 reminder_ops.jsonl 审计）。重启后内存注册表
+# 丢失属预期：临时提醒本就不跨重启（如需持久化定时另用 cron 方案）。
+REMINDER_REGISTRY: dict[str, dict] = {}
+_REMINDER_SEQ = 0
+_REMINDER_OPS_LOG = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "reminder_ops.jsonl")
+
+
+def _reminder_op_log(op: str, task_id: str, operator: str, detail: str) -> None:
+    try:
+        with open(_REMINDER_OPS_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "op": op, "task_id": task_id,
+                "operator": operator or "-", "detail": detail,
+            }, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"[REMINDER] 操作日志写入失败: {e}")
+
+
+def _new_reminder_id() -> str:
+    global _REMINDER_SEQ
+    _REMINDER_SEQ += 1
+    return f"R-{_REMINDER_SEQ:04d}"
+
+
+def reminder_register(chat_id: str, text: str, interval: int, times: int,
+                      task, task_id: str = "") -> dict:
+    tid = task_id or _new_reminder_id()
+    rec = {
+        "task_id": tid, "chat_id": chat_id, "text": text,
+        "interval": interval, "times": times, "sent": 0,
+        "status": "running", "task": task,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "finished_at": "",
+    }
+    REMINDER_REGISTRY[tid] = rec
+    _reminder_op_log("create", tid, "", f"{interval}min x{times} {text[:30]}")
+    return rec
+
+
+def reminder_finish(task_id: str) -> None:
+    """任务协程自然结束时调用；已取消的记录不被覆盖（状态一致性）。"""
+    rec = REMINDER_REGISTRY.get(task_id)
+    if rec and rec["status"] == "running":
+        rec["status"] = "done"
+        rec["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def reminder_running() -> list[dict]:
+    return [r for r in REMINDER_REGISTRY.values() if r["status"] == "running"]
+
+
+def reminder_cancel(task_id: str, operator: str = "") -> str:
+    rec = REMINDER_REGISTRY.get(str(task_id).strip())
+    if not rec:
+        running = reminder_running()
+        hint = ("进行中的定时任务：\n" + reminder_listing()) if running \
+            else "当前没有进行中的定时任务。"
+        return f"没有找到任务 {task_id}。{hint}"
+    if rec["status"] == "done":
+        return (f"任务 {rec['task_id']} 已经完成（共发送 {rec['sent']} 次），"
+                "无需取消。")
+    if rec["status"] != "running":
+        return f"任务 {rec['task_id']} 已是取消状态，不用重复操作。"
+    rec["status"] = "cancelled"
+    rec["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    task = rec.get("task")
+    if task is not None and not task.done():
+        task.cancel()
+    remain = max(0, rec["times"] - rec["sent"])
+    _reminder_op_log("cancel", rec["task_id"], operator,
+                     f"剩余{remain}次未发 {rec['text'][:30]}")
+    return (f"已取消定时提醒 {rec['task_id']}（「{rec['text'][:20]}」），"
+            f"剩余 {remain} 次不再发送。")
+
+
+def reminder_clear(operator: str = "") -> str:
+    running = reminder_running()
+    if not running:
+        return "当前没有进行中的定时任务，无需清空。"
+    n = len(running)
+    for rec in running:
+        rec["status"] = "cancelled"
+        rec["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        task = rec.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+    _reminder_op_log("clear_all", "batch", operator,
+                     f"共{n}条: " + "; ".join(
+                         f"{r['task_id']}({r['text'][:12]})" for r in running))
+    return f"已清空 {n} 条进行中的定时任务，全部不再发送。"
+
+
+def reminder_listing() -> str:
+    running = reminder_running()
+    if not running:
+        return "（当前没有进行中的定时任务）"
+    lines = []
+    for r in running:
+        lines.append(f"- {r['task_id']}：每{r['interval']}分钟×共{r['times']}次"
+                     f"（已发 {r['sent']} 次）「{r['text'][:24]}」"
+                     f"[{r['chat_id'][-8:]}]")
+    return "\n".join(lines)
+
+
+async def _run_reminder(chat_id: str, text: str, interval_min: int,
+                        times: int, task_id: str = ""):
     try:
         for i in range(times):
             await asyncio.sleep(interval_min * 60)
@@ -2416,15 +2538,15 @@ async def _run_reminder(chat_id: str, text: str, interval_min: int, times: int):
                 evidence={"text": text[:80], "index": i + 1, "times": times},
             )
             await send_reply(chat_id, f"⏰ 定时提醒 {i + 1}/{times}：{text}")
+            rec = REMINDER_REGISTRY.get(task_id)
+            if rec:
+                rec["sent"] = i + 1
         print(f"[REMINDER] 完成 {chat_id[-8:]} 共{times}次")
+    except asyncio.CancelledError:
+        print(f"[REMINDER] 已取消 {chat_id[-8:]} task={task_id}")
+        raise
     finally:
-        lst = active_reminders.get(chat_id)
-        if lst:
-            alive = [t for t in lst if not t.done()]
-            if alive:
-                active_reminders[chat_id] = alive
-            else:
-                active_reminders.pop(chat_id, None)
+        reminder_finish(task_id)
 
 
 async def _tool_set_reminder(args: dict, ctx: dict) -> str:
@@ -2446,26 +2568,68 @@ async def _tool_set_reminder(args: dict, ctx: dict) -> str:
     chat_id = ctx.get("chat_id", "")
     if not chat_id:
         return "无法获取当前群 ID，定时提醒暂不可用"
-    task = spawn(_run_reminder(chat_id, text, interval, times))
-    active_reminders.setdefault(chat_id, []).append(task)
-    print(f"[REMINDER] 创建 {chat_id[-8:]}: 每{interval}分钟x{times}次 {text[:30]}")
+    global _REMINDER_SEQ
+    _REMINDER_SEQ += 1
+    pre = f"R-{_REMINDER_SEQ:04d}"  # 先占 ID，协程与注册表共用同一个
+    task = spawn(_run_reminder(chat_id, text, interval, times, pre))
+    rec = reminder_register(chat_id, text, interval, times, task, pre)
+    tid = rec["task_id"]
+    print(f"[REMINDER] 创建 {chat_id[-8:]} {tid}: 每{interval}分钟x{times}次 {text[:30]}")
     # 卡片化确认（A2UI 完整协议在 M2c F19；此处用 webhook 原生 actionCard）
     card = await send_action_card(
         "⏰ 定时提醒已创建",
-        f"### ⏰ 定时提醒已创建\n\n---\n\n**提醒内容**：{text}\n\n**发送频率**：每 {interval} 分钟一次\n\n**总次数**：{times} 次（发满自动关闭）",
+        f"### ⏰ 定时提醒已创建 {tid}\n\n---\n\n**提醒内容**：{text}\n\n**发送频率**：每 {interval} 分钟一次\n\n**总次数**：{times} 次（发满自动关闭）\n\n**取消方式**：发送「取消定时任务 {tid}」",
         chat_id=chat_id,
     )
-    return (f"定时提醒已创建并通过卡片公告：每 {interval} 分钟发一次「{text}」，共 {times} 次，发完自动关闭。"
-            + ("卡片已发送，请只简短确认一句，不要重复卡片内容。" if card else "卡片发送失败，请直接把上述信息告知用户。"))
+    return (f"定时提醒已创建并通过卡片公告：任务号 {tid}，每 {interval} 分钟发一次"
+            f"「{text}」，共 {times} 次，发完自动关闭；随时可说"
+            f"「取消定时任务 {tid}」终止。"
+            + ("卡片已发送，请只简短确认一句，不要重复卡片内容。"
+               if card else "卡片发送失败，请直接把上述信息告知用户。"))
+
+
+async def _tool_cancel_reminder(args: dict, ctx: dict) -> str:
+    uid = ctx.get("sender_id", "")
+    if not is_admin(uid, ctx.get("sender", "")):
+        return "这个操作不在你的权限范围内，定时提醒仅限管理员使用，请联系管理员"
+    tid = str(args.get("task_id") or "").strip()
+    if not tid:
+        running = reminder_running()
+        if not running:
+            return "当前没有进行中的定时任务。"
+        return "请指明要取消的任务号：\n" + reminder_listing()
+    return reminder_cancel(tid, str(ctx.get("sender") or ""))
+
+
+async def _tool_clear_reminders(args: dict, ctx: dict) -> str:
+    uid = ctx.get("sender_id", "")
+    if not is_admin(uid, ctx.get("sender", "")):
+        return "这个操作不在你的权限范围内，定时提醒仅限管理员使用，请联系管理员"
+    return reminder_clear(str(ctx.get("sender") or ""))
 
 
 TOOL_REGISTRY["set_reminder"] = {
-    "desc": "创建临时定时提醒（管理员专用；每N分钟发一次，发满M次自动关闭）",
+    "desc": "创建临时定时提醒（管理员专用；每N分钟发一次文字，发满M次自动关闭；返回任务号，可取消；"
+            "不能@机器人——钉钉机器人之间无法互相@）",
     "params": {"text": {"required": True, "type": "str"},
                "interval_minutes": {"required": True, "type": "int"},
                "times": {"required": True, "type": "int"}},
     "run": _tool_set_reminder,
     "cache": None,  # 写操作不缓存
+}
+TOOL_REGISTRY["cancel_reminder"] = {
+    "desc": "取消定时提醒（管理员专用）：传任务号 R-xxxx 精准取消；不传则列出进行中的任务",
+    "params": {"task_id": {"required": False, "type": "str"}},
+    "run": _tool_cancel_reminder,
+    "cache": None,
+}
+TOOL_REGISTRY["clear_reminders"] = {
+    "desc": "一键清空全部进行中的定时提醒（管理员专用，需二次确认）",
+    "params": {},
+    "run": _tool_clear_reminders,
+    "cache": None,
+    # 批量终止属于破坏性写操作：走写确认网关挂起，用户回「确认」才执行
+    "requires_confirmation": True,
 }
 
 
@@ -3156,11 +3320,15 @@ def _should_notify_recall(body: dict) -> bool:
     return not _is_owner_name(recaller)
 
 
+def _owner_open_id() -> str:
+    """管理员 openDingTalkId：轮询触发与私聊通知共用的唯一取值点。"""
+    oid = os.getenv("RECALL_DM_OPEN_ID", "").strip()
+    return oid or (OWNER_IDS[0] if OWNER_IDS else "")
+
+
 async def send_owner_dm(text: str, timeout: float = 20) -> bool:
     """把通知私聊发给主人（个人钉钉 1:1），不经过群 webhook"""
-    oid = os.getenv("RECALL_DM_OPEN_ID", "").strip()
-    if not oid:
-        oid = OWNER_IDS[0] if OWNER_IDS else ""
+    oid = _owner_open_id()
     if not oid:
         print("[RECALL] 未配置主人 openDingTalkId（OWNER_OPEN_DINGTALK_IDS / ADMIN_OPEN_DINGTALK_IDS）")
         return False
@@ -6525,6 +6693,80 @@ async def maybe_handle_merge_command(chat_id: str, sender: str, sender_id: str,
     return True
 
 
+# ==================== 禅道任务联动：「我的禅道任务」确定性查询 ====================
+# 触发词窄口径（禅道 + 任务/bug + 我的/查询…），带 bug 链接的请求仍走 zentao_flow。
+# 账号解析：优先 ZENTAO_USER_MAP 个人绑定；管理员回落 .env 服务账号。
+# 他人任务查询属隐私分级能力，仅管理员可用。
+
+
+def _zentao_account_for(target: str, admin: bool) -> tuple[str, str] | None:
+    cred = zentao_tools._credential_for(target)
+    if cred and cred[0] and cred[1]:
+        return cred
+    if admin:
+        acct = os.getenv("ZENTAO_ACCOUNT", "").strip()
+        if acct:
+            return acct, os.getenv("ZENTAO_PASSWORD", "")
+    return None
+
+
+async def maybe_handle_zentao_task_command(chat_id: str, sender: str,
+                                           sender_id: str, question: str,
+                                           admin: bool,
+                                           is_dm: bool = False) -> bool:
+    t = str(question or "")
+    if "禅道" not in t or zentao_tools.extract_bug_url(t):
+        return False
+    if not re.search(r"(任务|bug|缺陷)", t, re.I):
+        return False
+    if not re.search(r"(我的|查询|查看|哪些|列表|有什么|还有)", t):
+        return False
+
+    async def _say(text: str, tag: str) -> None:
+        await compose_turn(
+            Turn(chat_id, sender, sender_id, question, text, tag),
+            send=send_reply, record=record_history if is_dm else None,
+            notice=lambda x: x, safe_log=_safe_log_text,
+            display_name=display_name)
+
+    # 「我的」查自己；「某某的」查他人（仅管理员）
+    target, other = sender, ""
+    mo = re.search(r"([\u4e00-\u9fa5A-Za-z0-9_·]{2,10})的禅道", t)
+    if mo and mo.group(1) not in ("我", "自己", "本人"):
+        other = mo.group(1)
+        target = other
+        if not admin:
+            await _say("查询他人的禅道任务仅管理员可用。", "ZENTAO-DENY")
+            print(f"[ZENTAO] 非管理员尝试查询他人任务: {sender} -> {other}")
+            return True
+    cred = _zentao_account_for(target, admin and not other)
+    if not cred:
+        await _say(
+            "还没有绑定禅道账号：请管理员在 .env 的 ZENTAO_USER_MAP 里为 "
+            f"「{target}」配置绑定（格式：{{\"钉钉名\": \"禅道账号:密码\"}}）。",
+            "ZENTAO-NOBIND")
+        return True
+    try:
+        lists = await asyncio.wait_for(
+            zentao_tools.fetch_my_lists(account=cred[0], password=cred[1]),
+            timeout=100)
+    except zentao_tools.ZentaoError as e:
+        await _say(str(e), "ZENTAO-ERR")
+        return True
+    except TimeoutError:
+        await _say("禅道查询超时了，请稍后重试。", "ZENTAO-TIMEOUT")
+        return True
+    except Exception as e:
+        print(f"[ZENTAO] 任务查询异常: {type(e).__name__}: {e}")
+        await _say("禅道任务查询失败（接口异常），这次没有拿到结果。", "ZENTAO-ERR")
+        return True
+    who = "" if not other else other
+    await _say(zentao_tools.format_my_lists(lists, who), "ZENTAO")
+    print(f"[ZENTAO] 任务查询 {sender}（账号 {cred[0]}）"
+          f" task={len(lists.get('tasks') or [])} bug={len(lists.get('bugs') or [])}")
+    return True
+
+
 # 钉钉打卡入口：官方考勤页 + 把 https 页面交给钉钉客户端打开的深链。
 # 深链只是「路由」——真正打卡仍由用户本人在考勤页点按，机器人不代替考勤。
 ATTENDANCE_PAGE_URL = "https://attend.dingtalk.com/attend/index.html"
@@ -7476,11 +7718,28 @@ async def _handle_event_impl(evt: dict, question: str):
         return
     if await maybe_handle_clock_command(chat_id, sender, sender_id, question, semantics):
         return
+    # 禅道任务联动：「我的禅道任务」确定性查询（触发词窄口径，其余交回管线）
+    if await maybe_handle_zentao_task_command(
+            chat_id, sender, sender_id, question, admin, is_dm):
+        return
     # 待确认写操作：上一轮问过「确认要…吗？」，这一轮的「确认/取消」必须落到那个动作上，
     # 不能再交给意图模型重新理解（2026-12-15：「确认」被构建日志快路径抢答）。
     pending_reply = await maybe_handle_pending_action(chat_id, sender, sender_id, question)
     if pending_reply:
         await reply_with_history(pending_reply, "WRITE-CONFIRM")
+        return
+    # 一句话审批：「同意/拒绝 审批」确定性快路径（仅管理员，走写确认网关挂起）。
+    # 必须排在 pending_action 之后：有挂起动作时「同意」要优先续跑那个动作。
+    approval_reply = await maybe_handle_approval_command(
+        chat_id, sender, sender_id, question, admin)
+    if approval_reply:
+        await reply_with_history(approval_reply, "APPROVAL")
+        return
+    # 定时任务管理：取消/清空/列表确定性快路径（管理员）
+    reminder_reply = await maybe_handle_reminder_command(
+        chat_id, sender, sender_id, question, admin)
+    if reminder_reply:
+        await reply_with_history(reminder_reply, "REMINDER-MGT")
         return
     # 输入规整：图片先解析成文本，让意图识别和后续回答看到完整问题。
     img_desc = None
@@ -7526,8 +7785,10 @@ async def _handle_event_impl(evt: dict, question: str):
             if zreply:
                 await reply_with_history(zreply, "ZENTAO")
                 return
-            bug_url = zentao_tools.extract_bug_url(raw_text)
-            if bug_url and not dm_entry.strip_command(raw_text):
+            # 支持完整 bug-view 链接，也支持命令式「修复#7746」；question 已剥 / 前缀。
+            # 只在确认流程未命中时解析，且必须显式给出链接或 #编号，不误伤普通聊天。
+            bug_url = zentao_tools.extract_bug_ref(question) or zentao_tools.extract_bug_url(raw_text)
+            if bug_url:
                 zreply = await zentao_flow.start(chat_id, sender_id, bug_url)
                 await reply_with_history(zreply, "ZENTAO")
                 return
@@ -9040,6 +9301,306 @@ async def missed_message_catchup_loop(queue: asyncio.Queue) -> None:
         await asyncio.sleep(CATCHUP_POLL_SECONDS)
 
 
+# ==================== 审批到达主动通知（轮询 + 快照 diff） ====================
+# 审批内容敏感，仅在管理员私聊推送；一句话审批走写确认网关（requires_confirmation）。
+# 状态基线持久化到 approval_state.json——重启不重放历史，首轮只建基线。
+APPROVAL_NOTIFY_STATE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "approval_state.json")
+APPROVAL_NOTIFY_ENABLED = os.getenv("APPROVAL_NOTIFY_ENABLED", "1") != "0"
+APPROVAL_NOTIFY_SECONDS = max(
+    120, int(os.getenv("APPROVAL_NOTIFY_SECONDS", "300") or 300))
+
+
+def _approval_line(it: dict) -> str:
+    title = str(it.get("title") or it.get("processName") or "未命名审批")[:40]
+    who = str(it.get("originatorName") or it.get("originator") or "未知发起人")
+    return f"{title}（发起人 {who}）"
+
+
+def approval_snapshot(items: list) -> dict:
+    """待办审批列表 → {processInstanceId: 摘要}，供增量 diff。"""
+    snap: dict[str, str] = {}
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        iid = str(it.get("processInstanceId") or it.get("id") or "").strip()
+        if not iid:
+            continue
+        snap[iid] = _approval_line(it)
+    return snap
+
+
+def approval_new_items(old: dict, new: dict) -> list[str]:
+    """返回新增实例的摘要行（dict 保序，即接口返回顺序）。"""
+    return [summ for iid, summ in (new or {}).items()
+            if iid not in (old or {})]
+
+
+async def _approval_pending_items(timeout: float = 30.0):
+    """拉取「待我处理」审批原始条目（list-pending），兼容多形态返回结构。
+
+    run_dws_json 是协程（asyncio 子进程），本函数必须以 async 调用，
+    不能再包 asyncio.to_thread（2026-12-15 联调发现）。
+    """
+    out = await run_dws_json(
+        ["oa", "approval", "list-pending", "--page", "1", "--limit", "20",
+         "-f", "json"], timeout=timeout)
+    if not isinstance(out, dict):
+        return []
+    rows = out.get("data")
+    if rows is None:
+        rows = out.get("result")
+    if isinstance(rows, dict):
+        rows = (rows.get("list") or rows.get("data")
+                or rows.get("values") or [])
+    return rows if isinstance(rows, list) else []
+
+
+def format_approval_notify(new_summaries: list) -> str:
+    lines = [f"📬 你有 {len(new_summaries)} 条新审批待处理："]
+    for s in new_summaries[:5]:
+        lines.append(f"- {s}")
+    if len(new_summaries) > 5:
+        lines.append(f"- …等共 {len(new_summaries)} 条")
+    lines.append('回复「同意审批」/「拒绝审批」处理最近一条；'
+                 '多条时可说「同意审批 2」或「同意 请假审批」。')
+    return "\n".join(lines)
+
+
+async def approval_notify_poller():
+    """定期对比「待我处理」审批快照，新到达的推送管理员私聊。"""
+    print(f"[BOOT] 审批到达通知轮询启动 every={APPROVAL_NOTIFY_SECONDS}s")
+    last_err_ts = 0.0
+    while True:
+        try:
+            items = await _approval_pending_items()
+            new_snap = approval_snapshot(items)
+            old_snap = _load_zentao_snapshot(APPROVAL_NOTIFY_STATE)
+            if not isinstance(old_snap, dict):
+                old_snap = {}
+            fresh = approval_new_items(old_snap, new_snap)
+            if fresh:
+                await send_owner_dm(format_approval_notify(fresh),
+                                    tag="审批通知")
+                print(f"[审批通知] 新审批 x{len(fresh)} 已推送: "
+                      + "; ".join(fresh[:3]))
+            if new_snap != old_snap:
+                _save_zentao_snapshot(new_snap, APPROVAL_NOTIFY_STATE)
+            last_err_ts = 0.0
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 单次失败不打断轮询
+            print(f"[审批通知] 轮询失败: {type(e).__name__}: {e}")
+            if last_err_ts and time.time() - last_err_ts >= 1800:
+                try:
+                    await send_owner_dm(
+                        "审批到达通知已连续失败约 30 分钟，请检查 dws 审批接口。",
+                        tag="审批通知")
+                except Exception:
+                    pass
+                last_err_ts = time.time()
+            elif not last_err_ts:
+                last_err_ts = time.time()
+        await asyncio.sleep(APPROVAL_NOTIFY_SECONDS)
+
+
+# 定时任务管理确定性快路径：取消（按任务号）/清空（二次确认）/列表。
+# 「取消」单独出现时不命中——留给 pending_action 处理挂起动作。
+_REMINDER_CANCEL_RE = re.compile(r"(?:取消|终止|停止)\s*(?:定时任务|定时提醒|提醒任务|提醒)\s*(R-\d+)?", re.I)
+_REMINDER_CLEAR_RE = re.compile(r"清空\s*(?:定时任务|定时提醒|所有提醒|全部提醒|所有定时|全部定时)")
+
+
+async def maybe_handle_reminder_command(chat_id: str, sender: str,
+                                        sender_id: str, question: str,
+                                        admin: bool) -> str:
+    q = (question or "").strip()
+    if not admin:
+        # 非管理员命中管理意图时给一句明确拒绝，避免静默落进模型被改写
+        if _REMINDER_CLEAR_RE.search(q) or (
+                _REMINDER_CANCEL_RE.search(q) and _REMINDER_CANCEL_RE.search(q).group(1)):
+            return "定时任务管理（取消/清空）仅管理员可操作。"
+        return ""
+    clear_m = _REMINDER_CLEAR_RE.search(q)
+    cancel_m = _REMINDER_CANCEL_RE.search(q)
+    if not clear_m and not cancel_m:
+        return ""
+    if clear_m:
+        # 二次确认：走写确认网关挂起（clear_reminders 已声明 requires_confirmation）
+        text, _ = await _run_tool_impl(
+            "clear_reminders", {},
+            {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+             "question": question})
+        return text
+    tid = (cancel_m.group(1) or "").strip()
+    if not tid:
+        running = reminder_running()
+        if not running:
+            return "当前没有进行中的定时任务。"
+        return ("请指明要取消的任务号，例如「取消定时任务 R-0001」。"
+                "进行中的任务：\n" + reminder_listing())
+    return reminder_cancel(tid, sender)
+
+
+# 一句话审批：「同意/通过/拒绝/驳回 + 审批」确定性快路径。仅管理员；
+# handle_approval 已声明 requires_confirmation，经 _run_tool_impl 会挂起，
+# 用户回「确认」后由 maybe_handle_pending_action 重放执行（写确认网关闭环）。
+_APPROVAL_ACTION_RE = re.compile(r"(同意|通过|拒绝|驳回)")
+_APPROVAL_INDEX_RE = re.compile(r"审批\s*(?:第\s*(\d+)\s*条|(\d+))")
+_APPROVAL_KW_RE = re.compile(r"(?:同意|通过|拒绝|驳回)\s*([^\s\d,，。]{1,12}?)审批")
+_APPROVAL_KW_STOPWORDS = {"这个", "该", "那条", "最近", "一下", "下"}
+
+
+def _approval_listing(items: list, limit: int = 5) -> str:
+    return "\n".join(f"{i + 1}. {_approval_line(it)}"
+                     for i, it in enumerate(items[:limit]))
+
+
+async def maybe_handle_approval_command(chat_id: str, sender: str,
+                                        sender_id: str, question: str,
+                                        admin: bool) -> str:
+    """命中「同意/拒绝 审批」时返回要回复的文本；不命中返回空串交回管线。"""
+    q = (question or "").strip()
+    if not q or "审批" not in q:
+        return ""
+    m = _APPROVAL_ACTION_RE.search(q)
+    if not m:
+        return ""
+    if not admin:
+        return "审批的同意/拒绝属于敏感操作，仅管理员可在私聊里办理。"
+    action = "approve" if m.group(1) in ("同意", "通过") else "reject"
+    items = await _approval_pending_items()
+    if not items:
+        return "当前没有「待我处理」的审批。"
+    idx_m = _APPROVAL_INDEX_RE.search(q)
+    kw_m = _APPROVAL_KW_RE.search(q)
+    keyword = (kw_m.group(1) if kw_m and kw_m.group(1)
+               not in _APPROVAL_KW_STOPWORDS else "")
+    if idx_m:
+        n = int(idx_m.group(1) or idx_m.group(2))
+        if not 1 <= n <= len(items):
+            return (f"序号 {n} 超出范围：当前共有 {len(items)} 条待处理审批。\n"
+                    f"{_approval_listing(items)}")
+        item = items[n - 1]
+    elif keyword:
+        item = next((it for it in items
+                     if keyword in str(it.get("title")
+                                       or it.get("processName") or "")), None)
+        if item is None:
+            return (f"没有找到标题含「{keyword}」的待处理审批。"
+                    f"当前待处理：\n{_approval_listing(items)}")
+    elif len(items) == 1:
+        item = items[0]
+    else:
+        return (f"当前有 {len(items)} 条待处理审批，请指明序号或名称，"
+                f"例如「同意审批 1」或「同意 请假审批」：\n"
+                f"{_approval_listing(items)}")
+    iid = str(item.get("processInstanceId") or item.get("id") or "").strip()
+    if not iid:
+        return "这条审批缺少实例 ID，暂时无法处理；可先让我「查审批详情」。"
+    text, _struct = await _run_tool_impl(
+        "handle_approval",
+        {"instance_id": iid, "action": action},
+        {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
+         "question": question})
+    return text
+
+
+# ==================== 禅道任务状态变更播报（轮询 + 快照 diff） ====================
+# 快照持久化到 zentao_state.json，重启不重放历史变更；变更推送管理员私聊
+# （任务标题/状态属个人工作面，不在群里广播）。首轮只建基线不播报。
+ZENTAO_STATE_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "zentao_state.json")
+ZENTAO_POLL_ENABLED = os.getenv("ZENTAO_POLL_ENABLED", "1") != "0"
+ZENTAO_POLL_SECONDS = max(60, int(os.getenv("ZENTAO_POLL_SECONDS", "300") or 300))
+
+
+def _load_zentao_snapshot(path: str = "") -> dict:
+    _p = path or ZENTAO_STATE_FILE
+    try:
+        with open(_p, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        print(f"[ZENTAO] 快照读取失败（视为空基线）: {e}")
+        return {}
+
+
+def _save_zentao_snapshot(snap: dict, path: str = "") -> None:
+    _p = path or ZENTAO_STATE_FILE
+    tmp = _p + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snap, f, ensure_ascii=False)
+        os.replace(tmp, _p)
+    except OSError as e:
+        print(f"[ZENTAO] 快照写入失败: {e}")
+
+
+def _snapshot_from_lists(lists: dict) -> dict[str, str]:
+    snap: dict[str, str] = {}
+    for item in (lists.get("tasks") or []) + (lists.get("bugs") or []):
+        snap[zentao_tools.snapshot_key(item)] = (
+            f"{item.get('status') or '状态未知'}｜{item.get('title') or ''}")
+    return snap
+
+
+async def _trigger_new_bug_fix(url: str) -> None:
+    """轮询发现新 bug → 以管理员身份进入 zentao_flow 的确认→修复流程。
+
+    确认只由 zentao_flow.continue_flow 解释（I6），这里不另判「确认」。
+    """
+    import zentao_flow
+
+    oid = _owner_open_id()
+    if not oid:
+        print("[ZENTAO] 未配置管理员 openDingTalkId，新 bug 无法发起确认")
+        return
+    try:
+        summary = await zentao_flow.start(dm_entry.chat_id_for(oid), oid, url)
+    except Exception as e:
+        # I3 故障必告：读不到 bug 就明确说，不能静默丢掉这次触发
+        await send_owner_dm(
+            f"禅道新增 bug 读取失败（{type(e).__name__}）：{url}\n请手动发链接重试。")
+        print(f"[ZENTAO] 新 bug 读取失败: {type(e).__name__}: {e}")
+        return
+    ok = await send_owner_dm(summary)
+    print(f"[ZENTAO] 新 bug #{zentao_tools.bug_id_from_url(url)} 确认请求发送"
+          f"{'成功' if ok else '失败'}")
+
+
+async def zentao_status_poller():
+    _base, account, _pwd = zentao_tools._config()
+    if not account:
+        print("[BOOT] 未配置 ZENTAO_ACCOUNT，禅道任务播报未启用")
+        return
+    print(f"[BOOT] 禅道任务播报已启用：轮询 {ZENTAO_POLL_SECONDS}s（服务账号 {account}）")
+    snap = _load_zentao_snapshot()
+    first = not snap
+    while True:
+        try:
+            lists = await zentao_tools.fetch_my_lists(timeout=45)
+            new_snap = _snapshot_from_lists(lists)
+            changes = [] if first else zentao_tools.diff_snapshot(snap, new_snap)
+            new_bugs = [] if first else zentao_tools.new_bug_links(snap, new_snap, lists)
+            snap = new_snap
+            _save_zentao_snapshot(snap)
+            first = False
+            if changes:
+                text = "📋 禅道任务变更播报：\n" + "\n".join(changes[:20])
+                ok = await send_owner_dm(text)
+                print(f"[ZENTAO] 播报 {len(changes)} 条变更，发送{'成功' if ok else '失败'}")
+            # 新增 bug 进同一套确认→修复流程；首轮只建基线，不重放历史 bug
+            for url in new_bugs:
+                await _trigger_new_bug_fix(url)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[ZENTAO] 轮询失败: {type(e).__name__}: {e}")
+        await asyncio.sleep(ZENTAO_POLL_SECONDS)
+
+
 async def app():
     """组装：队列 + 工作协程 + 监听（监听重启不丢队列与 worker）"""
     global event_queue, state_lock
@@ -9083,6 +9644,11 @@ async def app():
         print("[BOOT] GitLab 提交播报已注册")
     else:
         print("[BOOT] 未配置 GITLAB_TOKEN，GitLab 提交播报未启用")
+    if ZENTAO_POLL_ENABLED:
+        spawn(supervise("禅道任务播报", zentao_status_poller))
+    if APPROVAL_NOTIFY_ENABLED:
+        spawn(supervise("审批到达通知", approval_notify_poller))
+        print(f"[BOOT] 审批到达通知已注册 every={APPROVAL_NOTIFY_SECONDS}s")
     print(f"[BOOT] 并发模型就绪：{WORKER_COUNT} 个工作协程，队列上限 {QUEUE_MAX}，卡片/撤回监听已注册")
     while True:
         try:

@@ -142,7 +142,9 @@ class ParkTest(unittest.TestCase):
         self._send_dm()
         reply = _runner(reply_bot.maybe_handle_pending_action(
             "cid-pending", "陈潘", "u-other", "确认"))
-        self.assertIn("现在没有待确认的操作", reply)
+        # 2026-12-15：他人确认必须说清发起人，不再误导成「没有待确认的操作」
+        self.assertIn("发起的，需要他本人回复「确认」", reply)
+        self.assertNotIn("没有待确认的操作", reply)
         self.assertEqual(self.calls, [])
         self.assertEqual(pending_action.load(
             "cid-pending", "u-admin", "邹京龙")["status"], "pending")
