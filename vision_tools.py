@@ -77,29 +77,57 @@ def _extract_text(resp) -> str:
     return str(content or "").strip()
 
 
+RETRY_MAX_TOKENS = 4096
+
+
+def _finish_reason(resp) -> str:
+    try:
+        return str(resp.choices[0].finish_reason or "")
+    except (AttributeError, IndexError, TypeError):
+        return ""
+
+
 async def describe_image(data: bytes, mime: str, prompt: str, *,
-                         timeout: float = 30.0, max_tokens: int = 800) -> str | None:
-    """单张图片 → 文本描述；未配置或失败返回 None。"""
+                         timeout: float = 30.0, max_tokens: int = 2048) -> str | None:
+    """单张图片 → 文本描述；未配置或失败返回 None。
+
+    sensenova-6.9-flash 会先输出 reasoning 再给 content：复杂截图可能把
+    max_tokens 全耗在思考上（finish_reason=length、content 为空），
+    此时放大一次预算重试，避免把「想太久」误报成「未返回结果」。
+    """
     key = api_key()
     if not key or not data:
         return None
     image_url = f"data:{mime or 'image/png'};base64,{base64.b64encode(data).decode()}"
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": [
+            {"type": "text", "text": str(prompt or "")},
+            {"type": "image_url", "image_url": {"url": image_url}},
+        ]},
+    ]
     client = AsyncOpenAI(api_key=key, base_url=base_url(), timeout=timeout,
                          max_retries=0)
     try:
-        resp = await client.chat.completions.create(
-            model=model_name(),
-            max_tokens=max_tokens,
-            timeout=timeout,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": [
-                    {"type": "text", "text": str(prompt or "")},
-                    {"type": "image_url", "image_url": {"url": image_url}},
-                ]},
-            ],
-        )
-        return _extract_text(resp) or None
+        budget = max_tokens
+        for attempt in range(2):
+            resp = await client.chat.completions.create(
+                model=model_name(),
+                max_tokens=budget,
+                timeout=timeout,
+                messages=messages,
+            )
+            text = _extract_text(resp)
+            if text:
+                return text
+            if attempt == 0 and _finish_reason(resp) == "length" \
+                    and budget < RETRY_MAX_TOKENS:
+                print(f"[VISION] 思考耗尽 max_tokens={budget}，放大到 "
+                      f"{RETRY_MAX_TOKENS} 重试一次")
+                budget = RETRY_MAX_TOKENS
+                continue
+            return None
+        return None
     except Exception as e:
         print(f"[VISION] 图片理解失败: {type(e).__name__}: {str(e)[:160]}")
         return None

@@ -135,6 +135,8 @@ class TestVisionTools(unittest.TestCase):
                          "https://token.sensenova.cn/v1")
         self.assertEqual(captured["client"]["api_key"], "sk-test")
         self.assertEqual(captured["model"], "sensenova-6.9-flash")
+        # sensenova-6.9-flash 先输出 reasoning，max_tokens 太小会被思考耗尽导致 content 为空
+        self.assertEqual(captured["max_tokens"], 2048)
         msgs = captured["messages"]
         self.assertEqual(msgs[0]["role"], "system")
         self.assertIn("图像识别专家", msgs[0]["content"])
@@ -144,6 +146,37 @@ class TestVisionTools(unittest.TestCase):
         self.assertTrue(content[1]["image_url"]["url"].startswith(
             "data:image/png;base64,"))
         self.assertTrue(captured.get("closed"))
+
+    def test_reasoning_exhausted_retries_with_larger_budget(self) -> None:
+        calls: list[int] = []
+
+        class FakeCompletions:
+            async def create(self, **kwargs):
+                calls.append(kwargs["max_tokens"])
+                if kwargs["max_tokens"] < 4096:
+                    msg = type("M", (), {"content": None})()
+                    choice = type("C", (), {"message": msg,
+                                            "finish_reason": "length"})()
+                else:
+                    msg = type("M", (), {"content": "重试后读出的界面内容"})()
+                    choice = type("C", (), {"message": msg,
+                                            "finish_reason": "stop"})()
+                return type("R", (), {"choices": [choice]})()
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                self.chat = type("Chat", (), {
+                    "completions": FakeCompletions()})()
+
+            async def close(self):
+                pass
+
+        with patch.dict("os.environ", {"SENSENOVA_API_KEY": "sk-test"}):
+            with patch.object(vision_tools, "AsyncOpenAI", FakeClient):
+                text = asyncio.run(vision_tools.describe_image(
+                    PNG, "image/png", "读图"))
+        self.assertEqual(text, "重试后读出的界面内容")
+        self.assertEqual(calls, [2048, 4096])
 
     def test_sniff_image_mime(self) -> None:
         self.assertEqual(vision_tools.sniff_image_mime(PNG), "image/png")

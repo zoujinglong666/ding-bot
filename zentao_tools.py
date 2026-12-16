@@ -250,7 +250,7 @@ async def _describe_bug_images(session: aiohttp.ClientSession, base: str,
             note["error"] = "不是可识别的图片格式"
             return note
         desc = await vision_tools.describe_image(
-            data, mime, _BUG_IMAGE_PROMPT, timeout=min(30, budget))
+            data, mime, _BUG_IMAGE_PROMPT, timeout=min(60, budget))
         if desc:
             note["description"] = str(desc).strip()[:1000]
         else:
@@ -265,7 +265,7 @@ async def _describe_bug_images(session: aiohttp.ClientSession, base: str,
     return list(await asyncio.gather(*(one(i, item) for i, item in enumerate(picked))))
 
 
-async def fetch_bug(url: str, timeout: int = 45) -> dict:
+async def fetch_bug(url: str, timeout: int = 90) -> dict:
     base, account, password = _config()
     if not account or not password:
         raise ZentaoError(
