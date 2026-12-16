@@ -1,3 +1,5 @@
+import json
+
 from agent_intent import ROBOT_NAME
 
 PLANNER_SYSTEM = (
@@ -119,6 +121,15 @@ PLANNER_TOOL_HINTS = {
     "read_minutes": '读纪要摘要与行动项；参数 id',
     "read_sheet": '读表格；参数 node、sheet（可选）',
     "search_web": '联网搜索实时/外部信息；参数 query、days（可选）',
+    "mcp": '调用外部 MCP 只读服务；参数 server、tool、args（JSON 字符串，如 args="{\\"city\\":\\"北京\\"}"）。'
+           '定位/附近美食·咖啡·酒店·景点/路线/天气这类生活服务查询必须用 server=amap（高德实时 POI），'
+           '不要用 search_web（那是网页文章，多为过期榜单，无营业状态）：'
+           '周边搜 {"server":"mcp","tool":"maps_around_search","args":"{\\"location\\":\\"经度,纬度\\",\\"keywords\\":\\"美食\\"}"}'
+           '（用户给了定位/地名时先用 {"tool":"maps_geo","args":"{\\"address\\":\\"地址\\"}"} 转经纬度）；'
+           '关键词搜店 {"tool":"maps_text_search","args":"{\\"keywords\\":\\"店名或菜系\\",\\"city\\":\\"城市\\"}"}；'
+           '天气 {"tool":"maps_weather","args":"{\\"city\\":\\"城市名\\"}"}。'
+           '用户想看地图/标出位置 → {"tool":"staticmap","args":"{\\"location\\":\\"地名或坐标\\",\\"zoom\\":16}"}（返回可直接发送的地图图片）。'
+           'GitHub 仓库问答用 server=deepwiki（tool=ask_wiki_question），最新库文档用 server=context7',
     "agent_reach": '读外部平台（小红书/B站/YouTube/GitHub/V2EX/X/Reddit/雪球/招聘）：传 url=读链接；或 channel+action+query 站内搜索（action 默认 search，如 github search / bilibili search / xiaohongshu search）',
     "gitlab_tree": '列 GitLab test 分支仓库目录；参数 path（默认 src/components）、recursive（1=递归）、max_items（可选）',
     "gitlab_read_file": '读 GitLab test 分支源码文件（带行号）；参数 path、keyword（长文件按关键字抽片段，强烈推荐）、context_lines（可选，默认8）、max_lines（可选）',
@@ -143,3 +154,73 @@ PLANNER_TOOL_HINTS = {
     "set_reminder": '定时提醒；参数 interval_minutes、times、text',
     "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）',
 }
+
+
+def rewrite_poi_steps(question: str, decision: dict | None,
+                      plan: dict | None) -> dict | None:
+    """计划层唯一裁决（2026-12-16）：地理 POI 查询强制走高德，不走 search_web。
+
+    背景（trace t6976d583/tfd573b28/tc6814a90）：定位/附近美食类问题，意图
+    模型自主计划总是 steps=['search_web']，Tavily 返回的是 2025 年旧文章。
+    prompt 提示（PLANNER_TOOL_HINTS / 意图 15b2）只解决「模型没想到」，
+    这里是代码侧的关：POI 命中时把 search_web 步骤替换为 mcp(amap) 单步；
+    计划没给 search_web 时也注入（POI 查询必须有地图证据）。
+    检索短语只信模型 slots（poi_query/poi_center）；slots 全缺时用问题原文
+    走 around_search（适配层 geo 整句，失败即如实报错），goal 绝不进兜底链——
+    trace t8d627882：goal「推荐大厦周边美食」被 text_search 全国乱搜，返回北京的店。
+    三个分支（互斥，按 slots 完整度降级）：
+      1. poi_center 有值      → around_search(location=center, keywords=poi_query or 美食)
+      2. 仅 poi_query 有值    → text_search(keywords=poi_query)（干净短语已实测可靠）
+      3. 两者全缺（降级兜底） → around_search(location=问题原文, keywords=美食)
+    """
+    if not plan:
+        return plan
+    from tool_evidence import poi_geo_need
+    need = poi_geo_need(question, decision)
+    if not need.hit:
+        return plan
+    slots = (decision or {}).get("slots") if isinstance(decision, dict) else {}
+    poi_center = str((slots or {}).get("poi_center") or "").strip()
+    poi_query = str((slots or {}).get("poi_query") or "").strip()
+    steps = list(plan.get("steps") or [])
+    if poi_center:
+        # 分支 1：中心地标模式；around_search 收地名会由 mcp_tools 适配层先 geo 解析坐标
+        amap_step = {
+            "tool": "mcp",
+            "args": {"server": "amap", "tool": "maps_around_search",
+                     "args": json.dumps({"location": poi_center,
+                                         "keywords": poi_query or "美食"},
+                                        ensure_ascii=False)},
+            "purpose": "以地标为中心搜周边实时 POI（text_search 只会命中地标本身）",
+        }
+    elif poi_query:
+        # 分支 2：无地标、有干净检索短语（如「信丰 火锅店」，实测可靠）
+        amap_step = {
+            "tool": "mcp",
+            "args": {"server": "amap", "tool": "maps_text_search",
+                     "args": '{"keywords": %s}' % json.dumps(poi_query,
+                                                             ensure_ascii=False)},
+            "purpose": "POI 查询走高德实时点位，不走网页搜索（结果多为过期文章）",
+        }
+    else:
+        # 分支 3：slots 全缺。问题原文走 around_search（适配层 geo 整句；
+        # geo 失败会抛错→FAIL_PREFIX 如实上报，绝不拿错误城市的 POI 冒充答案）
+        amap_step = {
+            "tool": "mcp",
+            "args": {"server": "amap", "tool": "maps_around_search",
+                     "args": json.dumps({"location": str(question or "").strip(),
+                                         "keywords": "美食"},
+                                        ensure_ascii=False)},
+            "purpose": "定位/周边查询 geo 整句后搜周边实时 POI（text_search 全国乱搜会答错城市）",
+        }
+    if any(s.get("tool") == "search_web" for s in steps):
+        steps = [amap_step if s.get("tool") == "search_web" else s
+                 for s in steps]
+    else:
+        steps = [amap_step, *steps]
+    plan = dict(plan)
+    plan["steps"] = steps
+    tool = amap_step["args"]["tool"]
+    detail = amap_step["args"]["args"]
+    print(f"[PLAN] POI 查询改走高德（{tool} args={detail}）")
+    return plan

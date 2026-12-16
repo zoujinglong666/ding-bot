@@ -1479,7 +1479,10 @@ def _intent_prompt_compact_contract() -> str:
         "evidence", "trigger_build", "search_chat", "sub_questions",
     )
     missing = [name for name in required if name not in prompt]
-    compact = len(prompt) < 6000
+    # <6000 是 2026-12-08 压缩基线；2026-12-16 加 POI 信号规则 15b2 后放宽到 6180，
+    # 加 POI few-shot 示例（trace t8d627882 slots 全缺根因）后放宽到 6460。
+    # 仍用于防止无意识膨胀：prompt 只能因明确的新能力而变长，改其他规则须先压缩。
+    compact = len(prompt) < 6460
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -3894,8 +3897,8 @@ def build_cases() -> list[Case]:
         # 四个断言不变，新增的只是能力。
         C("golden_external_topic_web_search", "P0 黄金：外部范围落到 web_search，不弹人数澄清卡",
           "想看今天的新闻: intent=web_search scope=external route=planner clarify=False "
-          "tools=agent_reach,search_web | **中东冲突**: intent=web_search scope=external "
-          "route=planner clarify=False tools=agent_reach,search_web",
+          "tools=agent_reach,mcp,search_web | **中东冲突**: intent=web_search scope=external "
+          "route=planner clarify=False tools=agent_reach,mcp,search_web",
           _intent_external_topic_decision, match="eq"),
         C("golden_headcount_clarify_kept", "P0 黄金：真实人数范围冲突仍给人数澄清",
           "clarify=True q=你是想查本群人数，还是全集团/某个部门人数？",
@@ -4042,7 +4045,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=5998 compact=True sparse_schema=True no_ignored=True "
+          "chars=6457 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

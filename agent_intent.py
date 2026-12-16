@@ -618,6 +618,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list。
 15 sub_questions 覆盖每个诉求，answer_type=count|list|link|boolean|text。
 15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。按需求语义填。
+15b2 地理/生活服务必给 slots.poi_geo=true；有中心地标（大厦/商圈/景区，带城市如「深圳市龙华区创通新科大厦」）填 slots.poi_center，poi_query 给品类词；无地标时 poi_query 给「区域 品类」（如「信丰 火锅店」）、poi_center 留空；系统自动走高德。
 15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
 16 关键槽位缺失且无法可靠推出 → next_action=ask_clarify、need_clarify=true，clarify_question 只问一个点。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
@@ -649,6 +650,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 {"intent":"build","goal":"触发 dev 构建","slots":{"action":"trigger","branch":"dev"},"answer_shape":"action","confidence":0.95,"evidence":[{"quote":"构建 dev","supports":"动词+分支齐全"}],"plan":[{"step":1,"action":"probe_data","purpose":"触发构建","input":{"tool":"trigger_build","branch":"dev"}}],"next_action":"commit"}
 问：邹京龙和李四是什么关系
 {"intent":"relationship","goal":"判断两人关系","slots":{"target_ref":"邹京龙和李四","target_name":"邹京龙","target_type":"person","relation":"上下级"},"answer_shape":"relationship","confidence":0.9,"evidence":[{"quote":"邹京龙和李四是什么关系","supports":"明确要判断两人关系"}],"plan":[{"step":1,"action":"probe_data","purpose":"查邹京龙档案","input":{"tool":"user_detail","name":"邹京龙"}}],"next_action":"commit"}
+问：定位在龙华区创通新科大厦，推荐周边有什么好吃的
+{"intent":"web_search","goal":"查大厦周边美食","slots":{"poi_geo":"true","poi_center":"深圳市龙华区创通新科大厦","poi_query":"美食"},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"定位在龙华区创通新科大厦","supports":"地标+品类词→POI 查询，必填 poi_geo/poi_center/poi_query"}],"next_action":"commit"}
 </examples>"""
 INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确定意图所必需的最小动作）：
 - retrieve_context：取更多上下文

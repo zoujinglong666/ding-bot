@@ -98,6 +98,8 @@ def _tool_failed(obs: str) -> bool:
         # 外部平台（Agent Reach）失败：子进程缺失/超时/错误码都走同一前缀，
         # 否则失败结果会被当成证据缓存并让模型编造内容（I3/I4）。
         "外部平台查询失败",
+        # 外部 MCP 服务失败：连接/超时/调用异常统一前缀，同样不缓存、不当证据
+        "MCP 工具调用失败",
     ))
 
 
@@ -119,6 +121,7 @@ TOOL_SOURCES = {
     "handle_approval": "钉钉审批", "submit_leave": "钉钉审批",
     "run_calculation": "本地代码计算",
     "agent_reach": "外部平台（Agent Reach）",
+    "mcp": "外部 MCP 服务",
 }
 _PERSON_TOOLS = {"user_detail", "search_contact"}
 _KV_LINE_RE = re.compile(
@@ -528,6 +531,36 @@ def chat_evidence_need(question: str, decision: dict | None = None,
 
 def _needs_chat_evidence(question: str) -> bool:
     return chat_evidence_need(question).mode == "transcript"
+
+
+@dataclass(frozen=True)
+class PoiGeoNeed:
+    """本轮是否地理 POI 查询，以及给地图工具的干净检索短语。"""
+
+    hit: bool
+    query: str
+
+
+def poi_geo_need(question: str, decision: dict | None = None) -> PoiGeoNeed:
+    """一次裁决：定位/周边/路线/天气这类 POI 生活服务查询要不要走地图。
+
+    第一优先级是模型结构化信号 `slots.poi_geo` / `slots.poi_query`
+    （意图层负责把「附近美食」转成「西湖 火锅店」这类干净短语）。
+    没有模型信号时用示例语义相似度兜底；不再枚举「附近/怎么走」这类词。
+    """
+    slots = (decision or {}).get("slots") if isinstance(decision, dict) else {}
+    slots = slots if isinstance(slots, dict) else {}
+    poi_query = str(slots.get("poi_query") or "").strip()
+    poi_flag = str(slots.get("poi_geo") or "").strip().lower()
+    if poi_flag in {"true", "1", "yes"}:
+        return PoiGeoNeed(True, poi_query)
+    if poi_flag in {"false", "0", "no"}:
+        return PoiGeoNeed(False, poi_query)
+    result = classify(str(question or ""), "poi_geo",
+                      min_score=0.55, min_margin=0.02, default="none")
+    if result.label == "yes":
+        return PoiGeoNeed(True, poi_query)
+    return PoiGeoNeed(False, poi_query)
 
 
 # 工具回喂的群消息原文行（search_chat / read_message_thread 的输出格式）。

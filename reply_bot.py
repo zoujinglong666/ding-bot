@@ -282,9 +282,10 @@ from agent_intent import (
     verify_task_completion,
 )
 from agent_planning import (
-    PLANNER_SYSTEM, PLANNER_TOOL_HINTS,
+    PLANNER_SYSTEM, PLANNER_TOOL_HINTS, rewrite_poi_steps,
 )
 from agent_reach_tools import _tool_agent_reach, read_url_info
+from mcp_tools import _tool_mcp
 from agent_core.casual_chat import (
     CASUAL_MODE_PERSONA, PERSONA_RE, PERSONA_SOURCE_RE,
     detect_casual_mode, persona_target, persona_target_is_group,
@@ -2012,6 +2013,22 @@ TOOL_REGISTRY: dict[str, dict] = {
             str(a.get("lang") or ""), str(a.get("city") or ""),
             str(a.get("location") or ""),
         ), 180),
+    },
+    "mcp": {
+        "desc": ("调用外部 MCP 服务的只读工具（deepwiki=GitHub 仓库问答、"
+                 "context7=最新库文档、amap=高德地图/天气/路线、fetcher=JS 渲染网页抓取）："
+                 "传 server+tool+args(JSON)；args 传 {} 或省略可先试探可用参数"),
+        "params": {"server": {"required": True, "type": "str"},
+                   "tool": {"required": True, "type": "str"},
+                   "args": {"required": False, "type": "str"}},
+        "run": _tool_mcp,
+        "cache": lambda a, c: ((
+            "mcp", str(a.get("server") or "").strip().lower(),
+            str(a.get("tool") or "").strip().lower(),
+            json.dumps(a.get("args") if isinstance(a.get("args"), dict)
+                       else str(a.get("args") or ""), sort_keys=True,
+                       ensure_ascii=False),
+        ), 300),
     },
     "gitlab_tree": {
         "desc": "列 GitLab test 分支仓库目录/文件（默认 src/components，查公共组件先用它）",
@@ -4068,6 +4085,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                                 intent_decision=intent_decision)
     if plan is None:
         plan = fallback_plan_for_intent(intent_decision)
+    # POI 唯一裁决（计划汇合点）：定位/周边/路线/天气强制走高德，见 agent_planning.rewrite_poi_steps
+    plan = rewrite_poi_steps(question, intent_decision, plan)
 
     async def _route_step(step: dict, ctx: dict, dl: float) -> dict | None:
         """自指 + 岗位查询先走 role_members；它的部门解析与逐级上溯只有一处实现。"""
