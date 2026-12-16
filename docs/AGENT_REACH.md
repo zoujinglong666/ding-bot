@@ -24,6 +24,7 @@
 
 ```powershell
 # 1) 安装 CLI（uv tool 会把它放到 ~/.local/bin）
+#    没有 uv 时先装 uv：python -m pip install -U uv
 uv tool install https://github.com/Panniantong/Agent-Reach/releases/latest/download/agent-reach.zip
 
 # 2) 初始化默认渠道（web / youtube / github / v2ex / bilibili）
@@ -33,6 +34,12 @@ agent-reach setup
 agent-reach doctor
 agent-reach channels     # 渠道/动作/参数的唯一权威
 ```
+
+> `agent-reach setup` 会按需安装各渠道的依赖（如 yt-dlp、gh）并准备专用浏览器；
+> 只想装 CLI 的话跳过 setup，之后用 `agent-reach add <渠道>` 逐个启用。
+>
+> 网络受限时（`files.pythonhosted.org` 超时）给 uv 换镜像：
+> `$env:UV_DEFAULT_INDEX='https://pypi.tuna.tsinghua.edu.cn/simple'` 再重跑安装。
 
 - 机器人进程多半由计划任务/后台启动，**PATH 里可能没有** `~/.local/bin`；`agent_reach_tools.find_agent_reach()`
   已按「PATH → `~/.local/bin` → `~/.agent-reach/bin` → `~/.cargo/bin`」依次查找。
