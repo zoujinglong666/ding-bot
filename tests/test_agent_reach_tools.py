@@ -58,6 +58,21 @@ CATALOG = {
                 }
             ],
         },
+        {
+            "name": "bilibili",
+            "actions": [
+                {
+                    "name": "subtitle",
+                    "usage": "agent-reach bilibili subtitle <target> [--lang LANG]",
+                    "params": [
+                        {"name": "target", "required": True, "type": "str"},
+                        {"name": "lang", "required": False, "type": "str"},
+                    ],
+                    "backends": ["bili"],
+                    "public_web": [],
+                }
+            ],
+        },
     ],
 }
 
@@ -136,6 +151,35 @@ class TestUrlRead(_AsyncTestCase):
         self.assertIn("笔记标题", text)
         self.assertIn("https://example.com/p/1", text)
         self.assertIn("正文内容", text)
+
+    def test_url_with_explicit_action_keeps_action(self) -> None:
+        """给了渠道+动作时，url 是必填参数的值，不能退回通用 read。
+
+        事故形态：用户要 B 站视频字幕，模型传 url+bilibili+subtitle，
+        若走通用 read 只能拿到简介，字幕永远拿不到。
+        """
+        payload = _envelope(channel="bilibili", action="subtitle", backend="bili",
+                            items=[{"title": "字幕", "url": None, "text": "1\n00:00:01 你好",
+                                    "author": None, "published_at": None, "raw": None}])
+        with patch.object(reach, "assert_public_url", new=AsyncMock(return_value=(None, ""))), \
+                patch.object(reach, "read_catalog", new=AsyncMock(return_value=CATALOG)), \
+                patch.object(reach, "_run_cli", new=AsyncMock(return_value=(payload, 0, False))) as cli:
+            text = self.run_async(reach._tool_agent_reach(
+                {"url": "https://example.com/v/1", "channel": "bilibili",
+                 "action": "subtitle", "lang": "en"}, {}))
+        argv = cli.await_args.args[0]
+        self.assertEqual(argv[:3], ["bilibili", "subtitle", "https://example.com/v/1"])
+        self.assertIn("--lang", argv)
+        self.assertEqual(argv[argv.index("--lang") + 1], "en")
+        self.assertIn("你好", text)
+
+    def test_unexpected_filter_is_rejected(self) -> None:
+        with patch.object(reach, "read_catalog", new=AsyncMock(return_value=CATALOG)):
+            text = self.run_async(reach._tool_agent_reach(
+                {"channel": "github", "action": "search", "query": "x",
+                 "city": "深圳"}, {}))
+        self.assertIn("参数校验失败", text)
+        self.assertIn("city", text)
 
 
 class TestCatalogValidation(_AsyncTestCase):
@@ -279,13 +323,15 @@ class TestResultFormatting(_AsyncTestCase):
                                     "hint": "usage: ..."})
         self.assertTrue(text.startswith("参数校验失败"), text)
 
-    def test_upstream_broken_keeps_hint(self) -> None:
+    def test_upstream_broken_is_plain_chinese(self) -> None:
         text = reach._format_error("github", "search",
                                    {"code": "UPSTREAM_BROKEN", "message": "HTTP 502",
-                                    "hint": "该平台暂时不可用"})
+                                    "hint": "Do not retry in a loop."})
         self.assertTrue(text.startswith(reach.FAIL_PREFIX), text)
         self.assertIn("HTTP 502", text)
-        self.assertIn("该平台暂时不可用", text)
+        self.assertIn("暂时不可用", text)
+        # 上游 hint 是写给 agent 的英文，不能原样丢给用户
+        self.assertNotIn("Do not retry", text)
 
     def test_argv_is_list_not_shell_string(self) -> None:
         """关键词含空格/引号也只作为单个 argv 参数，绝不拼命令行字符串。"""

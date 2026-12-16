@@ -71,11 +71,12 @@ agent-reach logout xiaohongshu    # 忘记该站登录态
 
 | 参数 | 说明 |
 |---|---|
-| `url` | 要读的链接。渠道由 agent-reach 按 URL 自动选择（`agent-reach read <url>`）。 |
-| `channel` | 平台名（`github` / `bilibili` / `youtube` / `v2ex` / `web` / `xiaohongshu` / `x` / `reddit` …）。 |
-| `action` | 站内动作，缺省 `search`；可用值以 `agent-reach channels` 为准（`search` / `read` / `hot` / `subtitle` …）。 |
+| `url` | 要读的链接。**只给 url** 时按链接自动选渠道（`agent-reach read <url>`）；同时给了 `channel`/`action` 时，url 是该动作必填参数的值（如 `bilibili subtitle` 需要视频链接）。 |
+| `channel` | 平台名（`github` / `bilibili` / `youtube` / `v2ex` / `web` / `xiaohongshu` / `twitter` / `reddit` / `xueqiu` / `linkedin` / `boss` …）。 |
+| `action` | 站内动作，缺省 `search`；可用值以 `agent-reach channels` 为准（`search` / `read` / `hot` / `subtitle` / `jobs` …）。 |
 | `query` | 搜索关键词（必填参数是单参数的动作用它）。 |
 | `limit` | 条数上限，1–20。 |
+| `lang` / `city` / `location` | 动作声明的筛选参数（如 B 站字幕语言、BOSS 城市、LinkedIn 地点）；动作没声明就报参数错误，不静默丢弃。 |
 | `backend` | 数据通道，只允许该动作声明的值（`agent-reach channels` 的 `backends` / `public_web`，另可传 `public-web`）。 |
 
 调用形式：
@@ -106,7 +107,7 @@ agent-reach read <url> [--backend B] [--timeout S]
 | `BUSY` | 专用浏览器排队中，稍后再试 |
 | `NOT_FOUND` | 没有找到对应内容，请核对链接或 ID |
 | `BAD_INPUT` | 参数不合法，返回用法 |
-| 其它 / `UPSTREAM_BROKEN` | 原样转述上游原因与提示，不循环重试 |
+| `UPSTREAM_BROKEN` / 其它 | 说「该平台暂时不可用（上游原因）」，不重试、不复述英文 hint |
 
 CLI 未安装时**不会**回答「没有查到相关内容」，而是明确说「未检测到 agent-reach 命令 + 安装命令」。
 
@@ -133,7 +134,7 @@ CLI 未安装时**不会**回答「没有查到相关内容」，而是明确说
 | 意图白名单 | `agent_core/intent_layer.py::INTENT_TOOLS`（`web_search` / `knowledge` / `document_qa` / `general`） |
 | 规划器提示 | `agent_planning.py::PLANNER_TOOL_HINTS["agent_reach"]` + `PLANNER_SYSTEM` 分工规则 |
 | 证据归类 | `tool_evidence.TOOL_SOURCES` / `_tool_failed` |
-| 回归用例（28 例，全离线） | `tests/test_agent_reach_tools.py` |
+| 回归用例（30 例，全离线） | `tests/test_agent_reach_tools.py` |
 
 ```powershell
 python -X utf8 -m pytest tests/test_agent_reach_tools.py -q
@@ -141,7 +142,8 @@ python -X utf8 -m pytest tests/test_agent_reach_tools.py -q
 
 用例覆盖：CLI 缺失提示、目录读取超时、未知渠道/动作、管理命令拒绝、`-` 开头关键词、
 argv 组装与 backend 校验、私网链接拒绝、非 JSON 输出、0 条结果、全部错误码映射、
-失败结果不算证据、注册表/白名单一致、模块内无 shell 调用。
+失败结果不算证据、注册表/白名单一致、模块内无 shell 调用、显式 action 不被通用 read 抢走、
+动作未声明的筛选参数报错。
 
 ---
 
@@ -155,3 +157,16 @@ agent-reach channels          # 渠道/动作/参数权威表
 
 日志侧按顺序看：`request_traces`（工具名与 ok）→ `journal_events`（`tool.called` / `tool.completed` /
 `tool.failed`）→ `console_logs`（`[TOOL] agent_reach -> …`）。
+
+---
+
+## 9. 本机验收记录（2026-12-16）
+
+- `uv 0.13.16` + `agent-reach 1.6.2`，入口 `~/.local/bin/agent-reach.exe`（该目录不在机器人进程 PATH，
+  `find_agent_reach` 已兜底）。
+- `agent-reach setup`：默认渠道 `github / youtube / bilibili / v2ex / web` 全部 `ok=true`；
+  skill 安装到 `~/.agents/skills/agent-reach`（codex / opencode / claude-code / openclaw / gemini-cli）。
+- `agent-reach channels`：14 个渠道（default 5、optional 5、experimental 4）；本仓库不复制这张表，
+  每次现读。
+- 实测 `agent_reach github search "agent reach"` 返回 2 条并正常渲染；同一时段 `v2ex hot`
+  上游 TLS 失败，按 `UPSTREAM_BROKEN` 如实上报「该平台暂时不可用」，没有伪装成空结果。

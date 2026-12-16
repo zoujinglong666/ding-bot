@@ -1947,7 +1947,10 @@ TOOL_REGISTRY: dict[str, dict] = {
                              "aliases": ("q", "keyword")},
                    "url": {"required": False, "type": "str"},
                    "limit": {"required": False, "type": "int"},
-                   "backend": {"required": False, "type": "str"}},
+                   "backend": {"required": False, "type": "str"},
+                   "lang": {"required": False, "type": "str"},
+                   "city": {"required": False, "type": "str"},
+                   "location": {"required": False, "type": "str"}},
         "run": _tool_agent_reach,
         "cache": lambda a, c: ((
             "reach",
@@ -1955,6 +1958,8 @@ TOOL_REGISTRY: dict[str, dict] = {
             str(a.get("action") or "").strip().lower(),
             str(a.get("query") or a.get("url") or "").strip().lower(),
             a.get("limit"), str(a.get("backend") or ""),
+            str(a.get("lang") or ""), str(a.get("city") or ""),
+            str(a.get("location") or ""),
         ), 180),
     },
     "gitlab_tree": {

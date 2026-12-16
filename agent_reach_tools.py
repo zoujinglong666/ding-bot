@@ -191,33 +191,45 @@ def reset_catalog_cache() -> None:
     _catalog_at = 0.0
 
 
+#: 模型可以额外给的筛选参数；是否真正生效由 `agent-reach channels` 里该动作声明的
+#: 参数表决定（未声明的直接报错，不做静默丢弃）。
+_FILTER_KEYS = ("lang", "city", "location")
+
+
 def _build_args(
     entry: dict, *, channel: str, action: str, query: str,
     limit: int | None, backend: str, timeout: float,
+    options: dict[str, str] | None = None,
 ) -> list[str]:
     """按 channels 目录里声明的参数表拼 argv（位置参数在前，选项在后）。"""
     params = [p for p in entry.get("params") or [] if isinstance(p, dict)]
     required = [str(p.get("name") or "") for p in params if p.get("required")]
     optional = {str(p.get("name") or ""): p for p in params if not p.get("required")}
+    usage = entry.get("usage") or ""
 
     if len(required) > 1:
         # 一个 query 填不满多个必填参数：如实说清楚，交给模型按 usage 重试。
         raise ValueError(
             f"{channel} {action} 需要多个参数（{', '.join(required)}），"
-            f"请改用单参数动作；用法：{entry.get('usage') or ''}")
+            f"请改用单参数动作；用法：{usage}")
 
     args = [channel, action]
     if required:
         if not query:
             raise ValueError(f"{channel} {action} 缺少必填参数 {required[0]}；"
-                             f"用法：{entry.get('usage') or ''}")
+                             f"用法：{usage}")
         args.append(query)
     elif query:
         if "query" not in optional:
-            # 模型给了关键词但这个动作没有 query 参数：静默丢弃等于「没查」冒充「没有」。
-            raise ValueError(f"{channel} {action} 不接受关键词参数；"
-                             f"用法：{entry.get('usage') or ''}")
+            # 静默丢弃关键词 = 把「没查」冒充成「没有」。热门/榜单类动作按关键词搜会答非所问。
+            raise ValueError(f"{channel} {action} 不接受关键词；"
+                             f"如需按关键词搜索请改用 search 动作；用法：{usage}")
         args += ["--query", query]
+
+    for key, value in (options or {}).items():
+        if key not in optional:
+            raise ValueError(f"{channel} {action} 不接受参数 {key}；用法：{usage}")
+        args += [f"--{key}", value]
 
     if limit is not None and "limit" in optional:
         args += ["--limit", str(limit)]
@@ -304,18 +316,19 @@ def _format_error(channel: str, action: str, err: dict) -> str:
         return f"{FAIL_PREFIX}：没有找到对应内容，请核对链接或 ID（{message}）"
     if code == "BAD_INPUT":
         return f"参数校验失败：{message or '参数不合法'}；{hint}"
-    detail = "；".join(x for x in (message, hint) if x)
-    return f"{FAIL_PREFIX}：{who} {detail or code or '未知错误'}"
+    if code in ("UPSTREAM_BROKEN", ""):
+        # hint 是上游写给 agent 的英文操作说明，转述给用户只会变成一串看不懂的英文。
+        return f"{FAIL_PREFIX}：{who} 暂时不可用（{message or '上游没有返回原因'}）；请稍后再试"
+    return f"{FAIL_PREFIX}：{who} {message or code}"
 
 
-def _resolve_args(args: dict) -> tuple[str, str, str, str, int | None, str]:
+def _resolve_args(args: dict) -> tuple[str, str, str, str, int | None, str, dict[str, str]]:
     channel = str(args.get("channel") or "").strip().lower()
     action = str(args.get("action") or "").strip().lower()
     url = str(args.get("url") or "").strip()
     query = str(args.get("query") or "").strip()
     if not url and query.startswith(("http://", "https://")):
         url = query
-    if url:
         query = ""
     try:
         limit = int(args.get("limit")) if args.get("limit") not in (None, "") else None
@@ -324,49 +337,67 @@ def _resolve_args(args: dict) -> tuple[str, str, str, str, int | None, str]:
     if limit is not None:
         limit = max(1, min(20, limit))
     backend = str(args.get("backend") or "").strip()
-    return channel, action, url, query, limit, backend
+    options = {k: str(args.get(k)).strip() for k in _FILTER_KEYS
+               if str(args.get(k) or "").strip()}
+    return channel, action, url, query, limit, backend, options
+
+
+async def _execute(argv: list[str], timeout: float,
+                   fallback_channel: str, fallback_action: str) -> str:
+    """执行一次调用并把统一信封渲染成文本；失败一律走 FAIL_PREFIX（I3）。"""
+    try:
+        raw, _code, timed_out = await _run_cli(argv, timeout + 5)
+    except AgentReachNotFound as exc:
+        return f"{FAIL_PREFIX}：{exc}"
+    except Exception as exc:  # noqa: BLE001 - 子进程异常也要变成可读原因
+        return f"{FAIL_PREFIX}：启动 agent-reach 异常 {type(exc).__name__}: {exc}"
+    if timed_out:
+        who = f"{fallback_channel} {fallback_action}".strip()
+        return f"{FAIL_PREFIX}：{who or '读取'} 超时（>{timeout:g}s），请稍后再试"
+    data = _parse_json(raw)
+    if data is None:
+        detail = (raw or "").strip()[:200]
+        return f"{FAIL_PREFIX}：agent-reach 没有返回可解析结果（{detail or '空输出'}）"
+    if not data.get("ok"):
+        return _format_error(str(data.get("channel") or fallback_channel),
+                             str(data.get("action") or fallback_action),
+                             data.get("error") or {})
+    return _format_items(str(data.get("channel") or fallback_channel),
+                         str(data.get("action") or fallback_action), data)
 
 
 async def _tool_agent_reach(args: dict, ctx: dict) -> str:
     """读外部平台：url=读链接（自动选渠道）；channel+action+query=站内动作。"""
-    channel, action, url, query, limit, backend = _resolve_args(args or {})
+    channel, action, url, query, limit, backend, options = _resolve_args(args or {})
     timeout = DEFAULT_TIMEOUT
 
-    if not url and not channel:
-        return (f"参数校验失败：请传 url（要读的链接）或 channel（平台名，"
-                f"如 github / bilibili / youtube / v2ex / web）")
-
-    # 链接：先过与 fetch_url 同一条公网校验，再交给 agent-reach 自动选渠道。
-    if url:
+    # 只给 url、没指定渠道/动作：交给 agent-reach 按链接自动选渠道。
+    if url and not channel and not action:
         _parsed, error = await assert_public_url(url)
         if error:
             return f"参数校验失败：{error}"
-        try:
-            read_args = ["read", url, "--timeout", f"{timeout:g}"]
-            if backend:
-                read_args += ["--backend", backend]
-            raw, _code, timed_out = await _run_cli(read_args, timeout + 5)
-        except AgentReachNotFound as exc:
-            return f"{FAIL_PREFIX}：{exc}"
-        except Exception as exc:  # noqa: BLE001 - 子进程异常也要变成可读原因
-            return f"{FAIL_PREFIX}：启动 agent-reach 异常 {type(exc).__name__}: {exc}"
-        if timed_out:
-            return f"{FAIL_PREFIX}：读取超时（>{timeout:g}s），请稍后再试"
-        data = _parse_json(raw)
-        if data is None:
-            detail = (raw or "").strip()[:200]
-            return f"{FAIL_PREFIX}：agent-reach 没有返回可解析结果（{detail or '空输出'}）"
-        if not data.get("ok"):
-            return _format_error(str(data.get("channel") or ""), "read",
-                                 data.get("error") or {})
-        return _format_items(str(data.get("channel") or ""), str(data.get("action") or "read"), data)
+        read_args = ["read", url, "--timeout", f"{timeout:g}"]
+        if backend:
+            read_args += ["--backend", backend]
+        return await _execute(read_args, timeout, "", "read")
 
+    if not channel:
+        return (f"参数校验失败：请传 url（要读的链接）或 channel（平台名，"
+                f"如 github / bilibili / youtube / v2ex / web）")
+
+    # 显式指定了渠道/动作时，url 就是该动作的必填参数（target/query）的值，
+    # 例如 bilibili subtitle + 视频链接；不能退回通用 read，否则拿不到字幕。
+    target = query or url
     action = action or "search"
     if channel in _MANAGEMENT_WORDS:
         return (f"参数校验失败：{channel} 是 agent-reach 的管理命令，"
                 "本工具只做只读查询；请传平台名（如 github / bilibili / xiaohongshu）")
-    if query.startswith("-"):
+    if target.startswith("-"):
         return "参数校验失败：关键词不能以 - 开头（会被当成命令行选项）"
+    if url:
+        _parsed, error = await assert_public_url(url)
+        if error:
+            return f"参数校验失败：{error}"
 
     try:
         catalog = await read_catalog()
@@ -387,24 +418,10 @@ async def _tool_agent_reach(args: dict, ctx: dict) -> str:
                 f"可用动作：{', '.join(_action_names(catalog, channel))}")
 
     try:
-        argv = _build_args(entry, channel=channel, action=action, query=query,
-                           limit=limit, backend=backend, timeout=timeout)
+        argv = _build_args(entry, channel=channel, action=action, query=target,
+                           limit=limit, backend=backend, timeout=timeout,
+                           options=options)
     except ValueError as exc:
         return f"参数校验失败：{exc}"
 
-    try:
-        raw, _code, timed_out = await _run_cli(argv, timeout + 5)
-    except AgentReachNotFound as exc:
-        return f"{FAIL_PREFIX}：{exc}"
-    except Exception as exc:  # noqa: BLE001
-        return f"{FAIL_PREFIX}：启动 agent-reach 异常 {type(exc).__name__}: {exc}"
-    if timed_out:
-        return f"{FAIL_PREFIX}：{channel} {action} 超时（>{timeout:g}s），请稍后再试"
-    data = _parse_json(raw)
-    if data is None:
-        detail = (raw or "").strip()[:200]
-        return f"{FAIL_PREFIX}：agent-reach 没有返回可解析结果（{detail or '空输出'}）"
-    if not data.get("ok"):
-        return _format_error(channel, action, data.get("error") or {})
-    return _format_items(str(data.get("channel") or channel),
-                         str(data.get("action") or action), data)
+    return await _execute(argv, timeout, channel, action)
