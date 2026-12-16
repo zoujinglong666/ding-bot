@@ -325,7 +325,7 @@ from message_delivery import (
 )
 import dm_entry
 import zentao_tools
-from agent_core.turn import Turn, compose_turn
+from agent_core.turn import Turn, compose_turn, say
 from model_gateway import (
     DualModelClient, intent_model, intent_models, intent_thinking_enabled,
     primary_model, set_failover_hook,
@@ -1839,7 +1839,7 @@ async def _tool_mention_all(args: dict, ctx: dict) -> str:
     text = _mention_all_text(users, str(args.get("message") or ""))
     if not text:
         return "没读到可艾特的群成员，请稍后再试"
-    if not await send_reply(chat_id, text):
+    if not await _say(chat_id, text):
         return "消息发送失败，艾特没成功，请稍后再试"
     return f"已在本群艾特全体成员（共 {len(users)} 人）"
 
@@ -2551,7 +2551,7 @@ async def _run_reminder(chat_id: str, text: str, interval_min: int,
                 TRIGGER_REMINDER, "reply_bot", chat_id=chat_id,
                 evidence={"text": text[:80], "index": i + 1, "times": times},
             )
-            await send_reply(chat_id, f"⏰ 定时提醒 {i + 1}/{times}：{text}")
+            await _say(chat_id, f"⏰ 定时提醒 {i + 1}/{times}：{text}")
             rec = REMINDER_REGISTRY.get(task_id)
             if rec:
                 rec["sent"] = i + 1
@@ -2875,6 +2875,15 @@ def _safe_log_text(chat_id: str, text: str) -> str:
     return str(text or "")
 
 
+async def _say(chat_id: str, text: str, *, tag: str = "NOTICE") -> bool:
+    """非回合文本的唯一出口（I1）：定时提醒、卡片回调、后台导出都从这里发。
+
+    不写历史：这些消息产出于回合之外，没有「本轮问答」可记。
+    回合答复走 `_send_turn_answer`（它在本函数之上补证据裁决与历史写入）。
+    """
+    return await say(chat_id, text, send=send_reply, tag=tag)
+
+
 async def _send_turn_answer(chat_id: str, answer: str, question: str,
                             sender: str, sender_id: str, tag: str) -> bool:
     """一轮对话的唯一文本出口：异常说明 → 发送 → 成功后才写历史。
@@ -2882,13 +2891,14 @@ async def _send_turn_answer(chat_id: str, answer: str, question: str,
     编排逻辑在 agent_core.turn.compose_turn；这里只注入本项目的脱敏、展示名与日志。
     澄清卡片是有意的显式旁路（卡片不是文本答复，见 route_clarify_flow）。
     """
-    sent = await compose_turn(
-        Turn(chat_id=chat_id, sender=sender, sender_id=sender_id,
-             question=question, answer=answer, tag=tag),
-        send=send_reply, record=record_history, notice=_with_model_error_notice,
-        safe_log=_safe_log_text, display_name=display_name,
+    sent = await say(
+        chat_id, answer, send=send_reply, record=record_history,
+        question=question, sender=sender, sender_id=sender_id, tag=tag,
+        notice=_with_model_error_notice, safe_log=_safe_log_text,
+        display_name=display_name,
         polish=lambda text: _enforce_chat_evidence(text, [], question))
-    print(f"[REPLY][{tag}] -> {sender}: {'成功' if sent else '失败'}")
+    label = f"[{tag}]" if tag and tag != "REPLY" else ""
+    print(f"[REPLY]{label} -> {sender}: {'成功' if sent else '失败'}")
     return sent
 
 
@@ -3211,7 +3221,7 @@ async def run_card_listener(queue: asyncio.Queue):
                     now = time.time()
                     if now - _card_expired_notice.get(conv, 0) > 60:
                         _card_expired_notice[conv] = now
-                        spawn(send_reply(
+                        spawn(_say(
                             conv, "收到你的点选了，但这条澄清已失效（超时或我重启过）。"
                                   "请重新 @ 我描述一下问题，我再给你出选项～"))
                     continue
@@ -3220,7 +3230,7 @@ async def run_card_listener(queue: asyncio.Queue):
                     continue
                 if time.time() > pend["expires"]:
                     pending_clarifies.pop(pend_chat, None)
-                    spawn(send_reply(pend_chat, "澄清已超时失效，请重新 @ 我描述一下～"))
+                    spawn(_say(pend_chat, "澄清已超时失效，请重新 @ 我描述一下～"))
                     continue
                 opt, combined = _resolve_card_selection(
                     ctx if isinstance(ctx, dict) else {}, pend, opt)
@@ -3232,12 +3242,12 @@ async def run_card_listener(queue: asyncio.Queue):
                           f"{json.dumps(ctx, ensure_ascii=False)[:160]}")
                     if now - _card_expired_notice.get(conv, 0) > 60:
                         _card_expired_notice[conv] = now
-                        spawn(send_reply(
+                        spawn(_say(
                             pend_chat, "没识别到你的选择，请重新点一下卡片，或直接回复数字～"))
                     continue
                 pending_clarifies.pop(pend_chat, None)  # 校验通过后再移除，防重放
                 print(f"[CARD] 澄清点选({pend_chat[-8:]}) -> {combined}")
-                await send_reply(pend_chat, f"收到你的选择「{opt}」，我继续处理～")
+                await _say(pend_chat, f"收到你的选择「{opt}」，我继续处理～")
                 enqueue_event(queue, ({"sender": pend.get("asker_name", ""),
                                        "conversation_id": pend_chat,
                                        "sender_open_dingtalk_id": pend.get("asker_id", ""),
@@ -3447,7 +3457,7 @@ async def run_recall_listener(group: str | None = None):
                 notice = _format_recall_notice(body, content)
                 sent = await send_owner_dm(notice)
                 if not sent and os.getenv("RECALL_FALLBACK_GROUP", "0") == "1":
-                    await send_reply(conv or selected, notice)
+                    await _say(conv or selected, notice)
                 print(f"[RECALL] {recaller or '?'} 撤回了 {sender or '?'} 的消息"
                       f"（{conv[-8:]}），私聊通知{'成功' if sent else '失败'}")
         except Exception as e:
@@ -6501,13 +6511,13 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
             try:
                 result = await collect_work_chat(
                     person, start, end, workdays_only=workdays_only)
-                # 显式旁路单出口：结果是在**另一时刻**产出的独立推送，本轮 turn 早已结束，
-                # 没有可写的本轮历史；直接投递，不经过 compose。
-                await send_reply(chat_id,
-                                 f"【{person} 长时段工作记录导出完成】\n{result}")
+                # 结果是在**另一时刻**产出的独立推送，本轮 turn 早已结束，
+                # 没有可写的本轮历史；仍经 compose 统一出口，只是不写历史。
+                await _say(chat_id,
+                           f"【{person} 长时段工作记录导出完成】\n{result}")
             except Exception as e:
-                await send_reply(chat_id,
-                                 f"工作记录导出失败：{type(e).__name__}: {e}")
+                await _say(chat_id,
+                           f"工作记录导出失败：{type(e).__name__}: {e}")
             finally:
                 _WORKCHAT_RUNNING.discard(chat_id)
 
@@ -7720,9 +7730,7 @@ async def _handle_event_impl(evt: dict, question: str):
     journal_emit("content.analyzed", semantics=semantics.as_log_dict())
     # 实现细节属于安全边界：任何人不答，避免泄露模型/架构/提示词/密钥线索。
     if "implementation_probe" in semantics.risk_flags:
-        await send_reply(chat_id, _IMPL_REFUSAL)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                       _IMPL_REFUSAL, sender)
+        await reply_with_history(_IMPL_REFUSAL, "PRIVACY")
         print(f"[REPLY][PRIVACY] -> {sender}: 实现细节拒绝回答")
         return
     # 确定性控制命令由内容语义层识别，在模型之前执行。
@@ -7771,7 +7779,7 @@ async def _handle_event_impl(evt: dict, question: str):
                     f"{img_desc.strip()[:_IMG_DESC_MAX]}）")
         print(f"[IMG-IN] 图片已解析: {img_desc.strip()[:60]}")
     elif media_only:
-        await send_reply(chat_id, "图片/文件没读懂，可以补一句文字说明想让我做什么吗？🙏")
+        await _say(chat_id, "图片/文件没读懂，可以补一句文字说明想让我做什么吗？🙏")
         return
     # 请假草稿续跑：草稿已记住类型/时间，用户回「明天」「病假」「确认提交」
     # 直接续跑，比走意图模型快一个数量级，也避免模型重新问一遍。
@@ -7869,8 +7877,8 @@ async def _handle_event_impl(evt: dict, question: str):
     # 阶段 A-4：同一问题被反复路由时停止重试，直接问用户（防一直错一直重试）
     reset_route_handoffs(chat_id, sender)
     if route_question_exhausted(chat_id, sender, question):
-        await send_reply(chat_id, "这个问题我已经试了几次还是拿不准，"
-                                  "能换个说法或补充一下范围吗？")
+        await _say(chat_id, "这个问题我已经试了几次还是拿不准，"
+                            "能换个说法或补充一下范围吗？")
         print(f"[ROUTE] 同一问题重复路由超限，停止重试: {question[:40]!r}")
         return
     note_route_question(chat_id, sender, question)
@@ -8126,16 +8134,14 @@ async def _handle_event_impl(evt: dict, question: str):
     if _model_allows_fast_path("build", intent, decision.scope):
         if requested_build_branches(question):
             reply = await _tool_trigger_build({}, {"question": question})
-            await send_reply(chat_id, reply)
-            record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", reply, sender)
+            await reply_with_history(reply, "BUILD")
             return
         if question and _is_build_request(question):
             ts = pending_build_prompt.get("_")
             from_prompt = bool(ts and time.time() - ts <= BUILD_PROMPT_TTL)
             pending_build_prompt.pop("_", None)
             ok, build_msg = await trigger_jenkins_build()
-            sent = await send_reply(chat_id, build_msg)
-            record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", build_msg, sender)
+            sent = await reply_with_history(build_msg, "BUILD")
             print(f"[REPLY][JENKINS] -> {sender}: {'成功' if sent else '失败'} "
                   f"(trigger={ok}, 来源={'询问回复' if from_prompt else '直接命令'})")
             return
@@ -8159,9 +8165,7 @@ async def _handle_event_impl(evt: dict, question: str):
             chat_id, sender, question, deadline, sender_id,
             slots=(intent or {}).get("slots") if isinstance(intent, dict) else None)
         if leader_answer:
-            sent = await send_reply(chat_id, leader_answer)
-            record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", leader_answer, sender)
-            print(f"[REPLY][LEADER] -> {sender}: {'成功' if sent else '失败'}")
+            await reply_with_history(leader_answer, "LEADER")
             return
     # 429 降级：模型不可用时，群聊记录类问题直接给原文证据，保证「查得到」。
     if _model_blocked(chat_id) and question:
@@ -8205,9 +8209,7 @@ async def _handle_event_impl(evt: dict, question: str):
     faq_cached = CACHE.get(faq_key) if sender_id and reliable_intent else None
     if faq_cached:
         answer = faq_cached + "\n\n（来自缓存）"
-        sent = await send_reply(chat_id, answer)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}", answer, sender)
-        print(f"[REPLY][CACHE] -> {sender}: {'成功' if sent else '失败'}")
+        await reply_with_history(answer, "CACHE")
         return
     # 意图路由（F19）：仅在意图分类已怀疑「需要澄清」时才二次确认，省一次模型调用
     if (not evt.get("_skip_clarify") and not _intent_actionable(intent, question)
@@ -8248,7 +8250,7 @@ async def _handle_event_impl(evt: dict, question: str):
     if IMAGE_TAG in answer:
         text_before, img_prompt, after = _split_image_answer(answer)
         print(f"[IMG] 画图请求，提示词: {img_prompt[:60]}")
-        await send_reply(chat_id, f"收到，正在为「{_ask_text(question or '')[:30]}」作画，稍等几秒 🎨")
+        await _say(chat_id, f"收到，正在为「{_ask_text(question or '')[:30]}」作画，稍等几秒 🎨")
         budget = min(150.0, _remaining(deadline))
         if budget < 15:
             answer = "\n\n".join(x for x in (text_before, "图片生成时间不够了，稍后再 @ 我试试 🙏", after) if x)
@@ -8257,9 +8259,11 @@ async def _handle_event_impl(evt: dict, question: str):
             if url:
                 answer = "\n\n".join(x for x in (
                     text_before, f"🎨 画好啦：\n\n![图片]({url})", after) if x)
-                sent = await send_reply(chat_id, answer)
-                record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
-                               "（已生成并发送一张图片，并保留文字答案）", sender)
+                sent = await _say(chat_id, answer)
+                if sent:
+                    # 历史里只记「发了一张图」，不把图片地址写进上下文。
+                    record_history(chat_id, f"{display_name(sender, sender_id)} 问：{question}",
+                                   "（已生成并发送一张图片，并保留文字答案）", sender)
                 print(f"[REPLY] 图片+文字 -> {sender}: {'成功' if sent else '失败'}")
                 return
             answer = "\n\n".join(x for x in (
@@ -8270,7 +8274,7 @@ async def _handle_event_impl(evt: dict, question: str):
         else:
             vid_prompt = answer.split(VIDEO_TAG, 1)[1].strip()
             print(f"[VIDEO] 视频请求，提示词: {vid_prompt[:60]}")
-            await send_reply(chat_id, f"🎬 收到，正在生成视频「{vid_prompt[:40]}」（约 1-2 分钟），完成后直接发群里～")
+            await _say(chat_id, f"🎬 收到，正在生成视频「{vid_prompt[:40]}」（约 1-2 分钟），完成后直接发群里～")
             spawn(generate_and_send_video(chat_id, sender, vid_prompt))
             record_history(chat_id, f"{sender} 问：{question}", "（正在生成视频，稍后发群）", sender)
             return
@@ -8280,13 +8284,7 @@ async def _handle_event_impl(evt: dict, question: str):
 
     # 2026-12-08 修复：投递成功才记历史，私聊只记脱敏摘要。
     # 原因：旧顺序先记后发，发送失败也会污染上下文；私聊明文会落到 histories.json。
-    sent = await send_reply(chat_id, answer)
-    if sent:
-        safe_q = _safe_log_text(chat_id, question)
-        safe_a = _safe_log_text(chat_id, answer)
-        record_history(chat_id, f"{display_name(sender, sender_id)} 问：{safe_q}",
-                       safe_a, sender)
-    print(f"[REPLY] -> {sender}: {'成功' if sent else '失败'}")
+    await _send_turn_answer(chat_id, answer, question, sender, sender_id, "REPLY")
     if (CACHE.hits + CACHE.misses) % 50 == 0:
         print(CACHE.stats())
 
@@ -8518,7 +8516,7 @@ def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
         # 先校验超时与提问者，校验通过后再移除挂起，避免误销毁他人状态
         if time.time() > pend["expires"]:
             pending_clarifies.pop(cid, None)
-            spawn(send_reply(cid, "澄清已超时失效，请重新 @ 我描述一下～"))
+            spawn(_say(cid, "澄清已超时失效，请重新 @ 我描述一下～"))
             return
         sender_oid = str(evt.get("sender_open_dingtalk_id") or "")
         if not _is_clarify_asker(sender_oid, pend):
@@ -8557,7 +8555,7 @@ def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
         if IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content):
             enqueue_event(queue, ({**evt, "_media_only": True}, ""))
         else:
-            spawn(send_reply(cid, "收到～请直接 @ 我并发文字问题 🙂"))
+            spawn(_say(cid, "收到～请直接 @ 我并发文字问题 🙂"))
         return
     enqueue_event(queue, (evt, question))
 

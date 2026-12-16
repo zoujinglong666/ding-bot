@@ -12,13 +12,22 @@ from agent_intent import (
     _ask_text,
 )
 from agent_core.semantic_labels import classify
-from message_delivery import (
-    send_reply,
-)
+from agent_core.turn import say
+import message_delivery
 from commit_review import review_commit
 from ci_config import (
     GITLAB_BASE_URL, GITLAB_BRANCH, GITLAB_PROJECT, GITLAB_VERIFY,
 )
+
+
+async def _say(text: str, chat_id: str = "") -> bool:
+    """通知类文本的唯一出口：与回合答复同经 `agent_core.turn.compose_turn`。
+
+    构建播报 / 提交播报 / 日报都在回合之外触发，没有本轮历史可写，所以只投递。
+    `send_reply` 在调用时从 `message_delivery` 取，回放边界（seam）才能在录制/放音
+    时替换掉它；写成 import 时就绑定会绕过那条边界。
+    """
+    return await say(chat_id, text, send=message_delivery.send_reply, tag="NOTICE")
 
 
 # GitLab 提交播报：有人往测试分支提交就发鼓励，并每晚生成工作日报
@@ -212,7 +221,7 @@ async def _announce_new_commits(commits: list[dict], branch: str | None = None) 
             break
     if reviews:
         msg += "\n\n" + "\n\n".join(reviews)
-    await send_reply("", msg)
+    await _say(msg)
 
 
 # Jenkins 自动构建询问：有提交后发一次询问，30 分钟内回复「构建」即触发
@@ -403,13 +412,11 @@ async def _ask_build(n: int, branch: str | None = None) -> None:
     if info:
         last = info.get("lastBuild") or {}
         if last.get("building") or info.get("inQueue"):
-            await send_reply(
-                "",
-                f"🔧 检测到 `{branch}` 分支有 {n} 条新提交；"
-                f"Jenkins 当前正在构建 #{last.get('number')}，这次不重复触发，构建结束后再试。\n"
-                f"[查看构建进度]({last.get('url') or job_url})")
+            await _say(f"🔧 检测到 `{branch}` 分支有 {n} 条新提交；"
+                       f"Jenkins 当前正在构建 #{last.get('number')}，这次不重复触发，构建结束后再试。\n"
+                       f"[查看构建进度]({last.get('url') or job_url})")
             return
-    if await send_reply("", _build_prompt_text(n, branch)):
+    if await _say(_build_prompt_text(n, branch)):
         pending_build_prompt["_"] = time.time()
         print(f"[JENKINS] 已询问是否构建（{branch}，{n} 条新提交）")
 
@@ -544,7 +551,7 @@ async def _watch_jenkins_build(queue_url: str, retry_left: int = JENKINS_RETRY_T
         url = queue_url.rstrip("/") + "/api/json?tree=executable[number,url],cancelled,why"
         info = await _jenkins_api_json(url) or {}
         if info.get("cancelled"):
-            await send_reply("", f"⚠️ `{branch}` 分支构建在排队阶段被取消。\n[打开 Jenkins]({job_url})")
+            await _say(f"⚠️ `{branch}` 分支构建在排队阶段被取消。\n[打开 Jenkins]({job_url})")
             _save_build_state(expect_after=0)
             return
         exe = info.get("executable") or {}
@@ -559,7 +566,7 @@ async def _watch_jenkins_build(queue_url: str, retry_left: int = JENKINS_RETRY_T
             return
         await asyncio.sleep(5)
     if not number:
-        await send_reply("", f"⌛ `{branch}` 分支构建排队超时（10 分钟未开始），请到 Jenkins 查看：{job_url}")
+        await _say(f"⌛ `{branch}` 分支构建排队超时（10 分钟未开始），请到 Jenkins 查看：{job_url}")
         return
 
     deadline = time.time() + BUILD_MONITOR_TIMEOUT
@@ -571,8 +578,8 @@ async def _watch_jenkins_build(queue_url: str, retry_left: int = JENKINS_RETRY_T
             duration = int((info.get("duration") or 0) / 1000)
             build_url = info.get("url") or build_url
             if result == "SUCCESS":
-                sent = await send_reply("", f"✅ `{branch}` 分支 Jenkins 构建 #{number} 成功（耗时 {duration}s）\n"
-                                            f"[查看构建]({build_url})")
+                sent = await _say(f"✅ `{branch}` 分支 Jenkins 构建 #{number} 成功（耗时 {duration}s）\n"
+                                  f"[查看构建]({build_url})")
                 if sent:
                     _save_build_state(last_reported=number, expect_after=0)
             else:
@@ -580,23 +587,23 @@ async def _watch_jenkins_build(queue_url: str, retry_left: int = JENKINS_RETRY_T
                 if _is_exclusive_conflict(console) and retry_left > 0:
                     wait_min = max(1, JENKINS_RETRY_DELAY // 60)
                     print(f"[JENKINS] #{number} 排它冲突，{wait_min} 分钟后自动重试")
-                    await send_reply("", f"🔁 构建 #{number} 遇到排它任务（其它任务正在执行），"
-                                         f"{wait_min} 分钟后自动重试一次。\n"
-                                         f"[查看本次日志]({build_url.rstrip('/')}/console)")
+                    await _say(f"🔁 构建 #{number} 遇到排它任务（其它任务正在执行），"
+                               f"{wait_min} 分钟后自动重试一次。\n"
+                               f"[查看本次日志]({build_url.rstrip('/')}/console)")
                     await asyncio.sleep(JENKINS_RETRY_DELAY)
                     ok, msg = await trigger_jenkins_build(retry_left=retry_left - 1, branch=branch)
-                    await send_reply("", msg)
+                    await _say(msg)
                     return
                 reason = _extract_failure_reason(console)
                 detail = f"\n可能原因：\n{reason}" if reason else ""
-                sent = await send_reply("", f"❌ `{branch}` 分支 Jenkins 构建 #{number} 失败（{result}，耗时 {duration}s）"
-                                            f"{detail}\n[查看完整日志]({build_url.rstrip('/')}/console)")
+                sent = await _say(f"❌ `{branch}` 分支 Jenkins 构建 #{number} 失败（{result}，耗时 {duration}s）"
+                                  f"{detail}\n[查看完整日志]({build_url.rstrip('/')}/console)")
                 if sent:
                     _save_build_state(last_reported=number, expect_after=0)
             return
         await asyncio.sleep(15)
-    await send_reply("", f"⌛ `{branch}` 分支构建 #{number} 超过 {BUILD_MONITOR_TIMEOUT // 60} 分钟仍未结束，"
-                         f"请到 Jenkins 查看：{build_url or job_url}")
+    await _say(f"⌛ `{branch}` 分支构建 #{number} 超过 {BUILD_MONITOR_TIMEOUT // 60} 分钟仍未结束，"
+               f"请到 Jenkins 查看：{build_url or job_url}")
 
 
 async def _build_report_loop() -> None:
@@ -616,16 +623,14 @@ async def _build_report_loop() -> None:
                     build_url = last.get("url") or JENKINS_JOB_URL
                     duration = int((last.get("duration") or 0) / 1000)
                     if result == "SUCCESS":
-                        sent = await send_reply(
-                            "", f"✅ Jenkins 构建 #{number} 成功（耗时 {duration}s）\n"
-                                f"[查看构建]({build_url})")
+                        sent = await _say(f"✅ Jenkins 构建 #{number} 成功（耗时 {duration}s）\n"
+                                          f"[查看构建]({build_url})")
                     else:
                         console = await _jenkins_console_tail(build_url)
                         reason = _extract_failure_reason(console)
                         detail = f"\n可能原因：\n{reason}" if reason else ""
-                        sent = await send_reply(
-                            "", f"❌ Jenkins 构建 #{number} 失败（{result}，耗时 {duration}s）"
-                                f"{detail}\n[查看完整日志]({build_url.rstrip('/')}/console)")
+                        sent = await _say(f"❌ Jenkins 构建 #{number} 失败（{result}，耗时 {duration}s）"
+                                          f"{detail}\n[查看完整日志]({build_url.rstrip('/')}/console)")
                     print(f"[JENKINS] 兜底回传 #{number} result={result} sent={sent}")
                     if sent:
                         _save_build_state(last_reported=number, expect_after=0)
@@ -759,7 +764,7 @@ async def _maybe_daily_report(state: dict) -> None:
     if commits is None:
         return
     ordered = sorted(commits, key=lambda c: c.get("created_at") or "")
-    if await send_reply("", _render_daily_report(today, ordered)):
+    if await _say(_render_daily_report(today, ordered)):
         state["last_report"] = today
         _save_gitlab_state(state)
         print(f"[GITLAB] {today} 工作日报已发送（已过滤分支合并记录）")
@@ -782,9 +787,9 @@ async def _maybe_auto_build_admin(commits: list[dict], branch: str) -> bool:
         return False
     ok, msg = await trigger_jenkins_build(branch=branch)
     if ok:
-        await send_reply("", f"👮 检测到管理员提交，已自动触发 `{branch}` 分支构建，无需回复「构建」。\n{msg}")
+        await _say(f"👮 检测到管理员提交，已自动触发 `{branch}` 分支构建，无需回复「构建」。\n{msg}")
     else:
-        await send_reply("", f"👮 检测到管理员提交，但 `{branch}` 分支自动构建未执行：\n{msg}")
+        await _say(f"👮 检测到管理员提交，但 `{branch}` 分支自动构建未执行：\n{msg}")
     print(f"[JENKINS] 管理员提交自动构建分支={branch}，结果={'成功' if ok else '未执行'}")
     return True
 

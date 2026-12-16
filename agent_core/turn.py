@@ -27,6 +27,38 @@ SafeLogFn = Callable[[str, str], str]
 NameFn = Callable[[str, str], str]
 
 
+async def say(
+    chat_id: str,
+    text: str,
+    *,
+    send: SendFn,
+    record: RecordFn | None = None,
+    question: str = "",
+    sender: str = "",
+    sender_id: str = "",
+    tag: str = "NOTICE",
+    notice: NoticeFn | None = None,
+    safe_log: SafeLogFn | None = None,
+    display_name: NameFn | None = None,
+    polish: Callable[[str], str] | None = None,
+) -> bool:
+    """文本发送的唯一入口：回合答复与后台通知都从这里出去。
+
+    `record` 为空时不写历史（定时提醒 / 构建播报 / 卡片回调没有本轮历史可写）；
+    不传 `notice` / `safe_log` / `display_name` 时按恒等处理，供不依赖 reply_bot
+    的后台服务（pipeline_service）复用同一出口。
+    """
+    return await compose_turn(
+        Turn(chat_id=chat_id, sender=sender, sender_id=sender_id,
+             question=question, answer=text, tag=tag),
+        send=send, record=record,
+        notice=notice or (lambda value: value),
+        safe_log=safe_log or (lambda _chat_id, value: value),
+        display_name=display_name or (lambda name, _sender_id: name or ""),
+        polish=polish,
+    )
+
+
 async def compose_turn(
     turn: Turn, *, send: SendFn, record: RecordFn | None, notice: NoticeFn,
     safe_log: SafeLogFn, display_name: NameFn,

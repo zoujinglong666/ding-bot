@@ -1506,6 +1506,7 @@ def _jenkins_no_false_queue_timeout() -> str:
     import asyncio
     from unittest.mock import patch
 
+    import message_delivery
     import pipeline_service as ps
 
     async def no_sleep(_):
@@ -1532,7 +1533,7 @@ def _jenkins_no_false_queue_timeout() -> str:
                                   "url": "https://jenkins/job/x/2912/"}}
 
         with patch.object(ps, "_jenkins_api_json", fake_api), \
-                patch.object(ps, "send_reply", fake_send), \
+                patch.object(message_delivery, "send_reply", fake_send), \
                 patch.object(ps.asyncio, "sleep", no_sleep), \
                 patch.object(ps.time, "time", fake_time):
             asyncio.run(ps._watch_jenkins_build(
@@ -1588,6 +1589,45 @@ def _replay_harness_contract() -> str:
     ok = same and reported and not first.unmatched
     return (f"same={same} reported={reported} unmatched={len(first.unmatched)} "
             f"ok={str(ok).lower()}")
+
+
+def _p1_single_send_exit() -> str:
+    """P1 黄金：除传输实现自己，任何模块都不得直调 send_reply（I1 单出口）。"""
+    import pathlib
+
+    import single_exit_guard
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    found = single_exit_guard.violations(root)
+    ok = not found
+    return f"violations={len(found)} {found} ok={str(ok).lower()}"
+
+
+def _p1_replay_equivalence() -> str:
+    """P1 黄金：重构前录的黄金回合，重放后发送/工具/异常必须与基线逐字一致。"""
+    import asyncio
+    import pathlib
+
+    from agent_core.replay import cassette as cassette_mod
+    from agent_core.replay import diff as diff_mod
+    from agent_core.replay import runner
+    from agent_core.replay.cli import _load_outcomes
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    fixture = root / "tests" / "fixtures" / "replay" / "p1_turns.jsonl"
+    baseline_path = root / "tests" / "fixtures" / "replay" / "p1_baseline.json"
+    cas = cassette_mod.Cassette.load(fixture)
+    outcomes = asyncio.run(runner.replay_all(cas, strict=True))
+    baseline = _load_outcomes(str(baseline_path))
+    findings = []
+    for left, right in zip(baseline, outcomes):
+        findings.extend(diff_mod.diff_outcomes(left, right))
+    blocking = [f.code for f in findings if f.severity == "blocking"]
+    unmatched = sum(len(o.unmatched) for o in outcomes)
+    same_turns = len(baseline) == len(outcomes)
+    ok = same_turns and not blocking and not unmatched
+    return (f"turns={len(outcomes)} same_turns={same_turns} "
+            f"blocking={blocking} unmatched={unmatched} ok={str(ok).lower()}")
 
 
 def _daily_report_filters_merges() -> str:
@@ -4004,6 +4044,14 @@ def build_cases() -> list[Case]:
           "P0 回放器：同一录音重放一致，未录音调用必须上报",
           "same=True reported=True unmatched=0 ok=true",
           _replay_harness_contract, match="eq"),
+        C("p1_single_send_exit",
+          "P1 黄金：除传输实现外不得直调 send_reply（单出口）",
+          "violations=0 [] ok=true",
+          _p1_single_send_exit, match="eq"),
+        C("p1_replay_equivalence",
+          "P1 黄金：重构前的黄金回合重放后与基线逐字一致",
+          "turns=6 same_turns=True blocking=[] unmatched=0 ok=true",
+          _p1_replay_equivalence, match="eq"),
         C("daily_report_filters_merges", "日报过滤分支合并记录，只保留实质提交",
           "merge_in_report=False count_ok=True detail_ok=True ok=true",
           _daily_report_filters_merges, match="eq"),

@@ -58,7 +58,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 1. **先复现**：用真实事故构造黄金用例写进 `tests/run_verified.py`，跑出失败基线。没有失败用例不动代码。
 2. **定位归属层**：这个 bug 属于哪个阶段（入站 / 意图 / 执行 / 覆盖 / 发送）？只能改那一层。
 3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
-4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 232 例；pytest 963 例）。
+4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 234 例；pytest 969 例）。
 5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
 6. **重启验证**：重启 `reply_bot.py`，确认真实链路生效。
 
@@ -144,6 +144,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 覆盖校验（I2 唯一入口） | `agent_core/delivery/coverage.py` `resolve_gaps` |
 | 覆盖兜底补答 | `agent_core/delivery/render.py` `ensure_answer_complete` |
 | 模型异常策略 | `reply_bot.py` `_note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
+| 文本发送（I1 唯一出口） | `agent_core/turn.py` `compose_turn`（polish/notice/send/record 编排）+ `say`；`reply_bot._send_turn_answer`（回合答复）/ `_say`（回合外通知，不写历史）只是注入包装；传输实现 `message_delivery.send_reply` |
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
 | 打卡入口与定时提醒 | `content_semantics.fixed_group_command`（群聊免@固定命令）+ `agent_core/clock_reminder.py`（时刻/宽限/ledger）+ `reply_bot.maybe_handle_clock_command` / `clock_reminder_tick` |
@@ -232,12 +233,17 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                         → _COMPOSITE_INTENTS 豁免；范围下沉到 _subtask_routing_intent
   trace.intent 只记模型原始意图（与 [INTENT-GATE] 不一致）
                                         → reply_bot._trace_intent 回写最终意图 + intent_raw
+  reply_bot / pipeline_service 直调 send_reply（42 处）
+                                        → agent_core.turn.compose_turn / say 单出口；
+                                          回合外文本走 reply_bot._say（不写历史）
 
 待清理（只减不增）：
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
             （多任务 2026-12-14 再收敛：INTRO + 逐条 + 完成语 N+2 条 → 汇总后一次发；
               ≥5 个子任务按 1,2 / 3,4 / 5… 每 2 个一组发，避免单条超长；<5 一次发完）
-  待收敛：事件流层卡片/撤回提示（非 turn 文本答复，显式旁路）
+  已收敛：回合外文本（定时提醒/卡片回调/工作记录导出/撤回兜底/构建与日报通知）→ `_say`
+  待收敛：卡片本身（send_action_card / send_clarify_card）与媒体发送（图片/视频）仍是显式旁路，
+          其伴随文本已走 `_say`；改动时需在注释标注「为什么不是文本答复」
   已收敛：异常说明/发送/成功后写历史 → agent_core.turn.compose_turn（主链 _send_turn_answer）
   已实跑：typed contract 门禁从 GATED_INTENTS 影子扩展为全意图 clarify/reject（INTENT_GATE_ENFORCE_ALL）
   已迁移：澄清挂起/请假草稿/禅道待确认 → agent_core.turn_state.StateDict（sqlite+TTL+锁）
@@ -258,12 +264,20 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | **P0** ✅ | 历史事故写成黄金用例（红包抢答、只答一半、模型中断、编号多问、空格分隔复合句） | 已落地：`redpacket_worth_matrix` / `rest_clause_matrix` / `model_error_notice` / `golden_multi_task_split` / `golden_model_error_answer` / `fast_path_matrix_consistent` |
-| **P1** | 抽取 `Turn` + `compose`，全部发送收敛到一处，行为保持不变 | 现有全量用例绿，日志可对比 |
+| **P1** ✅ | 抽取 `Turn` + `compose`，全部发送收敛到一处，行为保持不变 | `p1_single_send_exit`（AST 守卫）+ `p1_replay_equivalence`（黄金录音 diff 零阻断） |
 | **P2** ⏳ | 覆盖判定已统一到 `coverage.resolve_gaps`；剩余：让 `ensure_answer_complete` 复用同一入口并删除其重复判定 | P0 全绿，且换行/顿号/「然后」变体也绿 |
 | **P3** ✅ | 快路径注册表 `FAST_PATHS` + 不可信来源默认 deny（`untrusted=deny/allow/pattern`） | `fast_path_matrix_consistent` 覆盖 deny/allow/pattern 三类 |
 | **P4** | 分阶段预算 + 故障策略集中到单点 | 高延迟回合可解释、可截断 |
 
 **没有 P0 的黄金用例，禁止动 P1 的抽取**，否则无法证明等价。
+
+2026-12-16 P1 完成：文本发送只剩 `agent_core/turn.compose_turn` 一个出口。
+`reply_bot._send_turn_answer`（回合答复）与 `_say`（回合外通知）都只是它的注入包装，
+`pipeline_service` 经 `agent_core.turn.say`；`send_reply` 只作为可调用对象注入。
+`tests/test_single_send_exit.py` 用 AST 断言「谁定义传输谁才能调用它」
+（`message_delivery` / `bot.py` 之外不得出现 `send_reply(`）。
+黄金夹具 `tests/fixtures/replay/p1_turns.jsonl` + `p1_baseline.json` 冻结重构前的对外行为，
+`p1_replay_equivalence` 要求重放后的发送/工具/异常与基线逐字一致（diff 零阻断）。
 
 2026-12-12 局部收敛（仍属 P1 范畴，未整体抽取 Turn）：文本答复统一经
 `reply_bot._send_turn_answer`（异常说明 + 发送 + 成功写历史只在一处；澄清卡片为注释标注的显式旁路）；
@@ -286,10 +300,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 ## 7. 验证与交付
 
 ```powershell
-# 单元用例（基线：232 例全 PASS）
+# 单元用例（基线：234 例全 PASS）
 python -X utf8 tests/run_verified.py --kinds unit
 
-# pytest 全量（基线：963 passed）
+# pytest 全量（基线：969 passed）
 python -X utf8 -m pytest tests --ignore=tests/properties -q
 
 # 回合回放 / 差分 / 历史审计（详见 docs/REPLAY.md）
