@@ -14,7 +14,39 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import media_tools  # noqa: E402
+import model_gateway  # noqa: E402
 import reply_bot as rb  # noqa: E402
+
+
+class TestImageProviderSenseNova(unittest.TestCase):
+    """2026-12-16：生图统一走 SenseNova，视频仍走 Agnes。"""
+
+    def test_image_model_defaults_to_sensenova(self) -> None:
+        # reply_bot 导入时会 load_dotenv(override=True)，必须显式置空避免本机 .env 干扰。
+        with patch.dict("os.environ", {"MEDIA_IMAGE_MODEL": "", "SENSENOVA_IMAGE_MODEL": ""}):
+            self.assertEqual(model_gateway.image_model(), "sensenova-u1.5-lite")
+
+    def test_image_endpoint_and_key_use_sensenova(self) -> None:
+        with patch.dict("os.environ", {
+            "SENSENOVA_BASE_URL": "https://token.sensenova.cn/v1",
+            "SENSENOVA_API_KEY": "sk-sensenova-test",
+            "SENSENOVA_IMAGE_MODEL": "sensenova-u1.5-lite",
+            "AGNES_API_KEY": "agnes-should-not-leak",
+        }):
+            url, body, headers = media_tools._build_image_request("康熙画像")
+        self.assertEqual(url, "https://token.sensenova.cn/v1/images/generations")
+        self.assertEqual(headers["Authorization"], "Bearer sk-sensenova-test")
+        self.assertNotIn("agnes", headers["Authorization"].lower())
+        self.assertEqual(body["model"], "sensenova-u1.5-lite")
+        self.assertEqual(body["prompt"], "康熙画像")
+        self.assertEqual(body["n"], 1)
+        self.assertEqual(body["response_format"], "url")
+        self.assertNotIn("extra_body", body)
+
+    def test_video_config_still_agnes(self) -> None:
+        with patch.dict("os.environ", {"MEDIA_BASE_URL": "", "MEDIA_VIDEO_MODEL": ""}):
+            self.assertEqual(model_gateway.media_base(), "https://apihub.agnes-ai.com/v1")
+            self.assertEqual(model_gateway.video_model(), "agnes-video-2.5-flash")
 
 
 class TestImageRetry(unittest.TestCase):

@@ -16,7 +16,8 @@
   「这句到底是谁答的」通过 failover 回调写入 trace，不做静默降级；
 - 故障切换只发生在网关一处：`chain_for()` 决定候选链，`create_with_failover()` 按序尝试；
   上层 reply_bot 的 rate_limit / model_error 策略保持不变（链内全灭仍如实告知用户）；
-- 图片/视频生成仍在 media_tools，走独立的 media_base()，不跟随对话模型切换。
+- 图片生成走 SenseNova（token.sensenova.cn），视频生成仍走 Agnes media_base()；
+  两者都在 media_tools，不跟随对话模型切换。
 
 环境变量：
 - LLM_API_KEY      硅基流动 API Key（https://cloud.siliconflow.cn/account/ak）
@@ -31,7 +32,9 @@
 - INTENT_ATTEMPT_TIMEOUT 意图链单个候选的超时秒数（默认 8）；实测正常 3s、卡死 15s+
 - INTENT_TIMEOUT  意图链总预算的基准（默认 15），总预算 = 基准 × 候选数
 - LLM_RETRY_MAX    503/超时等可重试错误的最大尝试次数，默认 3
-- MEDIA_BASE_URL   图片/视频生成的网关地址，默认沿用原 Agnes hub
+- MEDIA_BASE_URL      视频生成网关地址，默认沿用原 Agnes hub
+- SENSENOVA_IMAGE_MODEL 生图模型，默认 sensenova-u1.5-lite（SenseNova U 系列）
+生图端点/密钥复用 SENSENOVA_BASE_URL / SENSENOVA_API_KEY（见 vision_tools）。
 """
 from __future__ import annotations
 
@@ -48,7 +51,9 @@ DEFAULT_MODEL = "THUDM/GLM-Z1-9B-0414"
 # 仍是同一 provider（硅基流动 OpenAI 兼容端点），不引入第二个网关。
 DEFAULT_INTENT_MODEL = "Qwen/Qwen3-8B"
 DEFAULT_MEDIA_BASE = "https://apihub.agnes-ai.com/v1"
-DEFAULT_IMAGE_MODEL = "agnes-image-2.0-flash"
+# 生图已切到 SenseNova U 系列（兼容 OpenAI /v1/images/generations）。
+# 通用文生图选 u1.5-lite；u1-fast 是信息图专用、尺寸固定在 2K 比例，不适合普通生图。
+DEFAULT_IMAGE_MODEL = "sensenova-u1.5-lite"
 DEFAULT_VIDEO_MODEL = "agnes-video-2.5-flash"
 
 
@@ -112,7 +117,26 @@ def chain_for(model: str | list[str] | tuple[str, ...] | None) -> list[str]:
 
 
 def image_model() -> str:
-    return _cfg("MEDIA_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
+    """生图模型（SenseNova）。
+
+    不再读取旧的 MEDIA_IMAGE_MODEL：生产 .env 里它曾是 Agnes 模型名，
+    兼容别名会让「全部切到 SenseNova」在真实环境失效。需要换模型时配
+    SENSENOVA_IMAGE_MODEL。
+    """
+    return _cfg("SENSENOVA_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
+
+
+def image_base() -> str:
+    """生图端点基址：复用 SenseNova 视觉的 base，与视频 Agnes 网关解耦。"""
+    # 延迟引入避免与 vision_tools 形成导入环（两者都只依赖 os）。
+    from vision_tools import base_url
+    return base_url()
+
+
+def image_api_key() -> str:
+    """生图鉴权：复用 SenseNova API Key，不再使用 AGNES_API_KEY。"""
+    from vision_tools import api_key
+    return api_key()
 
 
 def video_model() -> str:

@@ -89,7 +89,8 @@ cp .env.example .env
 
 | 变量 | 示例 | 怎么获取 | 作用 |
 |---|---|---|---|
-| `AGNES_API_KEY` | `sk-xxx` | Agnes AI 平台（`apihub.agnes-ai.com`）申请 | **启动硬校验**，没填直接退出；图片/视频和模型兜底用 |
+| `AGNES_API_KEY` | `sk-xxx` | Agnes AI 平台（`apihub.agnes-ai.com`）申请 | **启动硬校验**，没填直接退出；视频生成用（生图已改走 SenseNova） |
+| `SENSENOVA_API_KEY` | `sk-xxx` | 商汤日日新开放平台申请 | 图片理解 + 文生图共用；生图、看图都需要 |
 | `LLM_API_KEY` | `sk-xxx` | [硅基流动控制台](https://cloud.siliconflow.cn/account/ak) | 对话主模型 |
 | `ADMIN_OPEN_DINGTALK_IDS` | `xxx;yyy` | 见下方 | 管理员权限（文档/日程/禅道/私聊入口） |
 | `ADMIN_NAMES` | `张三;李四` | 钉钉显示名 | 管理员姓名匹配 |
@@ -192,7 +193,8 @@ AI 自动回复机器人已启动
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 启动即退出：`请先在 .env 中填写 AGNES_API_KEY` | 没填 AGNES key | 填一个有效 key（即使暂时不用图片功能） |
+| 启动即退出：`请先在 .env 中填写 AGNES_API_KEY` | 没填 AGNES key | 填一个有效 key（视频链路与启动校验需要；生图走 SENSENOVA_API_KEY） |
+| 文生图报「连接超时/没有返回」 | 未配 `SENSENOVA_API_KEY` 或网络异常 | 在 .env 填 SenseNova key；模型默认 `sensenova-u1.5-lite`，可用 `SENSENOVA_IMAGE_MODEL` 覆盖 |
 | 启动即退出：`未找到 dws CLI` | 没装 / 没登录 DWS CLI | `npm install -g dingtalk-workspace-cli`，然后 `dws login` |
 | 群里 @ 了没反应 | webhook token 错 / 关键词不匹配 / chat_id 不对 | 核对 `groups.json` 的 `access_token` 和 `keyword` |
 | 私聊没反应 | 管理员 ID 没配 / 私聊入口未解析 | 检查 `ADMIN_OPEN_DINGTALK_IDS`，看启动日志是否有「管理员私聊入口已监听」 |

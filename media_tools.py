@@ -16,12 +16,32 @@ from dws_client import (
 )
 
 
-# 出图/出视频走独立网关：切换对话模型（GLM）不影响媒体生成
-AGNES_BASE_URL = model_gateway.media_base()
-AGNES_ROOT = AGNES_BASE_URL.rsplit("/v1", 1)[0]
+# 出视频走 Agnes 独立网关：切换对话模型（GLM）不影响出视频。
+# 出图已切到 SenseNova（见 _build_image_request），不再使用 Agnes 网关。
+AGNES_BASE_URL = model_gateway.media_base()  # 仅供视频使用
+AGNES_ROOT = AGNES_BASE_URL.rsplit("/v1", 1)[0]  # 仅供视频进度查询
 
 
-# 图片模型（文生图）
+def _build_image_request(prompt: str) -> tuple[str, dict, dict]:
+    """构造 SenseNova 生图请求：(endpoint, body, headers)。
+
+    生图的模型/端点/鉴权统一在此读取，方便测试锁定「全部使用 SenseNova」；
+    base 与 key 复用 vision_tools 的唯一配置来源（同一平台同一密钥）。
+    """
+    body = {
+        "model": model_gateway.image_model(),
+        "prompt": prompt,
+        "n": 1,
+        "size": IMAGE_SIZE,
+        "response_format": "url",
+        "watermark": False,
+    }
+    headers = {"Authorization": f"Bearer {model_gateway.image_api_key()}"}
+    endpoint = f"{model_gateway.image_base()}/images/generations"
+    return endpoint, body, headers
+
+
+# 图片模型（文生图）：缓存键需要模型名，保持模块级快照；请求构造走 _build_image_request
 IMAGE_MODEL = model_gateway.image_model()
 IMAGE_SIZE = "1024x1024"
 IMAGE_CACHE_TTL = int(os.getenv("IMAGE_CACHE_TTL", "3600") or 3600)
@@ -115,16 +135,10 @@ async def _generate_image_once(prompt: str, timeout: float) -> tuple[str | None,
         return cached[1], ""
     if cached:
         _IMAGE_CACHE.pop(cache_key, None)
-    body = {
-        "model": IMAGE_MODEL,
-        "prompt": prompt,
-        "size": IMAGE_SIZE,
-        "extra_body": {"response_format": "url"},
-    }
-    headers = {"Authorization": f"Bearer {os.getenv('AGNES_API_KEY')}"}
+    endpoint, body, headers = _build_image_request(prompt)
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-            async with session.post(f"{AGNES_BASE_URL}/images/generations", json=body, headers=headers) as resp:
+            async with session.post(endpoint, json=body, headers=headers) as resp:
                 result = await resp.json(content_type=None)
             detail = str(result)[:300]
             item = (result.get("data") or [{}])[0] if isinstance(result, dict) else {}
@@ -141,7 +155,7 @@ async def _generate_image_once(prompt: str, timeout: float) -> tuple[str | None,
                 return None, _classify_image_failure(IMAGE_FAIL_EMPTY, detail)
             print(f"[IMG] 生成成功: {url[:80]}")
             final_url = url
-            # Agnes 图床在 storage.googleapis.com，钉钉大概率加载不出，下载后中转
+            # SenseNova 返回临时链接，钉钉对外部图床加载不稳定，下载后转存到稳定图床
             try:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if resp.status == 200:
