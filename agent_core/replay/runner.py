@@ -116,12 +116,15 @@ def _reset_runtime_state() -> None:
 
 
 def _recorded_sends(cas: Cassette, turn: Entry) -> list[dict]:
-    """该回合窗口内的录音发送（下一个 turn 之前）。"""
-    after = turn.seq
-    next_turn = min((t.seq for t in cas.turns() if t.seq > turn.seq), default=1 << 30)
+    """该回合窗口内的录音发送。
+
+    turn 边界是在回合**结束后**才写进录音的，所以本回合的发送排在 turn 记录之前；
+    窗口是 (上一个 turn, 本 turn)，不能往后找，否则会把下一回合的发送算到本回合。
+    """
+    before = max((t.seq for t in cas.turns() if t.seq < turn.seq), default=-1)
     return [{"chat_id": str(e.request.get("chat_id") or ""),
              "text": str(e.request.get("text") or "")}
-            for e in cas.of("send") if after < e.seq < next_turn]
+            for e in cas.of("send") if before < e.seq < turn.seq]
 
 
 async def _run_one(turn: Entry, player: Player, cas: Cassette,

@@ -145,12 +145,35 @@ python -X utf8 -m agent_core.replay audit --traces tb4ae9122,t1c758925
 | 群白名单把回放挡掉 | 生产只监听白名单群 | `runner._groups_open` 临时放开并在退出时还原 |
 | audit 漏掉事故原话 | 判据用「回复「确认」执行」，而模型自问的确认句没有这句提示 | 改用 `pending_action.CONFIRM_PREFIX`（与 `confirm_question` 同源）+ 结果侧 `NO_PENDING_ANSWER` |
 | CLI 回放读写了生产挂起项 | `agent_core.replay` 包初始化就导入 audit → 构造 `pending_action` 的 StateDict，状态路径被钉死在导入那一刻 | `__init__` 里 `audit` 改为惰性导出；CLI 先 `_isolate_state` 再 import |
+| 同一份代码回放却每个回合都 `request_drift` | `_recorded_sends` 窗口取反（turn 记录在回合结束后才写） | 窗口改为 `(上一个 turn, 本 turn)` |
+| 模型故障回合的后续提示词漂移 | player 把录制的异常改写成 `RuntimeError`，`_model_error_brief` 于是换了话术并写进 history | `_recorded_error` 还原内建异常类型 |
 
 ---
 
-## 6. 下一步（P1 的用法）
+## 6. P1 发送收敛：已冻结的黄金夹具
 
-1. 录一组覆盖长尾的回合（≥30 条：多任务、写确认、模型失败、澄清、查人、查构建）；
-2. 冻结 `baseline.json`；
-3. 抽 `Turn` / `compose`，每改一步跑一次 `diff`；
-4. 只有 `diff` 为零阻断项，才算「行为等价」。
+```text
+tests/fixtures/replay/p1_turns.jsonl    # 重构前录的 6 个回合（脚本化模型 + 假工具 + 成功投递）
+tests/fixtures/replay/p1_baseline.json  # 重构前代码重放出的基线
+tests/replay_fixtures.py                # 重新录制（仅在故意改变对外行为时）
+tests/test_p1_replay_equivalence.py     # 回归：重放结果必须与基线逐字一致
+```
+
+录制脚本会替换模型网关、工具执行器与传输层：**不联网、不发群消息**。
+`turn` 的覆盖范围：普通答复、实现细节拒答（无模型调用）、多任务 + 工具、
+模型故障告知（I3）、澄清。回合外路径（定时提醒、卡片回调、工作记录导出、
+构建播报）无法经 `handle_event` 触发，由 `tests/test_single_send_exit.py`
+的 AST 守卫与各自单测覆盖。
+
+复核命令：
+
+```powershell
+python -X utf8 -m agent_core.replay replay --cassette tests/fixtures/replay/p1_turns.jsonl `
+    --out $env:TEMP\after.json --strict
+python -X utf8 -m agent_core.replay diff --baseline tests/fixtures/replay/p1_baseline.json `
+    --candidate $env:TEMP\after.json
+```
+
+`diff` 必须零阻断项。`request_drift` 只是 warn：提示词变更不影响 P1 保护的对外行为，
+但录制环境（`.env` 的模型名、`product_links.json`）与回放环境不一致时也会出现，
+属于环境噪声而非代码差异。

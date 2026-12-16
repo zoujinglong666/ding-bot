@@ -40,6 +40,7 @@
 | 23 | 12-16 | 禅道用例单独跑绿、整库跑红 | 测试环境泄漏 | 见坑 23 |
 | 24 | 12-16 | 审计只认「回复确认执行」，漏掉事故原话 | 回放审计 | 见坑 24 |
 | 25 | 12-16 12:30 | 多任务里含「天气」，整条消息被压成一次联网搜索 | 意图层范围改写 | 见坑 25 |
+| 26 | 12-16 | 回放器自己制造假差异（发送窗口取反、异常类型被改写） | 回放器 | 见坑 26 |
 
 ---
 
@@ -1968,6 +1969,38 @@ def is_confirm_ask(answer: str) -> bool:
 11. **临时文件即删**：`_tmp_*.py` / 联调脚本提交前必须清除。测试进程落在临时目录，不写生产库（`state_paths.state_path`）。
 
 12. **环境问题先做对照实验**：不要用业务代码去"适配"测试环境的缺失。
+
+---
+
+## 坑 26：回放器自己制造了两处假差异（发送窗口取反、异常类型被改写）
+
+### 现象
+
+P1 发送收敛的黄金录音，**同一份代码**回放却报出一片 `request_drift`：
+每个回合最后一次回答模型的提示词都不同；`recorded_sends` 还总是「下一回合」的发送。
+若照这个结果去迁就，真正的行为变化会被噪声掩盖。
+
+### 根因（两处都在回放器，不在业务代码）
+
+1. `runner._recorded_sends` 把窗口取成了 `(本 turn, 下一个 turn)`。`turn` 边界是回合**结束后**
+   才录进 cassette 的，本回合的发送排在 turn 记录**之前**；取反方向等于把下一回合的发送
+   算到本回合，最后一回合永远为空。
+2. `player` 把录制到的模型异常一律改写成 `RuntimeError("回放：...")`。`_model_error_brief`
+   按异常类型生成「模型连接中断」，回放却生成「模型调用失败（RuntimeError）」；这句话
+   又被写进 history，于是下一回合的意图提示词跟着漂移。
+
+### 修法
+
+- `_recorded_sends` 改为 `(上一个 turn, 本 turn)` 窗口；
+- `player._recorded_error` 按 `类型: 消息` 还原内建异常类型（还原不了才退回 `RuntimeError`）。
+
+黄金用例：`tests/test_replay.py::test_recorded_sends_belong_to_their_own_turn`、
+`test_recorded_error_keeps_original_type`；P1 端到端回归见
+`tests/test_p1_replay_equivalence.py` 与 `tests/run_verified.py::p1_replay_equivalence`。
+
+### 教训
+
+回放器是「尺子」。尺子本身有偏差时先校尺、再量代码；否则重构者会为了迎合噪声去改业务。
 
 ---
 

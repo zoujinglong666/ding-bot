@@ -227,6 +227,38 @@ class ReplayTurnTest(unittest.TestCase):
         b = asyncio.run(runner.replay_turn(cas, turn))
         self.assertEqual(diff.diff_outcomes(a, b), [])
 
+    def test_recorded_error_keeps_original_type(self):
+        """录制时模型抛什么异常，回放就要抛回同一种类。
+
+        否则失败原因会被改写成 RuntimeError，`_model_error_brief` 于是给出
+        「模型调用失败（RuntimeError）」，与用户当时看到的「模型连接中断」不一致，
+        还会污染下一轮 history，让回放自己漂移。
+        """
+        import model_gateway
+
+        cas = cassette.Cassette()
+        cas.add("model",
+                request={"model": "fake", "messages": [{"role": "user", "content": "hi"}]},
+                response={"error": "ConnectionError: connection reset"})
+        with player.Player(cas).install():
+            with self.assertRaises(ConnectionError):
+                asyncio.run(model_gateway._Completions.create(
+                    None, model="fake", messages=[{"role": "user", "content": "hi"}]))
+
+    def test_recorded_sends_belong_to_their_own_turn(self):
+        """turn 边界是在回合**结束时**录的，所以本回合的发送排在 turn 记录之前。
+
+        窗口取 (上一个 turn, 本 turn)：取反方向会把下一回合的发送算到本回合头上。
+        """
+        cas = cassette.Cassette()
+        cas.add("send", request={"chat_id": "cid-a", "text": "第一轮"}, response={})
+        cas.add("turn", request={"chat_id": "cid-a", "question": "问一"}, response={})
+        cas.add("send", request={"chat_id": "cid-a", "text": "第二轮"}, response={})
+        cas.add("turn", request={"chat_id": "cid-a", "question": "问二"}, response={})
+        first, second = cas.turns()
+        self.assertEqual([s["text"] for s in runner._recorded_sends(cas, first)], ["第一轮"])
+        self.assertEqual([s["text"] for s in runner._recorded_sends(cas, second)], ["第二轮"])
+
 
 class RecordThenReplayTest(unittest.TestCase):
     """端到端：先录一条真实回合（假网关），再用录音回放，产出必须一致。"""

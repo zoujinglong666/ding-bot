@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import builtins
 import functools
 
 from agent_core.replay import seams as seams_mod
@@ -19,6 +20,21 @@ from agent_core.replay.cassette import Cassette
 from agent_core.replay.wire import build_request, missing_response, rebuild_model
 
 _CONSUMED_KINDS = ("model", "tool", "route")
+
+
+def _recorded_error(text: str) -> BaseException:
+    """把录音里的 `类型: 消息` 还原成同类异常。
+
+    只还原内建异常类型（ConnectionError / TimeoutError / ValueError …）。还原不了
+    就退回 RuntimeError，但消息保持原样——失败原因必须如实传递给上层话术。
+    """
+    raw = str(text or "")
+    name, _, detail = raw.partition(":")
+    cls = getattr(builtins, name.strip(), None)
+    if isinstance(cls, type) and issubclass(cls, Exception):
+        return cls(detail.strip() or name.strip())
+    return RuntimeError(raw or "录制时失败")
+
 
 
 class Player:
@@ -97,7 +113,7 @@ class Player:
                 if entry is None:
                     return self._miss("model", request)
                 if entry.response.get("error"):
-                    raise RuntimeError(f"回放：该次模型调用录制时失败({entry.response['error']})")
+                    raise _recorded_error(entry.response["error"])
                 return rebuild_model(entry.response)
 
             model_wrapper._replay_player = True
