@@ -183,6 +183,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 - 外部平台工具 `agent_reach` 的失败前缀 `外部平台查询失败` 登记在 `tool_evidence._tool_failed`：
   失败结果不算证据、不缓存；CLI 未安装也必须说「未安装 + 安装命令」，不能顺手改成「没有查到内容」，
   更不要新增关键词判断来「猜」哪个平台该用它（渠道表只信 `agent-reach channels`）。
+- URL 摘要快路径（`reply_bot.maybe_summarize_url`）排在意图模型之前：平台归属只由
+  `agent_reach_tools.read_url_info` 判（`agent-reach read` 返回的 `channel`），视频类渠道必须尝试
+  `subtitle`/`transcribe`；`fetch_url` 的 `thin` 只描述「有没有成段正文」，**不要**在这里加平台域名
+  表或「少于 N 字就算失败」（2026-12-16 B 站视频答成播放量，见 `docs/PITFALLS.md` 坑 27）。
 
 ---
 
@@ -260,6 +264,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
   新增（2026-12-16）：外部平台只读工具 agent_reach → `agent_reach_tools.py`（CLI 子进程 + 渠道表现读 +
           只读白名单 + 失败前缀 `外部平台查询失败` 登记 `_tool_failed`）；安装/登录见 `docs/AGENT_REACH.md`
+  已修（2026-12-16）：URL 摘要素材与话术：`web_fetch.content_shape` 给 `thin` 形态信号；
+          `agent_reach_tools.read_url_info` 判平台归属并取字幕；`maybe_summarize_url` 按
+          「字幕 > 平台正文 > 网页正文」取材，视频无字幕时必须说「没有视频正文」
+          （B 站视频答成播放量，见 PITFALLS 坑 27）
   已修：工具参数契约 registry.validate_params 剔除未声明参数 + aliases 元数据（required 认别名）
   已迁移：写操作待确认状态机 → agent_core/pending_action.py（StateDict("pending_write")）；
           待迁移：leave_flow 草稿确认 / zentao_flow 两步确认收敛到同一 pending 语义

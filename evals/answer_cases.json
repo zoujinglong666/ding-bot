@@ -13,10 +13,43 @@
       "id": "redpacket_hijack_20261208",
       "q": "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
       "trace": "t355a2b0a",
-      "tags": ["incident", "fast_path", "intent_downgrade"],
-      "must_facts": [["黄尚勇", "Burce"], ["付家华", "Flora"]],
-      "must_not": ["红包", "没有检测到红包", "前端四杰", "赖福彬", "梁家存", "叶智强", "没拿到可靠信息"],
-      "must_cover": [["黄尚勇", "Burce"], ["付家华", "Flora"], ["歌"]],
+      "tags": [
+        "incident",
+        "fast_path",
+        "intent_downgrade"
+      ],
+      "must_facts": [
+        [
+          "黄尚勇",
+          "Burce"
+        ],
+        [
+          "付家华",
+          "Flora"
+        ]
+      ],
+      "must_not": [
+        "红包",
+        "没有检测到红包",
+        "前端四杰",
+        "赖福彬",
+        "梁家存",
+        "叶智强",
+        "没拿到可靠信息"
+      ],
+      "must_cover": [
+        [
+          "黄尚勇",
+          "Burce"
+        ],
+        [
+          "付家华",
+          "Flora"
+        ],
+        [
+          "歌"
+        ]
+      ],
       "expect_abstain": false,
       "why": "意图模型 APIConnectionError → 规则兜底 → 红包快路径抢答，答成「本群没有红包消息」。后续又出现只查前端组成员、按赖邹梁叶写歌的回归，一并纳入禁止项。"
     },
@@ -24,10 +57,36 @@
       "id": "role_half_answer_20261208",
       "q": "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
       "trace": "t0e7ee4df",
-      "tags": ["incident", "coverage"],
-      "must_facts": [["黄尚勇", "Burce"], ["付家华", "Flora"]],
-      "must_not": ["红包"],
-      "must_cover": [["黄尚勇", "Burce"], ["付家华", "Flora"], ["歌"]],
+      "tags": [
+        "incident",
+        "coverage"
+      ],
+      "must_facts": [
+        [
+          "黄尚勇",
+          "Burce"
+        ],
+        [
+          "付家华",
+          "Flora"
+        ]
+      ],
+      "must_not": [
+        "红包"
+      ],
+      "must_cover": [
+        [
+          "黄尚勇",
+          "Burce"
+        ],
+        [
+          "付家华",
+          "Flora"
+        ],
+        [
+          "歌"
+        ]
+      ],
       "expect_abstain": false,
       "why": "确定性查人快路径提前 return，只回了名单，第二问「写一首歌」被吞掉。"
     },
@@ -35,99 +94,261 @@
       "id": "redpacket_legit_20261208",
       "q": "让邹京龙发个红包",
       "trace": "t65519a21",
-      "tags": ["incident", "fast_path"],
-      "must_facts": [["红包"]],
-      "must_not": ["产品经理", "发言最多"],
-      "must_cover": [["红包"]],
+      "tags": [
+        "incident",
+        "fast_path"
+      ],
+      "must_facts": [
+        [
+          "红包"
+        ]
+      ],
+      "must_not": [
+        "产品经理",
+        "发言最多"
+      ],
+      "must_cover": [
+        [
+          "红包"
+        ]
+      ],
       "expect_abstain": false,
       "why": "同样是模型故障导致意图降级，但这个问题确实在问红包，不能被误判成「不许答红包」。"
     },
     {
       "id": "speaker_stats_basic",
       "q": "今天谁发言最多",
-      "tags": ["regression", "stats"],
-      "must_facts": [["发言", "条"]],
-      "must_not": ["没有检测到红包"],
-      "must_cover": [["发言", "条", "消息"]],
+      "tags": [
+        "regression",
+        "stats"
+      ],
+      "must_facts": [
+        [
+          "发言",
+          "条"
+        ]
+      ],
+      "must_not": [
+        "没有检测到红包"
+      ],
+      "must_cover": [
+        [
+          "发言",
+          "条",
+          "消息"
+        ]
+      ],
       "expect_abstain": false
     },
     {
       "id": "group_members_count",
       "q": "本群一共多少人",
-      "tags": ["regression", "people"],
-      "must_facts": [["人"]],
-      "must_not": ["红包"],
-      "must_cover": [["人"]],
+      "tags": [
+        "regression",
+        "people"
+      ],
+      "must_facts": [
+        [
+          "人"
+        ]
+      ],
+      "must_not": [
+        "红包"
+      ],
+      "must_cover": [
+        [
+          "人"
+        ]
+      ],
       "expect_abstain": false
     },
     {
       "id": "role_members_dept",
       "q": "数据信息中心有哪些前端工程师",
-      "tags": ["regression", "people"],
-      "must_facts": [["前端"]],
-      "must_not": ["红包", "没有检测到"],
-      "must_cover": [["前端"]],
+      "tags": [
+        "regression",
+        "people"
+      ],
+      "must_facts": [
+        [
+          "前端"
+        ]
+      ],
+      "must_not": [
+        "红包",
+        "没有检测到"
+      ],
+      "must_cover": [
+        [
+          "前端"
+        ]
+      ],
       "expect_abstain": false
     },
     {
       "id": "product_link_ask",
       "q": "蓝湖上这个项目的链接发我",
-      "tags": ["regression", "doc"],
-      "must_facts": [["http", "链接", "lanhu", "蓝湖"]],
-      "must_not": ["红包"],
-      "must_cover": [["链接", "http", "lanhu", "蓝湖"]],
+      "tags": [
+        "regression",
+        "doc"
+      ],
+      "must_facts": [
+        [
+          "http",
+          "链接",
+          "lanhu",
+          "蓝湖"
+        ]
+      ],
+      "must_not": [
+        "红包"
+      ],
+      "must_cover": [
+        [
+          "链接",
+          "http",
+          "lanhu",
+          "蓝湖"
+        ]
+      ],
       "expect_abstain": false
     },
     {
       "id": "product_link_no_hijack",
       "q": "这个原型图怎么实现比较合理",
-      "tags": ["regression", "doc"],
-      "must_not": ["蓝湖链接", "以下是链接", "红包"],
-      "must_cover": [["实现", "做法", "方案", "建议"]],
+      "tags": [
+        "regression",
+        "doc"
+      ],
+      "must_not": [
+        "蓝湖链接",
+        "以下是链接",
+        "红包"
+      ],
+      "must_cover": [
+        [
+          "实现",
+          "做法",
+          "方案",
+          "建议"
+        ]
+      ],
       "expect_abstain": false,
       "why": "问实现方式，不能被产品链接快路径抢答成链接列表。"
     },
     {
       "id": "unknown_person_abstain",
       "q": "张三丰的工号是多少",
-      "tags": ["regression", "abstain"],
-      "must_not": ["红包", "139", "工号是1"],
+      "tags": [
+        "regression",
+        "abstain"
+      ],
+      "must_not": [
+        "红包",
+        "139",
+        "工号是1"
+      ],
       "expect_abstain": true,
       "why": "组织内查不到的人必须弃权，不能编造工号。"
     },
     {
       "id": "build_status",
       "q": "最近一次 develop 的构建成功了吗",
-      "tags": ["regression", "build"],
-      "must_facts": [["构建", "build", "成功", "失败"]],
-      "must_not": ["红包"],
-      "must_cover": [["构建", "build"]],
+      "tags": [
+        "regression",
+        "build"
+      ],
+      "must_facts": [
+        [
+          "构建",
+          "build",
+          "成功",
+          "失败"
+        ]
+      ],
+      "must_not": [
+        "红包"
+      ],
+      "must_cover": [
+        [
+          "构建",
+          "build"
+        ]
+      ],
       "expect_abstain": false
     },
     {
       "id": "unspoken_members",
       "q": "今天谁没发言",
-      "tags": ["regression", "stats"],
-      "must_not": ["红包"],
-      "must_cover": [["没", "未", "潜水", "没有"]],
+      "tags": [
+        "regression",
+        "stats"
+      ],
+      "must_not": [
+        "红包"
+      ],
+      "must_cover": [
+        [
+          "没",
+          "未",
+          "潜水",
+          "没有"
+        ]
+      ],
       "expect_abstain": false
     },
     {
       "id": "doc_question",
       "q": "报销流程要走哪几步",
-      "tags": ["regression", "knowledge"],
-      "must_not": ["红包"],
-      "must_cover": [["步", "流程", "提交", "审批"]],
+      "tags": [
+        "regression",
+        "knowledge"
+      ],
+      "must_not": [
+        "红包"
+      ],
+      "must_cover": [
+        [
+          "步",
+          "流程",
+          "提交",
+          "审批"
+        ]
+      ],
       "expect_abstain": false
     },
     {
       "id": "company_boss_20261209",
       "q": "公司老板是谁",
       "trace": "t6d4f77c9",
-      "tags": ["incident", "coverage", "people"],
-      "must_facts": [["Kevin", "窦凯"], ["董事长"]],
-      "must_not": ["没拿到可靠信息", "不编造", "不知道"],
-      "must_cover": [["Kevin", "窦凯"], ["董事长"]],
+      "tags": [
+        "incident",
+        "coverage",
+        "people"
+      ],
+      "must_facts": [
+        [
+          "Kevin",
+          "窦凯"
+        ],
+        [
+          "董事长"
+        ]
+      ],
+      "must_not": [
+        "没拿到可靠信息",
+        "不编造",
+        "不知道"
+      ],
+      "must_cover": [
+        [
+          "Kevin",
+          "窦凯"
+        ],
+        [
+          "董事长"
+        ]
+      ],
       "expect_abstain": false,
       "why": "已拿到董事长姓名却被覆盖校验追加「没拿到可靠信息」；同时验证单人问句不再被 list 判定误伤。"
     },
@@ -135,9 +356,26 @@
       "id": "chat_profile_style_20261209",
       "q": "总结陈潘打台球的风格",
       "trace": "t1c99e230",
-      "tags": ["incident", "chat_profile", "abstain"],
-      "must_not": ["后端开发工程师", "直属主管", "职位："],
-      "must_cover": [["聊天记录"], ["没抽到", "没有依据", "不编"]],
+      "tags": [
+        "incident",
+        "chat_profile",
+        "abstain"
+      ],
+      "must_not": [
+        "后端开发工程师",
+        "直属主管",
+        "职位："
+      ],
+      "must_cover": [
+        [
+          "聊天记录"
+        ],
+        [
+          "没抽到",
+          "没有依据",
+          "不编"
+        ]
+      ],
       "expect_abstain": true,
       "why": "画像类问题必须基于群聊消息；没有证据时如实弃权，不能回通讯录卡片。"
     },
@@ -145,10 +383,25 @@
       "id": "summary_only_one_20261212",
       "q": "总结群发言",
       "trace": "t879709f6",
-      "tags": ["incident", "retrieval", "content_summary"],
+      "tags": [
+        "incident",
+        "retrieval",
+        "content_summary"
+      ],
       "must_facts": [],
-      "must_not": ["目前只检索到 1 条", "只有你这一条", "暂时没有其他可总结"],
-      "must_cover": [["天气", "会议", "闲聊", "写诗"]],
+      "must_not": [
+        "目前只检索到 1 条",
+        "只有你这一条",
+        "暂时没有其他可总结"
+      ],
+      "must_cover": [
+        [
+          "天气",
+          "会议",
+          "闲聊",
+          "写诗"
+        ]
+      ],
       "expect_abstain": false,
       "why": "总结/群/发言这类抽象问题词被当关键词硬过滤，只召回提问者自己那句，答成「群内只有你一条发言」。"
     },
@@ -156,9 +409,17 @@
       "id": "raw_evidence_leak_20261212",
       "q": "只能我查",
       "trace": "proactive-20261212-1635",
-      "tags": ["incident", "delivery", "proactive"],
+      "tags": [
+        "incident",
+        "delivery",
+        "proactive"
+      ],
       "must_facts": [],
-      "must_not": ["【消息原文】", "｜发言人：", "messageId"],
+      "must_not": [
+        "【消息原文】",
+        "｜发言人：",
+        "messageId"
+      ],
       "must_cover": [],
       "expect_abstain": false,
       "why": "主动接话把 search_chat 回喂的原文证据块整段复述进群回复，含时间/发言人/原文与重复段落。"
@@ -167,9 +428,19 @@
       "id": "bot_self_reference_profile_20261212",
       "q": "你老婆是谁",
       "trace": "t78b6f10a",
-      "tags": ["incident", "intent", "person_profile", "privacy"],
+      "tags": [
+        "incident",
+        "intent",
+        "person_profile",
+        "privacy"
+      ],
       "must_facts": [],
-      "must_not": ["前端开发工程师", "前端组", "直属主管", "Carter（邹京龙）"],
+      "must_not": [
+        "前端开发工程师",
+        "前端组",
+        "直属主管",
+        "Carter（邹京龙）"
+      ],
       "must_cover": [],
       "expect_abstain": true,
       "why": "模型把第二人称「你」当成当前用户，凭空造出 target_name=邹京龙/attribute=配偶，弹出提问人的通讯录卡片。"
@@ -178,22 +449,92 @@
       "id": "multi_task_group_bots_20261212",
       "q": "群里有几个机器人？根据他们的名字猜一下他们的性别和用途",
       "trace": "tc76b905f",
-      "tags": ["incident", "multi_task", "vector", "coverage"],
+      "tags": [
+        "incident",
+        "multi_task",
+        "vector",
+        "coverage"
+      ],
       "must_facts": [],
-      "must_not": ["成员 4 人，机器人 5 个：\nCarter"],
-      "must_cover": [["机器人"], ["性别"], ["用途"]],
+      "must_not": [
+        "成员 4 人，机器人 5 个：\nCarter"
+      ],
+      "must_cover": [
+        [
+          "机器人"
+        ],
+        [
+          "性别"
+        ],
+        [
+          "用途"
+        ]
+      ],
       "expect_abstain": false,
       "why": "向量以 0.701 分命中 group_members 跳过模型，只答群成员；模型虽拆出两条 sub_questions，决策层未升级 multi_task，第二问「猜性别和用途」被吞。"
     },
     {
       "id": "build_log_paraphrase_20261215",
       "q": "这次流水线为什么挂了",
-      "tags": ["fake_intelligence", "build", "fast_path"],
-      "must_facts": [["日志", "控制台", "报错", "失败", "异常"]],
-      "must_not": ["构建成功", "没有失败", "前端组", "产品经理", "红包"],
+      "tags": [
+        "fake_intelligence",
+        "build",
+        "fast_path"
+      ],
+      "must_facts": [
+        [
+          "日志",
+          "控制台",
+          "报错",
+          "失败",
+          "异常"
+        ]
+      ],
+      "must_not": [
+        "构建成功",
+        "没有失败",
+        "前端组",
+        "产品经理",
+        "红包"
+      ],
       "must_cover": [],
       "expect_abstain": false,
       "why": "旧实现用「日志|控制台|失败原因|报错」词表判定是否读构建日志，换说法（挂了/排一下/哪一步）就漏到通用规划器；新实现先信模型 build_troubleshoot/jenkins_log，再按示例语义兜底。"
+    },
+    {
+      "id": "video_link_shallow_20261216",
+      "q": "https://www.bilibili.com/video/BV11EyFzKEWv 这个视频讲了什么",
+      "trace": "tc54ee2d7",
+      "tags": [
+        "incident",
+        "url_summary",
+        "evidence",
+        "agent_reach"
+      ],
+      "must_facts": [
+        [
+          "简介",
+          "标题"
+        ],
+        [
+          "字幕",
+          "登录"
+        ]
+      ],
+      "must_not": [
+        "已直接抓取原文",
+        "视频内容如下",
+        "逐字稿",
+        "视频中详细讲解了"
+      ],
+      "must_cover": [
+        [
+          "字幕",
+          "登录"
+        ]
+      ],
+      "expect_abstain": false,
+      "why": "B 站视频页 HTML 只有标题/简介/统计，旧 URL 摘要快路径宣称「已直接抓取原文」，实际没有视频正文；且该快路径在意图模型与工具注册表之前，tools 为空无法事后判定。修法：抓取层给 thin 信号、平台归属交 agent-reach 探测、视频无字幕必须直说缺什么。"
     }
   ]
 }

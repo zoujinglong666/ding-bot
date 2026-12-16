@@ -13,6 +13,7 @@
 | 新闻、天气、股价、政策、百科、"帮我网上查一下" | `search_web`（Tavily） | 通用检索，链路最短 |
 | 普通网页正文 / 某篇文章总结 | `fetch_url` | 直接抓 HTML 正文 |
 | 小红书 / B站 / YouTube / GitHub / V2EX / X / Reddit / 雪球 / 招聘 的链接或站内搜索 | **`agent_reach`** | 这些站点的正文/评论/字幕要走专用通道，裸 HTML 多为 JS 空壳 |
+| 贴链接说「总结/讲了什么」（URL 摘要快路径） | `read_url_info` + `fetch_url` | 见 §7「URL 摘要怎么取材」 |
 | 钉钉内部数据（同事、文档、日程、纪要、群消息） | 对应钉钉工具 | 外部工具查不到 |
 
 `agent_reach` 与 `search_web` 是**互补**关系：`agent_reach` 不接管通用检索，`search_web` 也不承诺
@@ -134,16 +135,36 @@ CLI 未安装时**不会**回答「没有查到相关内容」，而是明确说
 | 意图白名单 | `agent_core/intent_layer.py::INTENT_TOOLS`（`web_search` / `knowledge` / `document_qa` / `general`） |
 | 规划器提示 | `agent_planning.py::PLANNER_TOOL_HINTS["agent_reach"]` + `PLANNER_SYSTEM` 分工规则 |
 | 证据归类 | `tool_evidence.TOOL_SOURCES` / `_tool_failed` |
-| 回归用例（30 例，全离线） | `tests/test_agent_reach_tools.py` |
+| URL 摘要取材（判平台 + 取字幕） | `agent_reach_tools.read_url_info` + `reply_bot.maybe_summarize_url` |
+| 抓取形态信号（页面壳 vs 文章） | `agent_core/web_fetch.content_shape` → `fetch_url(...)["thin"]` |
+| 回归用例（34 例，全离线） | `tests/test_agent_reach_tools.py` |
 
 ```powershell
-python -X utf8 -m pytest tests/test_agent_reach_tools.py -q
+python -X utf8 -m pytest tests/test_agent_reach_tools.py tests/test_web_fetch.py -q
 ```
 
 用例覆盖：CLI 缺失提示、目录读取超时、未知渠道/动作、管理命令拒绝、`-` 开头关键词、
 argv 组装与 backend 校验、私网链接拒绝、非 JSON 输出、0 条结果、全部错误码映射、
 失败结果不算证据、注册表/白名单一致、模块内无 shell 调用、显式 action 不被通用 read 抢走、
-动作未声明的筛选参数报错。
+动作未声明的筛选参数报错、URL 探测（平台路由 / 字幕替换简介 / 通用 web 渠道 / CLI 缺失）、
+视频无字幕时不宣称「原文」。
+
+---
+
+## 7.1 URL 摘要怎么取材（2026-12-16 起）
+
+贴链接说「总结一下 / 这个视频讲了什么」走 `reply_bot.maybe_summarize_url`，取材按优先级：
+
+1. **平台字幕/转写**：`read_url_info` 用 `agent-reach read <url>` 拿 `channel`；该渠道在
+   `agent-reach channels` 里声明了 `subtitle` 或 `transcribe` 就判为视频类，直接取字幕。
+2. **平台正文**：命中了具体渠道（`channel != web`）且比网页正文长，就用平台的。
+3. **网页正文**：`fetch_url` 抓到的正文。
+4. 视频拿不到字幕时**必须**在首行说「只拿到页面简介，没有视频正文」，并给出原因
+   （如「字幕需要登录，管理员执行 `agent-reach login bilibili`」）；`fetch_url` 判定为页面壳（`thin`）
+   时同样不许说成「已抓取原文」。
+
+平台归属**只由 `agent-reach read` 路由**，本仓库不维护平台域名表；字幕动作名也来自渠道目录，
+上游新增渠道不需要改代码。
 
 ---
 

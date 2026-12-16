@@ -322,6 +322,116 @@ def _format_error(channel: str, action: str, err: dict) -> str:
     return f"{FAIL_PREFIX}：{who} {message or code}"
 
 
+#: 声明了这两个动作的渠道 = 视频/音频平台：页面 HTML 里没有正文，只能靠字幕或转写。
+_TRANSCRIPT_ACTIONS = ("subtitle", "transcribe")
+
+#: 字幕失败原因 → 直接给用户看的中文说明（不带内部失败前缀）。
+_TRANSCRIPT_NOTES = {
+    "NEED_LOGIN": "该平台的字幕需要登录才能取，管理员执行 `agent-reach login {channel}` 后重试",
+    "BAD_INPUT": "这个链接不是可识别字幕的视频",
+    "NOT_FOUND": "该视频没有可用的字幕",
+    "RATE_LIMITED": "平台限流，稍后再试",
+    "PLATFORM_BLOCKED": "平台要求人工验证（验证码/风控），需要本人在官方页面处理后才能继续",
+    "TIMEOUT": "字幕接口超时",
+}
+
+
+def _transcript_note(channel: str, err: dict) -> str:
+    code = str(err.get("code") or "").strip()
+    note = _TRANSCRIPT_NOTES.get(code)
+    if note:
+        return note.format(channel=channel)
+    message = str(err.get("message") or "").strip()
+    return f"字幕获取失败（{message or code or '上游没有返回原因'}）"
+
+
+def _items_text(items) -> str:
+    return "\n\n".join(
+        str(it.get("text") or "").strip() for it in items
+        if isinstance(it, dict) and str(it.get("text") or "").strip())
+
+
+async def read_url_info(url: str, timeout: float | None = None) -> dict:
+    """读一个链接的来源信息（平台归属 / 正文 / 是否有字幕），不渲染、不发消息。
+
+    返回：
+      platform   命中的平台渠道（如 `bilibili`）；空串 = 没识别出具体平台，调用方回落网页抓取
+      text       平台给出的正文（拿到字幕时就是字幕全文）
+      title      标题
+      video      该渠道声明了 subtitle/transcribe（视频类：页面 HTML 里没有正文）
+      transcript 是否真的拿到了字幕/转写
+      note       给用户看的「缺什么」说明（中文，不含内部失败前缀）
+      error      cli_missing / timeout / unparsed / 上游错误码
+
+    只读：只调用 `read` 与该渠道声明的字幕动作。平台归属由 agent-reach 按 URL 路由，
+    本仓库不维护平台域名表（AGENTS.md：同类判断只允许有一份）。
+    """
+    budget = min(float(timeout or DEFAULT_TIMEOUT), 25.0)
+    info = {"platform": "", "text": "", "title": "", "video": False,
+            "transcript": False, "note": "", "error": ""}
+    try:
+        raw, _code, timed_out = await _run_cli(
+            ["read", url, "--timeout", f"{budget:g}"], budget + 5)
+    except AgentReachNotFound:
+        info["error"] = "cli_missing"
+        return info
+    except Exception as exc:  # noqa: BLE001 - 探测失败不能打断整轮答复
+        info["error"] = f"spawn: {type(exc).__name__}"
+        return info
+    if timed_out:
+        info["error"] = "timeout"
+        return info
+    data = _parse_json(raw)
+    if data is None:
+        info["error"] = "unparsed"
+        return info
+
+    channel = str(data.get("channel") or "").strip()
+    # `web` 是通用网页渠道：命中它等于「没识别出具体平台」，交回 fetch_url。
+    if channel and channel != "web":
+        info["platform"] = channel
+    items = [it for it in data.get("items") or [] if isinstance(it, dict)]
+    info["text"] = _items_text(items)
+    info["title"] = str(items[0].get("title") or "").strip() if items else ""
+    if not data.get("ok"):
+        info["error"] = str((data.get("error") or {}).get("code") or "error")
+    if not info["platform"]:
+        return info
+
+    try:
+        catalog = await read_catalog(budget)
+        actions = _action_names(catalog, info["platform"])
+    except Exception:  # noqa: BLE001 - 目录读不到不影响已有正文
+        actions = []
+    action = next((a for a in _TRANSCRIPT_ACTIONS if a in actions), "")
+    if not action:
+        return info
+
+    info["video"] = True
+    try:
+        raw2, _code2, timed_out2 = await _run_cli(
+            [info["platform"], action, url, "--timeout", f"{budget:g}"], budget + 5)
+    except Exception as exc:  # noqa: BLE001
+        info["note"] = _transcript_note(info["platform"],
+                                        {"message": str(exc)[:120]})
+        return info
+    if timed_out2:
+        info["note"] = _transcript_note(info["platform"], {"code": "TIMEOUT"})
+        return info
+    data2 = _parse_json(raw2) or {}
+    if data2.get("ok"):
+        text2 = _items_text([it for it in data2.get("items") or []
+                             if isinstance(it, dict)])
+        if text2.strip():
+            info["text"] = text2
+            info["transcript"] = True
+            return info
+        info["note"] = _TRANSCRIPT_NOTES["NOT_FOUND"]
+        return info
+    info["note"] = _transcript_note(info["platform"], data2.get("error") or {})
+    return info
+
+
 def _resolve_args(args: dict) -> tuple[str, str, str, str, int | None, str, dict[str, str]]:
     channel = str(args.get("channel") or "").strip().lower()
     action = str(args.get("action") or "").strip().lower()

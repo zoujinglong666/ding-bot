@@ -153,6 +153,31 @@ def extract_title(html: str) -> str:
     return re.sub(r"\s+", " ", m.group(1)).strip()[:200] if m else ""
 
 
+#: 「成段正文」的下限：一句话通常 40 字以上；导航、统计、推荐位标题都在这个长度以下。
+_PARAGRAPH_MIN_CHARS = 40
+#: 成段正文不足这两条之一，就认为抓到的是页面框架（页面壳），不是文章正文。
+_THIN_CHARS = 400
+_THIN_RATIO = 0.5
+
+
+def content_shape(text: str) -> dict:
+    """判断抓到的文本里有没有成段正文（页面壳 vs 文章）。
+
+    只描述抓取结果自身的形态，不判断「这是哪个平台/该不该用哪个工具」——
+    平台归属由 agent-reach 按 URL 路由，这里只回答「素材够不够写摘要」。
+    """
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    prose = sum(len(line) for line in lines if len(line) >= _PARAGRAPH_MIN_CHARS)
+    total = len(text or "")
+    ratio = prose / total if total else 0.0
+    return {
+        "lines": len(lines),
+        "prose_chars": prose,
+        "prose_ratio": round(ratio, 3),
+        "thin": prose < _THIN_CHARS or ratio < _THIN_RATIO,
+    }
+
+
 def _decode_body(data: bytes, content_type: str) -> str:
     charset = ""
     m = re.search(r"charset\s*=\s*['\"]?([\w-]+)", content_type or "", re.I)
@@ -224,5 +249,8 @@ async def fetch_url(url: str) -> dict:
         return {"ok": False, "url": url, "title": title, "text": text,
                 "chars": len(text), "status": status,
                 "error": "网页正文过短或为动态渲染页面"}
+    shape = content_shape(text)
     return {"ok": True, "url": url, "final_url": final_url, "title": title,
-            "text": text, "chars": len(text), "status": status, "error": ""}
+            "text": text, "chars": len(text), "status": status, "error": "",
+            "thin": shape["thin"], "prose_chars": shape["prose_chars"],
+            "prose_ratio": shape["prose_ratio"]}

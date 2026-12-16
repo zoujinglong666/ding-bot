@@ -41,6 +41,7 @@
 | 24 | 12-16 | 审计只认「回复确认执行」，漏掉事故原话 | 回放审计 | 见坑 24 |
 | 25 | 12-16 12:30 | 多任务里含「天气」，整条消息被压成一次联网搜索 | 意图层范围改写 | 见坑 25 |
 | 26 | 12-16 | 回放器自己制造假差异（发送窗口取反、异常类型被改写） | 回放器 | 见坑 26 |
+| 27 | 12-16 14:40 | 贴 B 站视频问「讲了什么」，答的全是标题和播放量 | URL 摘要取材 | 见坑 27 |
 
 ---
 
@@ -2001,6 +2002,78 @@ P1 发送收敛的黄金录音，**同一份代码**回放却报出一片 `reque
 ### 教训
 
 回放器是「尺子」。尺子本身有偏差时先校尺、再量代码；否则重构者会为了迎合噪声去改业务。
+
+---
+
+## 坑 27：贴 B 站视频问「讲了什么」，答复全是标题和播放量
+
+### 现象
+
+群里发 `https://www.bilibili.com/video/BV11EyFzKEWv 这个视频讲了什么`，机器人 21 秒后回了一大段
+「一句话结论 / 背景与对象 / 关键规则与数字」，但内容全是**标题、简介一句话、播放量、点赞数**，
+视频里讲的东西一条都没有。首行还写着「已直接抓取原文并摘要」。
+
+### 日志证据（trace `tc54ee2d7`）
+
+```text
+14:40:05.620 turn.started
+14:40:05.628 content.analyzed {"intent":"general", ...}      # 只有规则层语义
+14:40:05.723 [URL-SUMMARY] 直接抓取: https://www.bilibili.com/video/BV11EyFzKEWv
+14:40:26.569 turn.completed {"intent":"", "tools":[], "error":"", "latency_ms":20953}
+```
+
+`tools=[]`、`tool_failures=0`、`intent=''`：这一轮**没有调用任何工具**，事后看日志也判不出它读过什么。
+实测同期数据：`fetch_url` 对这条链接返回 `ok=true, chars=1732`；`agent-reach bilibili read`
+只有 179 字简介；`agent-reach bilibili subtitle` 返回 `NEED_LOGIN`（B 站字幕要登录）。
+
+### 逐层根因
+
+1. **入口**：`maybe_summarize_url` 在 `_handle_event_impl` 里排在意图模型和工具注册表**之前**
+   （快路径），只认 `fetch_url`，抓到就 `reply_with_history` 直接发，模型没有机会选 `agent_reach`。
+2. **抓取层**：`fetch_url` 的成功判据只是「HTTP 200 + 抽到 ≥80 字」，页面壳（导航/统计/推荐位）
+   和文章正文被当成同一类东西；下游拿到的 `chars=1732` 看不出「这不是正文」。
+3. **表述层**：首行硬编码「已直接抓取原文并摘要」，把页面壳说成原文——降级结果冒充正常答案。
+
+### 否决的备选方案
+
+- ❌ 在 `maybe_summarize_url` 里加「链接含 bilibili.com 就走字幕」——平台域名表从此要人肉维护，
+  上游加渠道就漏一个；平台归属本来就该由 `agent-reach read` 自己按 URL 路由。
+- ❌ 用「正文少于 500 字就算抓不到」这种单阈值——中文短文章会被误杀，且解释不了「1732 字全是导航」。
+- ❌ 直接把 URL 快路径删掉，全部交给 ReAct——问答延迟和「贴链接按原文答题」的确定性一起丢掉。
+
+### 修法（三层各归各位）
+
+1. **抓取层给形态信号**：`agent_core/web_fetch.py::content_shape` 统计「成段正文」（整行 ≥40 字）的
+   字数与占比，`fetch_url` 返回 `thin` / `prose_chars` / `prose_ratio`。它只描述抓取结果本身，
+   不判断平台、不判断意图。
+2. **平台归属只问 agent-reach**：`agent_reach_tools.read_url_info` 用 `read` 拿 `channel`，
+   `channel != web` 才算命中平台；渠道目录声明了 `subtitle`/`transcribe` 就判定为视频类并尝试取字幕。
+   返回 `platform / text / video / transcript / note`，不渲染、不发消息。
+3. **取材与表述统一在快路径一处**：`maybe_summarize_url` 并发跑「平台探测 + 网页抓取」，
+   按 `字幕 > 平台正文 > 网页正文` 选素材；视频拿不到字幕时 `material_note` 明确禁止假装看过视频，
+   首行改成「只拿到页面简介，没有视频正文：<为什么>（该平台视频内容需要字幕或转写）」。
+   `_tool_fetch_url` 对 `thin` 结果也追加一行提示，避免 ReAct 把页面壳当原文。
+
+### 黄金用例
+
+- `tests/test_web_fetch.py::TestVideoLinkHonesty`（视频无字幕、有字幕、平台正文更全、CLI 缺失、普通文章不变）
+- `tests/test_web_fetch.py::TestContentShape`（文章 vs 页面壳）
+- `tests/test_agent_reach_tools.py::TestReadUrlInfo`（平台路由、字幕替换简介、通用 web 渠道、CLI 缺失）
+- `evals/answer_cases.json::video_link_shallow_20261216`
+
+### 边界情形
+
+- 未登录 B 站：只能拿到简介，答复必须说「字幕需要登录，管理员执行 `agent-reach login bilibili`」。
+- 视频本身没有字幕（或链接不是视频）：`note` 说「没有可用的字幕」，仍按「只拿到简介」表述。
+- agent-reach 未安装：`read_url_info` 返回 `cli_missing`，流程回落到网页抓取；此时页面壳靠 `thin`
+  如实标注，不宣称原文。
+- 普通文章：`thin=false` 且未命中平台，答复与原行为一致（「已直接抓取原文并摘要」）。
+
+### 教训
+
+「抓到了字」不等于「抓到了内容」。摘要类能力必须同时回答两个问题：**素材来自哪个权威**、
+**这份素材缺什么**。前者只能问平台工具，后者必须写进答复首行，否则模型和用户都会被同一段
+导航文字骗过去。
 
 ---
 

@@ -182,6 +182,70 @@ class TestUrlRead(_AsyncTestCase):
         self.assertIn("city", text)
 
 
+class TestReadUrlInfo(_AsyncTestCase):
+    """URL 摘要用的探测：平台归属由 agent-reach 自己路由，本仓库不维护域名表。"""
+
+    URL = "https://www.bilibili.com/video/BV11EyFzKEWv"
+
+    def test_video_channel_reports_missing_transcript(self) -> None:
+        read = _envelope(channel="bilibili", action="read", backend="bili",
+                         items=[{"title": "视频标题", "text": "一句话简介",
+                                 "url": None, "author": None,
+                                 "published_at": None, "raw": None}])
+        need_login = _envelope(ok=False, channel="bilibili", action="subtitle",
+                               items=[],
+                               error={"code": "NEED_LOGIN",
+                                      "message": "Bilibili is not logged in",
+                                      "hint": "run agent-reach login bilibili"})
+        with patch.object(reach, "read_catalog", new=AsyncMock(return_value=CATALOG)), \
+                patch.object(reach, "_run_cli",
+                             new=AsyncMock(side_effect=[(read, 0, False),
+                                                        (need_login, 1, False)])):
+            info = self.run_async(reach.read_url_info(self.URL))
+        self.assertEqual(info["platform"], "bilibili")
+        self.assertTrue(info["video"])
+        self.assertFalse(info["transcript"])
+        self.assertIn("一句话简介", info["text"])
+        self.assertIn("登录", info["note"])
+        # 提示必须能直接给用户看：不能带内部失败前缀
+        self.assertNotIn(reach.FAIL_PREFIX, info["note"])
+
+    def test_transcript_replaces_description(self) -> None:
+        read = _envelope(channel="bilibili", action="read",
+                         items=[{"title": "视频标题", "text": "一句话简介"}])
+        sub = _envelope(channel="bilibili", action="subtitle", backend="bili",
+                        items=[{"title": "字幕", "text": "00:00:01 大家好"}])
+        with patch.object(reach, "read_catalog", new=AsyncMock(return_value=CATALOG)), \
+                patch.object(reach, "_run_cli",
+                             new=AsyncMock(side_effect=[(read, 0, False),
+                                                        (sub, 0, False)])) as cli:
+            info = self.run_async(reach.read_url_info(self.URL))
+        self.assertTrue(info["transcript"])
+        self.assertIn("大家好", info["text"])
+        self.assertEqual(info["note"], "")
+        self.assertEqual(cli.await_args.args[0][:2], ["bilibili", "subtitle"])
+
+    def test_generic_channel_is_not_a_platform(self) -> None:
+        """未命中具体平台时返回空 platform，让调用方回到普通网页抓取。"""
+        read = _envelope(channel="web", action="read", items=[])
+        with patch.object(reach, "read_catalog", new=AsyncMock(return_value=CATALOG)), \
+                patch.object(reach, "_run_cli",
+                             new=AsyncMock(return_value=(read, 0, False))):
+            info = self.run_async(reach.read_url_info("https://example.com/a"))
+        self.assertEqual(info["platform"], "")
+        self.assertFalse(info["video"])
+
+    def test_cli_missing_is_a_quiet_miss(self) -> None:
+        def _raise(*_a, **_kw):
+            raise reach.AgentReachNotFound("未检测到 agent-reach 命令")
+
+        with patch.object(reach, "_run_cli", _raise):
+            info = self.run_async(reach.read_url_info("https://example.com/a"))
+        self.assertEqual(info["error"], "cli_missing")
+        self.assertEqual(info["platform"], "")
+        self.assertEqual(info["text"], "")
+
+
 class TestCatalogValidation(_AsyncTestCase):
     def test_unknown_channel_lists_available(self) -> None:
         with patch.object(reach, "read_catalog", new=AsyncMock(return_value=CATALOG)):
