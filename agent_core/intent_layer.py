@@ -63,6 +63,11 @@ _INTENT_SCOPE = {
 _EXTERNAL_CAPABLE_INTENTS = frozenset({
     "web_search", "document_qa", "knowledge", "code_qa",
 })
+# 复合意图没有「整体范围」：每个子问题各自有范围，由子任务路由裁决。
+# 若拿整句 scope 改写（2026-12-16「采购文档+深圳天气+私聊梁家存」整句被判
+# external），multi_task 会被压成单个 web_search，三个子问题连同各自该走的
+# 工具（search_drive / search_web / send_dm）一起丢失。
+_COMPOSITE_INTENTS = frozenset({"multi_task"})
 _HEADCOUNT_INTENTS = frozenset({"group_members", "whole_org", "dept_members"})
 
 # 意图 → 工具白名单的唯一映射（原 agent_intent.INTENT_TOOLS 与这里的私有副本已合并）。
@@ -359,7 +364,15 @@ def resolve_intent_decision(
 
     # 外部话题是开放问题：内部统计/查人意图不能拿它去查群聊或通讯录，
     # 统一落到 web_search，交规划器调用 search_web。
-    if scope == "external" and final_intent not in _EXTERNAL_CAPABLE_INTENTS:
+    # 复合意图例外：它的范围由子问题各自裁决，不能被整句 scope 压扁。
+    # 只有真的带了 ≥2 个子任务才算复合；退化成一个子任务时仍按原子问题改写。
+    composite_tasks = [
+        str(t).strip() for t in (slots.get("subtasks") or [])
+        if isinstance(t, str) and str(t).strip()
+    ] if final_intent in _COMPOSITE_INTENTS else []
+    if (scope == "external"
+            and final_intent not in _EXTERNAL_CAPABLE_INTENTS
+            and not (final_intent in _COMPOSITE_INTENTS and len(composite_tasks) >= 2)):
         conflicts.append(f"问题指向外部信息，但 intent={final_intent}")
         final_intent = "web_search"
 

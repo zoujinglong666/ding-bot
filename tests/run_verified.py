@@ -1073,6 +1073,19 @@ def _golden_multi_subquestions_upgrade() -> str:
     return f"intent={d.intent} tasks={len(tasks)}"
 
 
+def _golden_multi_task_external_scope() -> str:
+    """2026-12-16 黄金：多任务里含外部话题，不得把整条消息压成一次 web_search。"""
+    from agent_core.intent_layer import resolve_intent_decision
+
+    question = "先去搜索采购文档然后搜索深圳天气然后再私聊梁家存说下来吃饭快点"
+    raw = {"intent": "multi_task", "source": "llm", "confidence": 0.9,
+           "slots": {"subtasks": ["搜索采购文档", "搜索深圳天气",
+                                  "私聊梁家存说下来吃饭快点"]}}
+    d = resolve_intent_decision(question, raw)
+    tasks = (raw.get("slots") or {}).get("subtasks") or []
+    return f"intent={d.intent} tasks={len(tasks)}"
+
+
 def _golden_low_margin_vector_not_calibrating() -> str:
     """P2 黄金：top1/top2 咬得太近而弃权的向量，不得参与模型置信度校准。"""
     from agent_core import intent_admission, semantic_router
@@ -3902,6 +3915,11 @@ def build_cases() -> list[Case]:
           repro="高置信 speaker_stats 应放行；通知句误召回 group_members 与外部话题应 defer"),
         C("multi_subquestions_upgrade", "多条 sub_questions 升级 multi_task，不漏答第二问",
           "intent=multi_task tasks=2", _golden_multi_subquestions_upgrade, match="eq"),
+        C("multi_task_external_scope",
+          "P0 黄金：多任务里含外部话题不得被压成一次 web_search",
+          "intent=multi_task tasks=3", _golden_multi_task_external_scope, match="eq",
+          repro="2026-12-16「采购文档+深圳天气+私聊梁家存」被 intent_layer 改写 "
+                "multi_task->web_search，三个子问题连同各自工具全部丢失"),
         C("low_margin_vector_not_calibrating", "margin 太小而弃权的向量不参与校准",
           "direct=False after=False", _golden_low_margin_vector_not_calibrating, match="eq"),
         C("deferred_vector_not_calibrating", "被 defer 的向量不再压低模型置信度",

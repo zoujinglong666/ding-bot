@@ -58,7 +58,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 1. **先复现**：用真实事故构造黄金用例写进 `tests/run_verified.py`，跑出失败基线。没有失败用例不动代码。
 2. **定位归属层**：这个 bug 属于哪个阶段（入站 / 意图 / 执行 / 覆盖 / 发送）？只能改那一层。
 3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
-4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 231 例；pytest 958 例）。
+4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 232 例；pytest 963 例）。
 5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
 6. **重启验证**：重启 `reply_bot.py`，确认真实链路生效。
 
@@ -174,6 +174,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 - `reply_bot` 导入时 `load_dotenv(override=True)`：本机 `.env` 会写进测试进程，
   于是「默认行为」断言在整库跑时才失败（2026-12-16 禅道用例）。断言默认值时必须
   `patch.dict("os.environ", {...: ""})` 显式置空，不要依赖进程环境。
+- `trace.intent` 必须与 `[INTENT-GATE]` 是同一个值：模型意图经 `intent_layer` /
+  alias 改写后由 `reply_bot._trace_intent` 回写，改写前的名字另存 `intent_raw`。
+  否则 `request_traces` / `turn.completed` 会把 `web_search` 记成 `multi_task`
+  （2026-12-16 多任务被压成一次联网搜索时，排查被这两条矛盾记录带偏）。
 
 ---
 
@@ -224,6 +228,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   写操作「确认吗」只是模型话术（无状态）  → pending_action.park 挂起 + 契约 requires_confirmation
                                             + 确认后 confirmed=True 重放同一次调用
   私聊/群聊各自判「是不是确认」           → pending_action.ack_kind 唯一解释 + 入口 accepts_reply 放行
+  intent_layer 用整句 scope 改写 multi_task（含外部话题的子句）
+                                        → _COMPOSITE_INTENTS 豁免；范围下沉到 _subtask_routing_intent
+  trace.intent 只记模型原始意图（与 [INTENT-GATE] 不一致）
+                                        → reply_bot._trace_intent 回写最终意图 + intent_raw
 
 待清理（只减不增）：
   已收敛：主链、多任务、图片、批量头像、构建、视频进度/成功/失败 → compose_turn
@@ -278,10 +286,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 ## 7. 验证与交付
 
 ```powershell
-# 单元用例（基线：231 例全 PASS）
+# 单元用例（基线：232 例全 PASS）
 python -X utf8 tests/run_verified.py --kinds unit
 
-# pytest 全量（基线：958 passed）
+# pytest 全量（基线：963 passed）
 python -X utf8 -m pytest tests --ignore=tests/properties -q
 
 # 回合回放 / 差分 / 历史审计（详见 docs/REPLAY.md）

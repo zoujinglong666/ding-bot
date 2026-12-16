@@ -39,6 +39,7 @@
 | 22 | 12-16 | 回放同一问题第二次被判「试了几次还是拿不准」 | 回放器（跨回合缓存） | 见坑 22 |
 | 23 | 12-16 | 禅道用例单独跑绿、整库跑红 | 测试环境泄漏 | 见坑 23 |
 | 24 | 12-16 | 审计只认「回复确认执行」，漏掉事故原话 | 回放审计 | 见坑 24 |
+| 25 | 12-16 12:30 | 多任务里含「天气」，整条消息被压成一次联网搜索 | 意图层范围改写 | 见坑 25 |
 
 ---
 
@@ -1851,6 +1852,68 @@ def is_confirm_ask(answer: str) -> bool:
 审计/评测这类"事后判定"同样受"唯一归属点"约束：判据必须来自产生该文案的**同一个常量**，
 否则改一处文案就静默失效。另外，**从结果侧取证**（用户确认后落空）比从**话术侧猜**
 （这句话是不是在问确认）稳定得多——前者是状态，后者是措辞。
+
+---
+
+## 坑 25：多任务里含「天气」，整条消息被压成一次联网搜索
+
+### 现象
+
+用户原话（trace `t1d1f23b5`，2026-12-16 12:30）：
+
+```
+先去搜索采购文档然后搜索深圳天气然后再私聊梁家存说下来吃饭快点
+```
+
+机器人回了三段：采购文档「需要关键词」、天气「查不到实时」、私聊「你是管理员吗」。
+三个诉求一个也没办成——而提问者就是管理员。
+
+### 日志证据
+
+```text
+[INTENT] source=llm intent=multi_task conf=0.9 plan=3
+         slots={'subtasks':['搜索采购文档','搜索深圳天气','私聊梁家存说下来吃饭快点']}
+[INTENT-LAYER] 'raw_intent':'multi_task','intent':'web_search',
+               'conflicts':['问题指向外部信息，但 intent=multi_task']
+[INTENT] 工具白名单 intent=web_search -> ['run_calculation','search_web']
+[PLAN] 强制联网搜索: 先 索采购文档然后 索深圳天气然后再私聊梁家存说下来吃饭快点
+[TOOL] search_web -> ... 摘要：The sources do not provide specific information about purchasing p
+```
+
+`chat_messages.sender_id` = `DYVHG5mwZNtJFecd8FdkdukUoT9gvKp9A`，与 `.env` 的
+`ADMIN_OPEN_DINGTALK_IDS` 是同一个值，`is_admin=True`。
+
+### 根因（三层，主因只有一处）
+
+1. `agent_core/intent_layer.py:362` 用整句 `scope=external`（来自「深圳天气」一个子句）
+   做改写：`multi_task` 不在 `_EXTERNAL_CAPABLE_INTENTS` 里，被压成 `web_search`。
+2. `maybe_answer_multi_task` 只接受 `intent == "multi_task"`，进不去；工具白名单只剩
+   `search_web`，`search_drive` / `send_dm` 全部消失。
+3. 回答模型在没有 `send_dm` 的情况下自己编了「需要管理员权限」；`web_search` 路径又不跑
+   人员事实门禁（`verify_grounding` 只在 `factual` 时执行），编造的天气细节也照发。
+
+附带一个排查陷阱：`trace.intent` 记的是**改写前**的模型意图，`request_traces` /
+`turn.completed` 写着 `multi_task`，`[INTENT-GATE]` 写着 `web_search`，两条记录互相矛盾。
+
+### 修法
+
+- `_COMPOSITE_INTENTS = frozenset({"multi_task"})`：外部范围改写跳过复合意图。范围由
+  `_subtask_routing_intent` → `classify_intent(task)` → `dispatch_intent` 对每个子问题
+  各自裁决（与「子问题必须走同一套路由」是同一条不变量）。
+- `reply_bot._trace_intent(decision, intent)`：`trace.intent` 记最终执行的意图，改写前的
+  名字另存 `intent_raw`；alias 映射后同步更新，`turn.completed` 不再和门禁日志打架。
+- 黄金用例：`tests/run_verified.py::multi_task_external_scope`、
+  `tests/test_multi_task_external_scope.py`（4 例，含「原子意图仍按外部范围改写」防回归）。
+
+仍待单独评估（本次不做）：`search_web` 返回「有摘要但没有任何结果」时 `evidence_ok`
+仍为 true，非人员事实没有对应的证据门禁；这一层要动证据账本结构，不能顺手加正则。
+
+### 教训
+
+- **「范围」是原子问题的属性，不是整条消息的属性。** 容器意图（`multi_task`）一旦被当成
+  原子意图做改写，子任务连同各自该走的工具一起丢。
+- 管理员判断本身没错，错的是模型在工具被拿走后对权限做无证据断言；修路由比改话术更根本。
+- 同一个事实在日志里必须只有一个版本：trace 记改写前、门禁记改写后，排查时必然被带偏。
 
 ---
 

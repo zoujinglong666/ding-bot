@@ -738,6 +738,20 @@ def _trace_add(key: str, n: int = 1) -> None:
     d[key] = int(d.get(key) or 0) + n
 
 
+def _trace_intent(decision, intent: dict) -> None:
+    """trace.intent 只记「最终执行的意图」，改写前的名字另存 intent_raw。
+
+    事故（2026-12-16）：intent_layer 把 multi_task 改写成 web_search 后，
+    request_traces / turn.completed 仍写着 multi_task，和 [INTENT-GATE] 的
+    web_search 互相矛盾，排查时被两条记录带偏。
+    """
+    final_intent = str((intent or {}).get("intent") or "")
+    raw_intent = str(getattr(decision, "raw_intent", "") or "")
+    if raw_intent and raw_intent != final_intent:
+        _trace_set("intent_raw", raw_intent)
+    _trace_set("intent", final_intent)
+
+
 def _on_model_failover(src: str, dst: str, exc: BaseException) -> None:
     """模型链切换写入 trace，保证「这句是谁答的」可追溯（I3 故障必告）。
 
@@ -7905,6 +7919,8 @@ async def _handle_event_impl(evt: dict, question: str):
         print(f"[INTENT-LAYER] {question[:40]!r}: {decision.as_log_dict()}")
     if decision.intent != decision.raw_intent or decision.route == "legacy":
         intent = decision.apply_to(intent)
+    # trace 只记最终执行的意图；模型原始意图在发生改写时另存 intent_raw。
+    _trace_intent(decision, intent)
     # 阶段 A-2/A-3：可信置信度校准；多候选且不够自信时用选项卡片问用户
     calib = calibrate_intent(intent, route_agreement=route_agreement)
     # 校准分数必须回写：下游 _intent_allowed_tools 读 intent["confidence"]，
@@ -7970,6 +7986,8 @@ async def _handle_event_impl(evt: dict, question: str):
         # 否则查询请求会突然看到 submit_leave/trigger_build 等写工具。
         intent["intent_raw"] = raw_intent
         intent["intent"] = route_intent(raw_intent)
+        # trace.intent 跟着写最终 handler 名，alias 前后不再各记一份。
+        _trace_set("intent", str(intent.get("intent") or ""))
     # 2026-12-08 新增：闲聊域统一入口；吐槽继续走主对话，画像走群聊证据链路。
     if str(intent.get("intent") or "") == "chitchat":
         casual = await maybe_answer_casual_chat(
