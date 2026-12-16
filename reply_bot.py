@@ -338,6 +338,7 @@ from message_delivery import (
     send_action_card, send_reply,
 )
 import dm_entry
+import vision_tools
 import zentao_tools
 from agent_core.turn import Turn, compose_turn, say
 from model_gateway import (
@@ -4377,15 +4378,8 @@ async def describe_inbound_image(evt: dict) -> str | None:
             return None
         with open(tmp, "rb") as f:
             data = f.read()
-        if data.startswith(b"\x89PNG"):
-            mime = "image/png"
-        elif data.startswith(b"\xff\xd8"):
-            mime = "image/jpeg"
-        elif data.startswith(b"GIF8"):
-            mime = "image/gif"
-        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            mime = "image/webp"
-        else:
+        mime = vision_tools.sniff_image_mime(data)
+        if not mime:
             print(f"[IMG-IN] 非图片文件，跳过: {data[:8]!r}")
             return None
         # 保留一份带正确后缀的副本，供后续写操作复用（请假单的图片控件）。
@@ -4401,6 +4395,11 @@ async def describe_inbound_image(evt: dict) -> str | None:
             str(evt.get("conversation_id") or ""), keep,
             str(evt.get("sender_open_dingtalk_id") or ""),
             str(evt.get("sender") or ""))
+        # 图片视觉模型统一走 vision_tools（SenseNova）；未配置/失败时保留旧链路兜底。
+        text = await vision_tools.describe_image(
+            data, mime, _INBOUND_IMAGE_PROMPT, timeout=30)
+        if text:
+            return text
         b64 = b64lib.b64encode(data).decode()
         content = [
             {"type": "text", "text": _INBOUND_IMAGE_PROMPT},

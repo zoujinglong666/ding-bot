@@ -143,6 +143,8 @@ class TestInboundImagePrompt(unittest.TestCase):
                "conversation_id": "cidX"}
         with patch.object(reply_bot, "resolve_full_cid", fake_resolve), \
                 patch.object(reply_bot, "run_dws", fake_run_dws), \
+                patch.object(reply_bot.vision_tools, "describe_image",
+                             AsyncMock(return_value=None)), \
                 patch.object(reply_bot, "_langchain_text", fake_vision), \
                 patch("media_registry.register"):
             text = asyncio.run(reply_bot.describe_inbound_image(evt))

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -84,6 +84,8 @@ class TestInboundImageTempDir(unittest.TestCase):
                "conversation_id": "cidX"}
         with patch.object(rb, "resolve_full_cid", fake_resolve), \
                 patch.object(rb, "run_dws", fake_run_dws), \
+                patch.object(rb.vision_tools, "describe_image",
+                             AsyncMock(return_value=None)), \
                 patch.object(rb, "_langchain_text", fake_vision):
             text = asyncio.run(rb.describe_inbound_image(evt))
 

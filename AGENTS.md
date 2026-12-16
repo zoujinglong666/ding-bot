@@ -146,6 +146,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 覆盖兜底补答 | `agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
 | 模型异常策略 | 分类与话术：`agent_core/pipeline/degrade.py`（`decide_failure` / `error_text` / `failure_text`）；本轮状态：`reply_bot._note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
 | 文本发送（I1 唯一出口） | `agent_core/turn.py` `compose_turn`（polish/notice/send/record 编排）+ `say`；`reply_bot._send_turn_answer`（回合答复）/ `_say`（回合外通知，不写历史）只是注入包装；传输实现 `message_delivery.send_reply` |
+| 图片视觉理解（唯一入口） | `vision_tools.py`（SenseNova OpenAI 兼容；`SENSENOVA_API_KEY`，默认 `sensenova-6.9-flash`）：入站图片与禅道 bug 截图/附件共用 |
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
 | 打卡入口与定时提醒 | `content_semantics.fixed_group_command`（群聊免@固定命令）+ `agent_core/clock_reminder.py`（时刻/宽限/ledger）+ `reply_bot.maybe_handle_clock_command` / `clock_reminder_tick` |

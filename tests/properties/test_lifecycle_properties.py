@@ -230,6 +230,8 @@ class TestTempFileProperties(unittest.TestCase):
                "conversation_id": "cidX"}
         with patch.object(rb, "run_dws", fake_dws), \
                 patch.object(rb, "resolve_full_cid", fake_resolve), \
+                patch.object(rb.vision_tools, "describe_image",
+                             AsyncMock(return_value=None)), \
                 patch.object(rb, "_langchain_text", fake_vision):
             self.assertIsNotNone(asyncio.run(rb.describe_inbound_image(evt)))
         path = seen["path"]

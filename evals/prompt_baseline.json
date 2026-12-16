@@ -46,9 +46,17 @@
       "sha256": "21d23f4582212d4c6eda8a6cb81c098baadda807f68f1600f4083e3dbddcbc79",
       "chars": 102
     },
+    "vision_tools.py:<module>:SYSTEM_PROMPT": {
+      "sha256": "bed43736d1bc1e0788cd1146cdfd041483c1a18d028bb3469ade171a914a045c",
+      "chars": 46
+    },
     "work_chat_tools.py:<module>:JUDGE_SYSTEM": {
       "sha256": "57a9f9dbfd1b6abe7f9fc6ccd63324a7235f1221ee4ba338f5471744d24a5ceb",
       "chars": 450
+    },
+    "zentao_tools.py:<module>:_BUG_IMAGE_PROMPT": {
+      "sha256": "84f3c868fa870c6daef133ef32d7caa28e38957aa9689d2be7ed39d7ecafa4f9",
+      "chars": 119
     }
   }
 }
