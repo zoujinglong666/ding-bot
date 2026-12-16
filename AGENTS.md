@@ -153,6 +153,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
 | 回合回放/差分（P0） | `agent_core/replay/`：`seams.py`（不确定性边界唯一登记表）→ `recorder`/`player` → `runner.replay_turn`（同一 `handle_event`）→ `diff`；`audit` 直接查历史 journal。用法见 `docs/REPLAY.md` |
 | 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
+| 外部平台只读（Agent Reach） | `agent_reach_tools.py`（CLI 定位 `find_agent_reach` / 目录缓存 `read_catalog` / argv 组装 `_build_args` / 错误码 `_format_error`）+ `TOOL_REGISTRY["agent_reach"]`；渠道表只信 `agent-reach channels`；安装/登录/排障见 `docs/AGENT_REACH.md` |
 
 ### 已知陷阱
 
@@ -179,6 +180,9 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   alias 改写后由 `reply_bot._trace_intent` 回写，改写前的名字另存 `intent_raw`。
   否则 `request_traces` / `turn.completed` 会把 `web_search` 记成 `multi_task`
   （2026-12-16 多任务被压成一次联网搜索时，排查被这两条矛盾记录带偏）。
+- 外部平台工具 `agent_reach` 的失败前缀 `外部平台查询失败` 登记在 `tool_evidence._tool_failed`：
+  失败结果不算证据、不缓存；CLI 未安装也必须说「未安装 + 安装命令」，不能顺手改成「没有查到内容」，
+  更不要新增关键词判断来「猜」哪个平台该用它（渠道表只信 `agent-reach channels`）。
 
 ---
 
@@ -254,6 +258,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已收敛：证据块 → compose 前由 tool_evidence 唯一裁决（compose_turn.polish），出站层不再正则截断
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
+  新增（2026-12-16）：外部平台只读工具 agent_reach → `agent_reach_tools.py`（CLI 子进程 + 渠道表现读 +
+          只读白名单 + 失败前缀 `外部平台查询失败` 登记 `_tool_failed`）；安装/登录见 `docs/AGENT_REACH.md`
   已修：工具参数契约 registry.validate_params 剔除未声明参数 + aliases 元数据（required 认别名）
   已迁移：写操作待确认状态机 → agent_core/pending_action.py（StateDict("pending_write")）；
           待迁移：leave_flow 草稿确认 / zentao_flow 两步确认收敛到同一 pending 语义

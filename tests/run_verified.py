@@ -1720,7 +1720,8 @@ def _intent_external_topic_decision() -> str:
     for q, raw in cases:
         d = resolve_intent_decision(q, raw)
         out.append(f"{q}: intent={d.intent} scope={d.scope} route={d.route} "
-                   f"clarify={d.need_clarify} tools={','.join(d.preferred_tools) or '-'}")
+                   f"clarify={d.need_clarify} "
+                   f"tools={','.join(sorted(d.preferred_tools)) or '-'}")
     return " | ".join(out)
 
 
@@ -3888,10 +3889,14 @@ def build_cases() -> list[Case]:
         C("golden_external_topic_route_reason", "P0 黄金：新闻等开放话题必须被向量门禁拦下",
           "accepted=False reason=external_scope_conflict",
           _route_external_topic_reason),
+        # tools 断言改为集合口径（sorted）：2026-12-16 新增 agent_reach（读外部平台
+        # 内容）后 web_search 意图的只读白名单变成两个工具；意图/范围/路由/澄清
+        # 四个断言不变，新增的只是能力。
         C("golden_external_topic_web_search", "P0 黄金：外部范围落到 web_search，不弹人数澄清卡",
           "想看今天的新闻: intent=web_search scope=external route=planner clarify=False "
-          "tools=search_web | **中东冲突**: intent=web_search scope=external route=planner "
-          "clarify=False tools=search_web", _intent_external_topic_decision, match="eq"),
+          "tools=agent_reach,search_web | **中东冲突**: intent=web_search scope=external "
+          "route=planner clarify=False tools=agent_reach,search_web",
+          _intent_external_topic_decision, match="eq"),
         C("golden_headcount_clarify_kept", "P0 黄金：真实人数范围冲突仍给人数澄清",
           "clarify=True q=你是想查本群人数，还是全集团/某个部门人数？",
           _intent_headcount_clarify_kept),

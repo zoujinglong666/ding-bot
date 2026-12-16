@@ -95,6 +95,9 @@ def _tool_failed(obs: str) -> bool:
         "发起请假还差", "请提供审批",
         "未执行", "触发失败", "触发 Jenkins 异常", "还没有配置 Jenkins",
         "记忆写入失败", "长期记忆检索失败", "计算失败",
+        # 外部平台（Agent Reach）失败：子进程缺失/超时/错误码都走同一前缀，
+        # 否则失败结果会被当成证据缓存并让模型编造内容（I3/I4）。
+        "外部平台查询失败",
     ))
 
 
@@ -115,6 +118,7 @@ TOOL_SOURCES = {
     "list_approvals": "钉钉审批", "approval_detail": "钉钉审批",
     "handle_approval": "钉钉审批", "submit_leave": "钉钉审批",
     "run_calculation": "本地代码计算",
+    "agent_reach": "外部平台（Agent Reach）",
 }
 _PERSON_TOOLS = {"user_detail", "search_contact"}
 _KV_LINE_RE = re.compile(

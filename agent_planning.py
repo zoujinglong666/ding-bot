@@ -29,6 +29,8 @@ PLANNER_SYSTEM = (
     "禁止凭记忆直接回答；钉钉内部数据（同事/文档/日程/纪要/群消息）不要用 search_web\n"
     "- 用户要求「网上/联网/百度/谷歌」查某个人时，用 search_web，query 用「姓名 + 公司/职位/资料」关键词；"
     "禁止回答「无法查询个人信息/无法联网」而放弃搜索\n"
+    "- 用户贴小红书/B站/YouTube/GitHub/V2EX/X/Reddit/雪球/招聘等平台链接，或要查这些平台的站内内容："
+    "用 agent_reach（传 url 读链接；或 channel+action+query 站内搜索）。普通网页与新闻仍用 search_web/fetch_url\n"
     "- 用户说「构建/重新构建/跑一下流水线/触发 Jenkins/部署测试环境」：必须用 trigger_build{}，"
     "禁止用 search_web 查 Jenkins，也禁止回答「没有触发构建的接口」；"
     "普通构建使用 test 任务，dev build 和分支合并构建使用已配置的专用任务，结果以 Jenkins 回执为准\n"
@@ -117,6 +119,7 @@ PLANNER_TOOL_HINTS = {
     "read_minutes": '读纪要摘要与行动项；参数 id',
     "read_sheet": '读表格；参数 node、sheet（可选）',
     "search_web": '联网搜索实时/外部信息；参数 query、days（可选）',
+    "agent_reach": '读外部平台（小红书/B站/YouTube/GitHub/V2EX/X/Reddit/雪球/招聘）：传 url=读链接；或 channel+action+query 站内搜索（action 默认 search，如 github search / bilibili search / xiaohongshu search）',
     "gitlab_tree": '列 GitLab test 分支仓库目录；参数 path（默认 src/components）、recursive（1=递归）、max_items（可选）',
     "gitlab_read_file": '读 GitLab test 分支源码文件（带行号）；参数 path、keyword（长文件按关键字抽片段，强烈推荐）、context_lines（可选，默认8）、max_lines（可选）',
     "gitlab_search_code": '在 GitLab test 分支搜索代码；参数 query、path（可选，默认 src，仅限 src/docs）、max_hits（可选）',

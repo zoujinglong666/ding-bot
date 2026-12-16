@@ -271,6 +271,7 @@ from agent_intent import (
 from agent_planning import (
     PLANNER_SYSTEM, PLANNER_TOOL_HINTS,
 )
+from agent_reach_tools import _tool_agent_reach
 from agent_core.casual_chat import (
     CASUAL_MODE_PERSONA, PERSONA_RE, PERSONA_SOURCE_RE,
     detect_casual_mode, persona_target, persona_target_is_group,
@@ -1382,6 +1383,9 @@ def build_messages(chat_id: str, sender: str, question: str,
         '- read_sheet {"node":"表格nodeId或链接","range":"A1:F50"} 读在线表格数据（表格 nodeId 也先用 search_drive 搜）\n'
         '- search_web {"query":"关键词","days":7} 联网搜索实时/外部信息（新闻/天气/股价/汇率/最新动态/百科）；'
         "钉钉内部数据（同事/文档/日程/群消息）不要用它，用对应的钉钉工具\n"
+        '- agent_reach {"url":"链接"} 读外部平台内容（小红书/B站/YouTube/GitHub/V2EX/X/Reddit/雪球）；'
+        '或 {"channel":"github","action":"search","query":"关键词"} 站内搜索；'
+        "普通新闻/百科仍用 search_web\n"
         '- gitlab_search_code {"query":"PlusTable","path":"src/components"} '
         "在 GitLab test 分支搜索源码（默认限 src/，定位公共组件/指令/hook 的真实文件）；"
         '- gitlab_tree {"path":"src/components","recursive":1} 列仓库目录（默认公共组件目录）；'
@@ -1927,10 +1931,31 @@ TOOL_REGISTRY: dict[str, dict] = {
         "cache": lambda a, c: (("web", a["query"].strip().lower(), a.get("days", 0)), 300),
     },
     "fetch_url": {
-        "desc": "直接抓取指定公开 URL 的网页正文，用于总结文章或按原文回答其中问题；失败时再改用 search_web",
+        "desc": ("直接抓取指定公开 URL 的网页正文，用于总结文章或按原文回答其中问题；"
+                 "小红书/B站/YouTube/X/Reddit 等平台链接改用 agent_reach；"
+                 "失败时再改用 search_web"),
         "params": {"url": {"required": True, "type": "str"}},
         "run": _tool_fetch_url,
         "cache": lambda a, c: (("url", str(a.get("url") or "").strip()), 600),
+    },
+    "agent_reach": {
+        "desc": ("读外部平台内容（小红书/B站/YouTube/GitHub/V2EX/X/Reddit/雪球/招聘）："
+                 "传 url 读链接，或 channel+action+query 站内搜索"),
+        "params": {"channel": {"required": False, "type": "str"},
+                   "action": {"required": False, "type": "str"},
+                   "query": {"required": False, "type": "str",
+                             "aliases": ("q", "keyword")},
+                   "url": {"required": False, "type": "str"},
+                   "limit": {"required": False, "type": "int"},
+                   "backend": {"required": False, "type": "str"}},
+        "run": _tool_agent_reach,
+        "cache": lambda a, c: ((
+            "reach",
+            str(a.get("channel") or "").strip().lower(),
+            str(a.get("action") or "").strip().lower(),
+            str(a.get("query") or a.get("url") or "").strip().lower(),
+            a.get("limit"), str(a.get("backend") or ""),
+        ), 180),
     },
     "gitlab_tree": {
         "desc": "列 GitLab test 分支仓库目录/文件（默认 src/components，查公共组件先用它）",
