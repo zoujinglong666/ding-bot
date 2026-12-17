@@ -88,7 +88,7 @@ class PlanArtifact:
 
 
 def artifact_from(step: int, obs: str, struct: dict | None) -> PlanArtifact:
-    from tool_evidence import _extract_artifacts
+    from app.tools.tool_evidence import _extract_artifacts
 
     fields = _extract_artifacts(str(obs or ""), struct)
     return PlanArtifact(step=int(step), fields=dict(fields),

@@ -18,9 +18,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import dm_entry  # noqa: E402
-import message_delivery  # noqa: E402
-import reply_bot as rb  # noqa: E402
+from app.runtime import dm_entry  # noqa: E402
+from app.runtime import message_delivery  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
 
 DM_CID = "cid-self-chat-test"
 GROUP_CID = "cid-group-test"
@@ -127,7 +127,7 @@ class TestDirectStreamRouting(unittest.TestCase):
         self.assertFalse(rb.is_dm_self_check("ping 一下张三"))
 
     def test_photo_supplement_needs_a_draft(self) -> None:
-        import leave_flow
+        from app.flows import leave_flow
         leave_flow._DRAFTS.clear()
         evt = _event("[图片](mediaId=xyz)", "msg-4")
         queue = asyncio.Queue()

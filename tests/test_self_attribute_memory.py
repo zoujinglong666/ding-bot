@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 
 PROFILE = "姓名：邹京龙\n部门：前端组\n职位：前端工程师\n"
 

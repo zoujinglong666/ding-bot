@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import media_tools  # noqa: E402
-import model_gateway  # noqa: E402
-import reply_bot as rb  # noqa: E402
+from app.tools import media_tools  # noqa: E402
+from app.integrations import model_gateway  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
 
 
 class TestImageProviderSenseNova(unittest.TestCase):

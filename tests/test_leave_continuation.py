@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import leave_flow  # noqa: E402
-import reply_bot  # noqa: E402
+from app.flows import leave_flow  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 
 CTX = {"chat_id": "cid-9", "sender": "赖福彬", "sender_id": "u-9"}
 
@@ -32,7 +32,7 @@ class TestLeaveContinuation(unittest.TestCase):
         leave_flow._DEFAULTS_FILE = os.path.join(self.tmp, "defaults.json")
         leave_flow._DEFAULTS = None
         leave_flow._DRAFTS.clear()
-        import media_registry
+        from app.tools import media_registry
         media_registry.clear()
         self.calls: list[dict] = []
 
@@ -49,7 +49,7 @@ class TestLeaveContinuation(unittest.TestCase):
         leave_flow._DEFAULTS_FILE = self._old
         leave_flow._DEFAULTS = None
         leave_flow._DRAFTS.clear()
-        import media_registry
+        from app.tools import media_registry
         media_registry.clear()
 
     def _ask(self, text: str):
@@ -110,7 +110,7 @@ class TestLeaveContinuation(unittest.TestCase):
         self.assertEqual(self.calls[0]["agent"], "陈潘")
 
     def test_photo_only_attaches_to_plan(self) -> None:
-        import media_registry
+        from app.tools import media_registry
         img = os.path.join(self.tmp, "sick.jpg")
         with open(img, "wb") as fh:
             fh.write(b"\xff\xd8\xff" + b"0" * 64)

@@ -196,7 +196,7 @@ def parse_intent_contract(raw: dict[str, Any], question: str = "") -> IntentCont
     except (TypeError, ValueError):
         confidence = 0.0
     # 延迟导入：agent_intent 在模块加载时导入本模块，函数运行时再回引其归一化助手
-    from agent_intent import _normalize_plan, _normalize_sub_questions
+    from app.intent.agent_intent import _normalize_plan, _normalize_sub_questions
     from app.agent_core.intent_layer import _question_explicit_scope
 
     scope = _question_explicit_scope(question) or str(data.get("scope") or "").strip()[:40]

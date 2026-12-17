@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import codebuddy_tools  # noqa: E402
-import reply_bot  # noqa: E402
-import vision_tools  # noqa: E402
-import zentao_flow  # noqa: E402
-import zentao_tools  # noqa: E402
+from app.tools import codebuddy_tools  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
+from app.tools import vision_tools  # noqa: E402
+from app.flows import zentao_flow  # noqa: E402
+from app.tools import zentao_tools  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 200
 BUG_URL = "https://zentao.dev.ctonetech.net/bug-view-7734.html"
@@ -305,7 +305,7 @@ class TestInboundImageUsesvisionTools(unittest.TestCase):
                 patch.object(reply_bot, "_langchain_text",
                              AsyncMock(side_effect=AssertionError("不应走旧链路"))) \
                 as legacy, \
-                patch("media_registry.register"):
+                patch("app.tools.media_registry.register"):
             text = asyncio.run(reply_bot.describe_inbound_image(evt))
 
         self.assertIn("请假类型", text or "")

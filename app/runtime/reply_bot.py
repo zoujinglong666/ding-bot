@@ -1670,17 +1670,17 @@ async def _tool_memory_save(args: dict, ctx: dict) -> str:
         except Exception as e:
             print(f"[MEMORY] 直接生效失败: {e}")
             return (f"记忆已提交（id={cid}），但直接生效失败：{e}；"
-                    f"可执行 python memory_cli.py approve {cid} 手动生效")
+                    f"可执行 python -m app.memory.memory_cli approve {cid} 手动生效")
         if not ok:
             return (f"记忆已提交（id={cid}），但直接生效失败：{msg}；"
-                    f"可执行 python memory_cli.py approve {cid} 手动生效")
+                    f"可执行 python -m app.memory.memory_cli approve {cid} 手动生效")
         print(f"[MEMORY] 管理员直接生效 cid={cid} kind={kind} topic={topic[:20]} -> {msg}")
         return f"已直接生效为长期记忆（id={cid}，kind={kind}）：{msg}"
     print(f"[MEMORY] 候选 {cid} {'新建' if created else '已存在'} kind={kind} topic={topic[:20]}")
     if not created:
         return f"这条记忆已在待审核队列（id={cid}），无需重复提交。"
     return (f"已记为待审核记忆（id={cid}，kind={kind}）。审核通过后才会生效，"
-            f"管理员可执行：python memory_cli.py approve {cid}")
+            f"管理员可执行：python -m app.memory.memory_cli approve {cid}")
 
 
 @TOOL_HANDLERS.register("memory_search")

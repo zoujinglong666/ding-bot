@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 from app.agent_core import dreaming  # noqa: E402
 from app.agent_core.dreaming import dream  # noqa: E402
 from app.agent_core.memory_router import MemoryRouter  # noqa: E402
-from memory_store import MemoryStore  # noqa: E402
+from app.memory.memory_store import MemoryStore  # noqa: E402
 
 
 class _TempStore:

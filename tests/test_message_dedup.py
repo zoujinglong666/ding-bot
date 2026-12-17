@@ -3,7 +3,7 @@
 import unittest
 from collections import deque
 
-import reply_bot
+from app.runtime import reply_bot
 
 
 class MessageDedupTest(unittest.TestCase):

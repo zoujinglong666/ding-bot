@@ -26,11 +26,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import agent_intent  # noqa: E402
-import chat_tools  # noqa: E402
-import gitlab_merge_cli  # noqa: E402
-import gitlab_tools  # noqa: E402
-import reply_bot  # noqa: E402
+from app.intent import agent_intent  # noqa: E402
+from app.tools import chat_tools  # noqa: E402
+from app.integrations import gitlab_merge_cli  # noqa: E402
+from app.tools import gitlab_tools  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 from app.agent_core import code_sandbox, confidence, embeddings, log_store, semantic_router  # noqa: E402
 from app.agent_core.content_semantics import analyze_content  # noqa: E402
 from app.agent_core.delivery import render as agent_core_render  # noqa: E402
@@ -154,7 +154,7 @@ def _clock_group_bare_actual() -> str:
 
 def _dm_quote_actual() -> str:
     """私聊引用消息：被引用原文必须进入 question（与群聊同一口径）。"""
-    import dm_entry
+    from app.runtime import dm_entry
 
     dm_entry.clear()
     dm_entry.register("cid-dm-quote", "oid-admin")
@@ -185,7 +185,7 @@ def _dm_quote_actual() -> str:
 
 def _quote_not_request_actual() -> str:
     """引用原文只是上下文：不参与子问题切分、不变成剩余子句。"""
-    import agent_intent
+    from app.intent import agent_intent
 
     question = ("[引用@陈潘] 需求评审还有提测以及上线都要在周五之前完成\n"
                 "帮我查一下今天谁发言最多")
@@ -238,7 +238,7 @@ def _pending_write_flow_actual() -> str:
     async def fake_resolve(name, _ctx):
         return name
 
-    import dm_entry
+    from app.runtime import dm_entry
 
     async def go():
         ask, struct = await reply_bot._run_tool_impl(
@@ -1056,7 +1056,7 @@ def _admission_gate_matrix() -> str:
 
 def _golden_multi_subquestions_upgrade() -> str:
     """P2 黄金：模型拆出多条 sub_questions 时升级 multi_task，不漏答第二问。"""
-    import agent_intent
+    from app.intent import agent_intent
     from app.agent_core.intent_layer import resolve_intent_decision
 
     question = "群里有几个机器人？根据他们的名字猜一下他们的性别和用途"
@@ -1193,7 +1193,7 @@ def _vector_low_sample_not_certain() -> str:
 
 def _abstain_source_states() -> str:
     """P0 黄金：模型失败与真没听懂必须是两个一等状态，且异常说明不重复。"""
-    from agent_intent import (ABSTAIN_CLARIFY, ABSTAIN_MODEL_ERROR,
+    from app.intent.agent_intent import (ABSTAIN_CLARIFY, ABSTAIN_MODEL_ERROR,
                               ABSTAIN_UNRECOGNIZED, mark_abstain)
     model = mark_abstain(
         {"intent": "general", "source": "rule-fallback", "confidence": 0.5},
@@ -1311,7 +1311,7 @@ def _rate_limit_daily_reset() -> str:
 
 def _gateway_single_model() -> str:
     """单一模型网关：GLM-4.7-Flash + 智谱 OpenAI 兼容端点，且不再有备用 provider。"""
-    import model_gateway
+    from app.integrations import model_gateway
 
     has_backup = any(hasattr(model_gateway, name) for name in
                      ("backup_model", "backup_is_cooling", "_cool_backup"))
@@ -1324,8 +1324,8 @@ def _gateway_single_model() -> str:
 def _gateway_intent_model() -> str:
     """意图识别走独立小模型（默认 Qwen3-8B），与主对话模型解耦且可 env 覆盖。"""
     import os
-    import model_gateway
-    import reply_bot
+    from app.integrations import model_gateway
+    from app.runtime import reply_bot
 
     saved = os.environ.get("INTENT_MODEL")
     saved_multi = os.environ.get("INTENT_MODELS")
@@ -1357,7 +1357,7 @@ def _gateway_model_failover() -> str:
     """模型链：报错与超时都切下一个、可配任意多个、切换必须可观测。"""
     import asyncio
     import os
-    import model_gateway as mg
+    from app.integrations import model_gateway as mg
 
     calls: list[str] = []
     events: list[str] = []
@@ -1425,8 +1425,8 @@ def _intent_failover_no_abstain() -> str:
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    import model_gateway as mg
-    import reply_bot as rb
+    from app.integrations import model_gateway as mg
+    from app.runtime import reply_bot as rb
 
     calls: list[str] = []
     payload = ('{"intent":"speaker_stats","confidence":0.95,"evidence":'
@@ -1470,7 +1470,7 @@ def _intent_failover_no_abstain() -> str:
 
 def _intent_prompt_compact_contract() -> str:
     """压缩后的意图提示词必须保住关键规则，且仍允许稀疏 JSON 输出。"""
-    import agent_intent as ai
+    from app.intent import agent_intent as ai
 
     prompt = ai.INTENT_SYSTEM_PROMPT
     required = (
@@ -1509,8 +1509,8 @@ def _jenkins_no_false_queue_timeout() -> str:
     import asyncio
     from unittest.mock import patch
 
-    import message_delivery
-    import pipeline_service as ps
+    from app.runtime import message_delivery
+    from app.runtime import pipeline_service as ps
 
     async def no_sleep(_):
         return None
@@ -1558,7 +1558,7 @@ def _replay_harness_contract() -> str:
     import asyncio
     import json
 
-    import dm_entry
+    from app.runtime import dm_entry
     from app.agent_core.replay import cassette as cassette_mod
     from app.agent_core.replay import runner
 
@@ -1635,7 +1635,7 @@ def _p1_replay_equivalence() -> str:
 
 def _daily_report_filters_merges() -> str:
     """日报只统计实质性提交：分支合并记录不得进入条目与计数。"""
-    import pipeline_service as ps
+    from app.runtime import pipeline_service as ps
 
     def commit(title: str, author: str, short: str) -> dict:
         return {"title": title, "author_name": author, "short_id": short,
@@ -1660,7 +1660,7 @@ def _daily_report_filters_merges() -> str:
 def _gateway_thinking_body() -> str:
     """思考链开关：非标准参数必须走 extra_body，且必须显式关闭（保延迟与预算）。"""
     import os
-    import model_gateway
+    from app.integrations import model_gateway
 
     old = os.environ.get("LLM_THINKING")
     try:
@@ -1852,7 +1852,7 @@ def _ip12_link_pattern_not_definition() -> str:
 
 def _count_speakers_day_offset() -> str:
     """回归：统计日期必须按问题原文，「昨天」不得算成今天。"""
-    from chat_tools import _day_offset_from_text
+    from app.tools.chat_tools import _day_offset_from_text
 
     bad = []
     for q, want in (("昨天谁发言最多", -1), ("今天谁发言最多", 0),
@@ -1999,7 +1999,7 @@ def _log_store_async() -> str:
 
 def _timeout_no_duplicate() -> str:
     """回归：超时兜底不得在已发出回复后再发一条。"""
-    import message_delivery
+    from app.runtime import message_delivery
 
     message_delivery._SCOPE_SENT.clear()
     empty = message_delivery.scope_has_sent("t-empty")
@@ -2116,7 +2116,7 @@ def _intent_warm_prefix() -> str:
     import asyncio
     from unittest.mock import AsyncMock, patch
 
-    import reply_bot
+    from app.runtime import reply_bot
 
     captured = {}
 
@@ -2175,7 +2175,7 @@ def _golden_abstain_chat_profile() -> str:
 
 def _d_chat_evidence_need_matrix() -> str:
     """D 类黄金：总结/按群发言创作必须走原文取证，纯计数仍走统计快路径。"""
-    from tool_evidence import chat_evidence_need
+    from app.tools.tool_evidence import chat_evidence_need
 
     names = ["邹京龙", "赖福彬", "陈潘", "CharlesPan（陈潘）"]
     cases = [
@@ -2400,7 +2400,7 @@ def _golden_multi_task_grouping() -> str:
 
 def _golden_leave_draft_persisted() -> str:
     """P2 黄金：请假草稿落跨轮状态库，另一实例可见（重启不丢）。"""
-    import leave_flow
+    from app.flows import leave_flow
     from app.agent_core.turn_state import StateDict
 
     key = "cid-golden|oid-golden"
@@ -2414,7 +2414,7 @@ def _golden_leave_draft_persisted() -> str:
 def _golden_mention_all_message() -> str:
     """P2 黄金：艾特全群构造的文本含所有群成员@名，且经出站转真at覆盖全员。"""
     from app.agent_core.bot_identity import resolve_at_mentions
-    from reply_bot import _mention_all_text
+    from app.runtime.reply_bot import _mention_all_text
 
     members = [
         {"name": "Carter（邹京龙）", "nick": "邹京龙", "openDingtalkId": "OID-ZOU"},
@@ -2446,9 +2446,9 @@ def _golden_outbound_real_at() -> str:
 
 def _golden_evidence_stripped_before_compose() -> str:
     """P2 黄金：证据块在 compose 前由 tool_evidence 唯一裁决，不是出站正则截断。"""
-    import message_delivery
+    from app.runtime import message_delivery
     from app.agent_core.turn import Turn, compose_turn
-    from tool_evidence import _enforce_chat_evidence
+    from app.tools.tool_evidence import _enforce_chat_evidence
 
     raw = ("邹哥，两场会都记着呢 📅\n\n【消息原文】\n"
            "- 时间: 2026-12-12 16:31:30｜发言人：智能小助手｜原文：查邹京龙的日程，我这边查不到。")
@@ -2473,7 +2473,7 @@ def _golden_evidence_stripped_before_compose() -> str:
 
 def _golden_rag_summary_uses_all_messages() -> str:
     """P2 黄金：总结类问题不能按问题里的抽象词硬过滤，否则只剩提问者那一句。"""
-    import chat_tools
+    from app.tools import chat_tools
 
     msgs = [
         {"messageId": "m1", "text": "今天讨论了排期和接口'", "sender": "赖福彬", "createdAt": "2026-12-12 10:00:00"},
@@ -2506,7 +2506,7 @@ def _golden_v2_task_store_unified() -> str:
     """P2 黄金：TaskStore 迁到统一 StateDict 后行为等价，且跨实例可见。"""
     import os
     import tempfile
-    import v2_task_state
+    from app.flows import v2_task_state
 
     with tempfile.TemporaryDirectory() as td:
         db = os.path.join(td, "turn_state.sqlite")
@@ -2552,7 +2552,7 @@ def _golden_memory_recall_scores_all() -> str:
     """P2 黄金：记忆召回先全量打分再截断，老的高相关条目不能被 LIMIT 200 漏掉。"""
     import os
     import tempfile
-    from memory_store import MemoryStore
+    from app.memory.memory_store import MemoryStore
 
     with tempfile.TemporaryDirectory() as td:
         store = MemoryStore(os.path.join(td, "memory.sqlite"))
@@ -2583,7 +2583,7 @@ def _golden_memory_hybrid_recall_p0() -> str:
     import tempfile
     from unittest.mock import patch
     from app.agent_core import embeddings
-    from memory_store import MemoryStore
+    from app.memory.memory_store import MemoryStore
 
     def approve(store, ns: str, topic: str, content: str) -> None:
         cid, _ = store.save_candidate(ns, "Fact", topic, content, anchor=content)
@@ -2652,7 +2652,7 @@ def _golden_memory_temporal_recency() -> str:
     import tempfile
     import time
     from unittest.mock import patch
-    from memory_store import MemoryStore
+    from app.memory.memory_store import MemoryStore
 
     def approve(store, ns: str, topic: str, content: str) -> None:
         cid, _ = store.save_candidate(ns, "Fact", topic, content, anchor=content)
@@ -2691,8 +2691,8 @@ def _golden_memory_add_uses_guard() -> str:
     """P2 黄金：所有写入路径都经过 store 层唯一门禁（不再由调用方各自判断）。"""
     import os
     import tempfile
-    import memory_cli
-    import memory_store
+    from app.memory import memory_cli
+    from app.memory import memory_store
 
     calls: list[tuple] = []
     from app.agent_core.memory_guard import MemoryGuardResult
@@ -2721,7 +2721,7 @@ def _golden_memory_write_guard_at_store() -> str:
     """P2 黄金：未锚定的 Fact 在 store 层就被拒，approve 同样过门禁。"""
     import os
     import tempfile
-    from memory_store import MemoryStore, MemoryGuardError
+    from app.memory.memory_store import MemoryStore, MemoryGuardError
 
     with tempfile.TemporaryDirectory() as td:
         store = MemoryStore(os.path.join(td, "memory.sqlite"))
@@ -2806,7 +2806,7 @@ def _golden_chat_evidence_actionable_no_target() -> str:
     intent = {"intent": "knowledge", "slots": {}, "plan": []}
     q = "你还记得群里哪位成员谁吃过鱼吗"
     actionable = reply_bot._intent_actionable(intent, q)
-    from tool_evidence import chat_evidence_need
+    from app.tools.tool_evidence import chat_evidence_need
     need = chat_evidence_need(q, intent)
     return f"mode={need.mode} target={need.target!r} actionable={actionable}"
 
@@ -2848,7 +2848,7 @@ def _golden_plan_typed_artifact() -> str:
 
 def _golden_unknown_tool_params_dropped() -> str:
     """P2 黄金：参数契约唯一归属点剔除未声明参数，模型幻觉不流进工具。"""
-    import reply_bot
+    from app.runtime import reply_bot
     from app.agent_core.tools.registry import ToolRegistry
     from app.agent_core.planning import plan as plan_mod
 
@@ -2957,7 +2957,7 @@ def _golden_proactive_query_uses_raw() -> str:
 def _golden_contract_gate_all_intents() -> str:
     """P1 黄金：typed contract 的门禁对所有意图生效，不再只影子观察少数意图。"""
     from app.agent_core.intent_contract import decide_gate
-    from agent_intent import ALLOWED_INTENTS
+    from app.intent.agent_intent import ALLOWED_INTENTS
 
     gate = decide_gate({"intent": "action", "mode": "clarify",
                         "missingSlots": ["target"], "confidence": 0.9})
@@ -3397,7 +3397,7 @@ def _golden_multi_task_history_only_on_send() -> str:
 def _golden_leave_defaults_path() -> str:
     """P0 黄金：请假默认值文件必须走 state_paths，测试不得写生产根目录。"""
     from pathlib import Path as _Path
-    import leave_flow
+    from app.flows import leave_flow
     from app.agent_core.state_paths import state_dir
 
     ok = _Path(leave_flow._DEFAULTS_FILE).parent == state_dir()
@@ -3548,7 +3548,7 @@ def _trusted_source_matrix() -> str:
     """三处来源判定必须统一（fast_path / semantic / agent_intent）。"""
     from app.agent_core.intent_source import is_trusted_source
     from app.agent_core.semantic import resolve_semantic
-    import agent_intent
+    from app.intent import agent_intent
 
     want = {"llm": True, "llm-fallback": True, "vector": True, "vector-x": True,
             "rule-fallback": False, "rate-limit": False, "rule-prior": False,

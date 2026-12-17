@@ -88,7 +88,7 @@ def _clip(text: str, limit: int = 200) -> str:
 def _is_direct(rec: dict) -> bool:
     """这条挂起动作发生在管理员私聊控制台里吗？群里不复述私聊的收件人与正文。"""
     try:
-        import dm_entry
+        from app.runtime import dm_entry
         return dm_entry.is_direct(str((rec or {}).get("chat_id") or ""))
     except Exception:
         return False
@@ -225,7 +225,7 @@ def accepts_bare_reply(chat_id: str, sender_id: str, sender: str, text: str) -> 
     if not has_live(chat_id, sender_id, sender):
         return False
     try:
-        from agent_intent import strip_quoted
+        from app.intent.agent_intent import strip_quoted
         ask = strip_quoted(text)
     except Exception:
         ask = text

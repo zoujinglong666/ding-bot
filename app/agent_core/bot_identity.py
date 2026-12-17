@@ -143,7 +143,7 @@ def bot_names_from_roster(bots: Any, users: Any = None) -> set[str]:
             if value:
                 names.add(str(value).strip())
     try:
-        from group_config import ROBOT_NAMES
+        from app.config.group_config import ROBOT_NAMES
         for value in (ROBOT_NAMES or []):
             if value:
                 names.add(str(value).strip())

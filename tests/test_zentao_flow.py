@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import codebuddy_tools  # noqa: E402
-import zentao_flow  # noqa: E402
-import zentao_tools  # noqa: E402
+from app.tools import codebuddy_tools  # noqa: E402
+from app.flows import zentao_flow  # noqa: E402
+from app.tools import zentao_tools  # noqa: E402
 
 BUG = {"id": "7734", "url": "https://zentao.dev.ctonetech.net/bug-view-7734.html",
        "title": "登录页偶发 500", "fields": {"严重程度": "严重", "状态": "激活"},
@@ -36,7 +36,7 @@ class TestBudgetInvariant(unittest.TestCase):
             "import os;"
             "from dotenv import load_dotenv;"
             "load_dotenv(override=True);"
-            "import reply_bot;"
+            "from app.runtime import reply_bot;"
             "print(reply_bot.HANDLE_TIMEOUT)"
         )
         env = os.environ.copy()
@@ -60,7 +60,7 @@ class TestDmEvidenceGate(unittest.TestCase):
 
     def test_clarify_answer_not_blocked_by_gate(self) -> None:
         """没发私聊、模型回的是澄清/查人时，门禁不误伤（放行原答复）。"""
-        import tool_evidence
+        from app.tools import tool_evidence
         obs = [{"tool": "search_contact", "result": "查到梁家存"}]
         clarify = "您是想查梁家存的加班记录，还是让我直接联系他确认？"
         out = tool_evidence._enforce_dm_privacy(clarify, obs)
@@ -78,7 +78,7 @@ class TestDmEvidenceGate(unittest.TestCase):
         self.assertIn("send_dm", INTENT_TOOLS["action"])
 
     def test_fabricated_success_without_evidence_is_blocked(self) -> None:
-        import tool_evidence
+        from app.tools import tool_evidence
         obs = [{"tool": "search_contact", "result": "查到梁家存"},
                {"tool": "search_chat", "result": "最近消息"}]
         out = tool_evidence._enforce_dm_privacy("已私聊发送成功。", obs)
@@ -86,13 +86,13 @@ class TestDmEvidenceGate(unittest.TestCase):
         self.assertIn("没有发送", out)  # 明确告知未发送
 
     def test_real_send_dm_success_keeps_receipt(self) -> None:
-        import tool_evidence
+        from app.tools import tool_evidence
         obs = [{"tool": "send_dm", "result": "已私聊发送成功"}]
         out = tool_evidence._enforce_dm_privacy("任何正文都不该复述", obs)
         self.assertEqual(out, "已私聊发送成功。")
 
     def test_mixed_answer_with_fabricated_success_is_cleaned(self) -> None:
-        import tool_evidence
+        from app.tools import tool_evidence
         obs = [{"tool": "search_contact", "result": "查到梁家存"}]
         out = tool_evidence._enforce_dm_privacy(
             "我先查了一下。已私聊发送成功。", obs)

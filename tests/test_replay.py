@@ -103,7 +103,7 @@ class RecorderTest(unittest.TestCase):
     """recorder 只包边界函数：调用一次记一条，卸载后恢复原函数。"""
 
     def test_model_seam_recorded_and_restored(self):
-        import model_gateway
+        from app.integrations import model_gateway
 
         original = model_gateway._Completions.create
 
@@ -130,7 +130,7 @@ class RecorderTest(unittest.TestCase):
             model_gateway._Completions.create = original
 
     def test_send_seam_records_text_and_chat(self):
-        import reply_bot
+        from app.runtime import reply_bot
 
         original = reply_bot.send_reply
 
@@ -153,7 +153,7 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(sends[0].request["chat_id"], "cid-x")
 
     def test_tool_seam_records_structured_result(self):
-        import reply_bot
+        from app.runtime import reply_bot
 
         original = reply_bot._run_tool_impl
 
@@ -181,7 +181,7 @@ class ReplayTurnTest(unittest.TestCase):
     """同一份录音重放两遍：发送内容与条数必须完全一致。"""
 
     def setUp(self):
-        import dm_entry
+        from app.runtime import dm_entry
         dm_entry.register("cid-replay-1", "u-replay")
 
     def test_single_send_and_deterministic(self):
@@ -196,7 +196,7 @@ class ReplayTurnTest(unittest.TestCase):
         self.assertEqual(first.error, "")
 
     def test_seams_are_restored_after_replay(self):
-        import reply_bot
+        from app.runtime import reply_bot
         original = reply_bot.send_reply
         cas = _synthetic_cassette()
         asyncio.run(runner.replay_turn(cas, cas.turns()[0]))
@@ -234,7 +234,7 @@ class ReplayTurnTest(unittest.TestCase):
         「模型调用失败（RuntimeError）」，与用户当时看到的「模型连接中断」不一致，
         还会污染下一轮 history，让回放自己漂移。
         """
-        import model_gateway
+        from app.integrations import model_gateway
 
         cas = cassette.Cassette()
         cas.add("model",
@@ -264,12 +264,12 @@ class RecordThenReplayTest(unittest.TestCase):
     """端到端：先录一条真实回合（假网关），再用录音回放，产出必须一致。"""
 
     def setUp(self):
-        import dm_entry
+        from app.runtime import dm_entry
         dm_entry.register("cid-replay-2", "u-replay-2")
 
     def test_recorded_turn_replays_identically(self):
-        import model_gateway
-        import reply_bot
+        from app.integrations import model_gateway
+        from app.runtime import reply_bot
 
         original_create = model_gateway._Completions.create
         original_send = reply_bot.send_reply

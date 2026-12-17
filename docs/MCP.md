@@ -40,7 +40,7 @@
 
 1. 在 `.env` 的 `MCP_SERVERS` 数组里加一项：`name` + `url`（远程）或
    `command/args`（本地 stdio）+ `allow_tools` 只读白名单。
-2. 重启 `reply_bot.py`，`load_servers()` 启动时读取。
+2. 重启 `app.runtime.reply_bot`（`python -X utf8 -u -m app.runtime.reply_bot`），`load_servers()` 启动时读取。
 3. 群里让模型先「用 mcp 查一下 xxx」，传错 tool 会返回可用工具清单。
 
 ## 已知边界

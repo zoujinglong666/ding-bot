@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import directory_tools as dt  # noqa: E402
-import message_delivery as md  # noqa: E402
-import reply_bot as rb  # noqa: E402
+from app.tools import directory_tools as dt  # noqa: E402
+from app.runtime import message_delivery as md  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
 from app.agent_core import web_fetch as wf  # noqa: E402
 
 

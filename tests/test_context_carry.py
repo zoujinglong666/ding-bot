@@ -11,9 +11,9 @@ import re
 import unittest
 from unittest.mock import patch
 
-import agent_intent
-import dm_entry
-import reply_bot
+from app.intent import agent_intent
+from app.runtime import dm_entry
+from app.runtime import reply_bot
 from app.agent_core.fast_path import model_allows_fast_path
 from app.agent_core.intent_layer import resolve_intent_decision
 
@@ -103,13 +103,13 @@ class BuildLogQuestionBoundaryTest(unittest.TestCase):
     """构建日志问法必须够具体：短应答句不能被判成「看构建日志」。"""
 
     def test_acknowledgements_are_not_build_log_questions(self):
-        import pipeline_service
+        from app.runtime import pipeline_service
 
         for q in ("确认", "执行", "确定", "收到", "好的"):
             self.assertFalse(pipeline_service._is_log_question(q), q)
 
     def test_real_log_questions_still_hit(self):
-        import pipeline_service
+        from app.runtime import pipeline_service
 
         for q in ("看下构建日志", "昨天那次构建怎么挂的", "帮我看下 jenkins 控制台"):
             self.assertTrue(pipeline_service._is_log_question(q), q)

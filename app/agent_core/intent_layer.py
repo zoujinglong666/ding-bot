@@ -250,7 +250,7 @@ def role_count_repair(question: str, intent: dict | None) -> dict | None:
     if label not in {"whole_org", "general", "dept_members", "group_members"}:
         return None
     try:
-        from agent_intent import _extract_role_count_query
+        from app.intent.agent_intent import _extract_role_count_query
         role, gender = _extract_role_count_query(question or "")
     except Exception:
         return None
@@ -273,7 +273,7 @@ def self_role_handoff(question: str, intent: str, slots: dict) -> tuple[str, dic
         return intent, {}, ()
     try:
         from app.agent_core.planning.plan import mentions_self_dept
-        from agent_intent import _fallback_multi_tasks
+        from app.intent.agent_intent import _fallback_multi_tasks
     except Exception:
         return intent, {}, ()
     if (not mentions_self_dept(question)

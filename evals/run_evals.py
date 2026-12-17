@@ -45,13 +45,13 @@ def _predict_vector(q: str) -> tuple[str | None, dict]:
 
 
 def _predict_rule(q: str) -> tuple[str | None, dict]:
-    from agent_intent import classify_intent
+    from app.intent.agent_intent import classify_intent
     d = classify_intent(q)
     return str(d.get("intent") or ""), d
 
 
 def _predict_llm(q: str) -> tuple[str | None, dict]:
-    import reply_bot
+    from app.runtime import reply_bot
     d = asyncio.run(reply_bot.classify_intent_llm(
         q, "评测", "eval-oid", deadline=time.time() + 60))
     return str(d.get("intent") or ""), d

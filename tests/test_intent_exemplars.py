@@ -18,7 +18,7 @@ from app.agent_core.intent_exemplars import (  # noqa: E402
     INTENT_EXEMPLARS, INTENT_HINTS, ambiguous_intents, format_exemplars,
     retrieve_examples,
 )
-from agent_intent import ALLOWED_INTENTS  # noqa: E402
+from app.intent.agent_intent import ALLOWED_INTENTS  # noqa: E402
 
 
 class TestIntentExemplars(unittest.TestCase):

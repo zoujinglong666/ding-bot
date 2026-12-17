@@ -69,7 +69,7 @@ def missing_sub_questions(
         return []
     checker = verify
     if checker is None:
-        from agent_intent import verify_task_completion as checker  # 延迟导入，避免循环
+        from app.intent.agent_intent import verify_task_completion as checker  # 延迟导入，避免循环
     try:
         pending = checker(str(answer or ""), sub_questions) or []
     except Exception:

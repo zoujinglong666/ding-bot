@@ -18,14 +18,14 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import directory_tools as dt  # noqa: E402
-import reply_bot as rb  # noqa: E402
+from app.tools import directory_tools as dt  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
 from app.agent_core import confidence, web_fetch as wf  # noqa: E402
 from app.agent_core.intent_exemplars import (  # noqa: E402
     ALLOWED_INTENTS, INTENT_EXEMPLARS, INTENT_HINTS,
 )
 from app.agent_core.intent_layer import _infer_scope  # noqa: E402
-from agent_intent import ABSTAIN_INTENT, INTENT_TOOLS, mark_abstain  # noqa: E402
+from app.intent.agent_intent import ABSTAIN_INTENT, INTENT_TOOLS, mark_abstain  # noqa: E402
 
 MAX = 25
 NON_GLOBAL = [
@@ -148,7 +148,7 @@ class TestPromptTrimProperties(unittest.TestCase):
             asyncio.run(rb.classify_intent_llm(
                 question, "sender", f"oid-{time.time_ns()}"))
         # 断言依据「实际规则初判」，而不是示例表标签：很多意图规则层根本不判。
-        from agent_intent import classify_intent
+        from app.intent.agent_intent import classify_intent
         prior = classify_intent(question)["intent"]
         expect = set(INTENT_TOOLS.get(prior) or ()) or (
             set(rb.TOOL_REGISTRY) - set(rb.WRITE_TOOLS) - set(rb.OWNER_ONLY_TOOLS))

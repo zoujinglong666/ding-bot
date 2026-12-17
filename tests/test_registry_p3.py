@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot as rb  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
 from app.agent_core.tools.registry import (  # noqa: E402
     HandlerRegistry, InjectedHandler, IntentRouteRegistry, ToolRegistry,
     WriteToolRegistry,

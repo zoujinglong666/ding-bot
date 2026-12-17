@@ -48,8 +48,8 @@ if str(ROOT) not in sys.path:
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-import agent_intent
-import reply_bot
+from app.intent import agent_intent
+from app.runtime import reply_bot
 from app.agent_core import casual_chat
 from app.agent_core.intent_contract import (
     INTENT_DEFINITIONS, MODES, ROUTE_ALIASES, apply_intent_contract, decide_gate,

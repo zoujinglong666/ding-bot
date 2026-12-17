@@ -5,10 +5,10 @@ import sys
 import unittest
 from unittest.mock import patch, AsyncMock
 
-import zentao_tools
+from app.tools import zentao_tools
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 
 _MY_TASK_HTML = """
 <html><body><div id="main"><table><tbody>

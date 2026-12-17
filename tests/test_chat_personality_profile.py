@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 
 CONTACT = "姓名：CharlesPan（陈潘）\n职位：后端开发工程师\n部门：后端组"
 MESSAGES = [

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from app.agent_core.intent_exemplars import _best_per_intent
 from app.agent_core.intent_layer import has_external_scope, _question_explicit_scope
-from tool_evidence import chat_evidence_need
+from app.tools.tool_evidence import chat_evidence_need
 
 ALLOW = "allow"
 DEFER = "defer"

@@ -22,9 +22,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import chat_tools  # noqa: E402
-import office_tools  # noqa: E402
-import reply_bot  # noqa: E402
+from app.tools import chat_tools  # noqa: E402
+from app.tools import office_tools  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 
 
 class TestMediaTokenNormalization(unittest.TestCase):
@@ -146,7 +146,7 @@ class TestInboundImagePrompt(unittest.TestCase):
                 patch.object(reply_bot.vision_tools, "describe_image",
                              AsyncMock(return_value=None)), \
                 patch.object(reply_bot, "_langchain_text", fake_vision), \
-                patch("media_registry.register"):
+                patch("app.tools.media_registry.register"):
             text = asyncio.run(reply_bot.describe_inbound_image(evt))
 
         blocks = captured["messages"][0]["content"]

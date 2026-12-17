@@ -21,7 +21,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from app.agent_core.intent_layer import SCOPES  # noqa: E402
-from agent_intent import ALLOWED_INTENTS  # noqa: E402
+from app.intent.agent_intent import ALLOWED_INTENTS  # noqa: E402
 from evals.dataset import (GOLD_CASES, PARAPHRASE_ABSTAIN_CASES,  # noqa: E402
                            PARAPHRASE_CASES, SCOPE_CASES)
 from evals.person_cases import PERSON_CASES  # noqa: E402

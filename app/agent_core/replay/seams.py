@@ -41,16 +41,16 @@ class Seam:
 
 SEAMS: tuple[Seam, ...] = (
     # 回合入口：录音时记下「事件 + 问题」，回放由 runner 直接调 handle_event。
-    Seam("turn", "reply_bot", ("handle_event",), is_async=True, player_skips=True),
+    Seam("turn", "app.runtime.reply_bot", ("handle_event",), is_async=True, player_skips=True),
     # 模型网关：所有调用点都走 ai_client.chat.completions.create，边界只有一个。
-    Seam("model", "model_gateway", ("_Completions", "create")),
+    Seam("model", "app.integrations.model_gateway", ("_Completions", "create")),
     # 工具唯一执行器。
-    Seam("tool", "reply_bot", ("_run_tool_impl",)),
+    Seam("tool", "app.runtime.reply_bot", ("_run_tool_impl",)),
     # 文本出口：主链引用与底层实现各一处，避免漏录。
-    Seam("send", "reply_bot", ("send_reply",)),
-    Seam("send", "message_delivery", ("send_reply",)),
+    Seam("send", "app.runtime.reply_bot", ("send_reply",)),
+    Seam("send", "app.runtime.message_delivery", ("send_reply",)),
     # 向量路由依赖 embedding，换机器结果会变，必须录。
-    Seam("route", "reply_bot", ("semantic_route",), is_async=False),
+    Seam("route", "app.runtime.reply_bot", ("semantic_route",), is_async=False),
 )
 
 

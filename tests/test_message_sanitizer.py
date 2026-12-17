@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from message_delivery import sanitize_outbound  # noqa: E402
+from app.runtime.message_delivery import sanitize_outbound  # noqa: E402
 
 
 class TestMessageSanitizer(unittest.TestCase):

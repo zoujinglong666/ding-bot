@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_intent import (  # noqa: E402
+from app.intent.agent_intent import (  # noqa: E402
     RULE_CONFIDENCE, UNMEASURED_RULE_INTENTS, classify_intent,
 )
 from evals.measure_rule_confidence import laplace_confidence, measure  # noqa: E402

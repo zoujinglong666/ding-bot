@@ -2,7 +2,7 @@
 """第四阶段集成测试：主动发言路径的群内约束与现有路径不回归。"""
 import unittest
 
-import reply_bot as rb
+from app.runtime import reply_bot as rb
 
 
 class ProactiveTest(unittest.TestCase):

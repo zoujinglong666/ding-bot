@@ -5,8 +5,8 @@ import unittest
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import reply_bot
-import work_chat_tools
+from app.runtime import reply_bot
+from app.tools import work_chat_tools
 
 
 def _dws_payload():

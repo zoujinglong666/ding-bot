@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import mcp_tools  # noqa: E402
-import reply_bot as rb  # noqa: E402
-import tool_evidence  # noqa: E402
+from app.tools import mcp_tools  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
+from app.tools import tool_evidence  # noqa: E402
 from app.agent_core.intent_layer import INTENT_TOOLS  # noqa: E402
 
 AMAP_KEY_TEST = "https://mcp.amap.com/mcp?key=k"
@@ -122,11 +122,11 @@ class TestPlannerHint(unittest.TestCase):
     """
 
     def test_planner_hint_mounts_mcp(self) -> None:
-        from agent_planning import PLANNER_TOOL_HINTS
+        from app.intent.agent_planning import PLANNER_TOOL_HINTS
         self.assertIn("mcp", PLANNER_TOOL_HINTS)
 
     def test_planner_hint_routes_poi_to_amap(self) -> None:
-        from agent_planning import PLANNER_TOOL_HINTS
+        from app.intent.agent_planning import PLANNER_TOOL_HINTS
         hint = PLANNER_TOOL_HINTS.get("mcp", "")
         self.assertIn("amap", hint)
         self.assertIn("maps_around_search", hint)
@@ -142,7 +142,7 @@ class TestPoiGeoRouting(unittest.TestCase):
     换成 amap.maps_text_search（prompt 只出信号，流程由代码关）。"""
 
     def test_intent_prompt_declares_poi_slot(self) -> None:
-        import agent_intent
+        from app.intent import agent_intent
         self.assertIn("poi_geo", agent_intent.INTENT_SYSTEM_PROMPT)
         self.assertIn("poi_query", agent_intent.INTENT_SYSTEM_PROMPT)
 
@@ -169,7 +169,7 @@ class TestPoiGeoRouting(unittest.TestCase):
         self.assertFalse(need.hit)
 
     def test_rewrite_replaces_search_web_with_amap(self) -> None:
-        from agent_planning import rewrite_poi_steps
+        from app.intent.agent_planning import rewrite_poi_steps
         decision = {"intent": "web_search",
                     "slots": {"poi_geo": "true", "poi_query": "西湖 火锅店"}}
         plan = {"goal": "搜西湖附近火锅店",
@@ -186,7 +186,7 @@ class TestPoiGeoRouting(unittest.TestCase):
     def test_rewrite_center_landmark_uses_around_search(self) -> None:
         # 2026-12-16 二次事故（trace t05d66860）：「定位在创通新科大厦，推荐周边美食」
         # 用 text_search 只返回大厦本身；中心地标必须走 geo→around_search
-        from agent_planning import rewrite_poi_steps
+        from app.intent.agent_planning import rewrite_poi_steps
         decision = {"intent": "web_search",
                     "slots": {"poi_geo": "true",
                               "poi_center": "深圳市龙华区创通新科大厦",
@@ -203,7 +203,7 @@ class TestPoiGeoRouting(unittest.TestCase):
 
     def test_amap_around_resolves_place_name_to_coords(self) -> None:
         # mcp_tools 适配层：around_search 收到地名时先 geo 解析坐标再搜周边
-        from mcp_tools import _prepare_amap_args
+        from app.tools.mcp_tools import _prepare_amap_args
         calls = []
 
         async def fake_call(server, tool, args, **kw):
@@ -230,11 +230,11 @@ class TestPoiGeoRouting(unittest.TestCase):
         self.assertEqual(out2["location"], "114.018895,22.645796")
 
     def test_intent_prompt_declares_poi_center(self) -> None:
-        import agent_intent
+        from app.intent import agent_intent
         self.assertIn("poi_center", agent_intent.INTENT_SYSTEM_PROMPT)
 
     def test_rewrite_noop_without_poi(self) -> None:
-        from agent_planning import rewrite_poi_steps
+        from app.intent.agent_planning import rewrite_poi_steps
         decision = {"intent": "web_search", "slots": {}}
         plan = {"goal": "搜新闻", "steps": [{"tool": "search_web",
                                             "args": {"query": "新闻"}}]}
@@ -245,7 +245,7 @@ class TestPoiGeoRouting(unittest.TestCase):
         # 2026-12-16 三次事故（trace t8d627882）：模型 slots 全缺时，
         # 旧兜底用 goal『推荐大厦周边美食』做 text_search 全国乱搜，返回北京的店。
         # 修复：问题原文走 around_search（适配层 geo 整句），geo 失败如实报错。
-        from agent_planning import rewrite_poi_steps
+        from app.intent.agent_planning import rewrite_poi_steps
         decision = {"intent": "web_search", "slots": {}}
         plan = {"goal": "推荐大厦周边美食",
                 "steps": [{"tool": "search_web",
@@ -270,7 +270,7 @@ class TestPoiGeoRouting(unittest.TestCase):
         self.assertTrue(out.startswith(mcp_tools.FAIL_PREFIX))
 
     def test_rewrite_injects_step_when_plan_missing(self) -> None:
-        from agent_planning import rewrite_poi_steps
+        from app.intent.agent_planning import rewrite_poi_steps
         decision = {"intent": "web_search",
                     "slots": {"poi_geo": "true", "poi_query": "创通新科大厦 美食"}}
         plan = {"goal": "查附近美食", "steps": []}

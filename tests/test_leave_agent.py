@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from office_tools import _normalize_leave_agent  # noqa: E402
+from app.tools.office_tools import _normalize_leave_agent  # noqa: E402
 
 
 class TestLeaveAgent(unittest.TestCase):

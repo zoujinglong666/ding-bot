@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 from app.agent_core.web_fetch import (assert_public_url, content_shape,  # noqa: E402
                                   extract_text, extract_title)
 

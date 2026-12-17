@@ -2,8 +2,8 @@
 """命令行创建 GitLab 合并请求并输出可转发的链接。
 
 用法：
-    python -X utf8 gitlab_merge_cli.py
-    python -X utf8 gitlab_merge_cli.py develop uat
+    python -X utf8 -m app.integrations.gitlab_merge_cli
+    python -X utf8 -m app.integrations.gitlab_merge_cli develop uat
 """
 import argparse
 import asyncio

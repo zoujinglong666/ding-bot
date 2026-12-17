@@ -44,7 +44,7 @@ class ChatRagLiteRetriever(FunctionRetriever):
     async def _get_relevant_documents(self, query: str, **kwargs) -> list[Document]:
         if not self.chat_id:
             return []
-        from chat_tools import rag_lite_retrieve
+        from app.tools.chat_tools import rag_lite_retrieve
 
         ranked, failed = await rag_lite_retrieve(
             query=query, chat_id=self.chat_id, days=self.days, limit=self.limit,

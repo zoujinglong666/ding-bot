@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.agent_core.delivery.render import ensure_answer_complete  # noqa: E402
-from agent_intent import _fallback_sub_questions, verify_task_completion  # noqa: E402
+from app.intent.agent_intent import _fallback_sub_questions, verify_task_completion  # noqa: E402
 
 DONE_ANSWER = (
     "找到了 4 份利益申报相关文档，已发到群里：\n"

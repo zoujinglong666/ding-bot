@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import chat_analytics_tools  # noqa: E402
-import pipeline_service  # noqa: E402
-import reply_bot  # noqa: E402
+from app.tools import chat_analytics_tools  # noqa: E402
+from app.runtime import pipeline_service  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 from app.agent_core.content_semantics import analyze_content  # noqa: E402
 
 

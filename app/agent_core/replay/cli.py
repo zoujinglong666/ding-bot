@@ -153,7 +153,7 @@ def cmd_audit(args) -> int:
 def cmd_record(_args) -> int:
     print("录音在机器人进程内启用：在 .env 或命令行设置\n"
           "  REPLAY_RECORD=evals/replay/<名字>.jsonl\n"
-          "然后重启 reply_bot.py；每个回合的模型/工具/发送/路由会即时追加到该文件。\n"
+          "然后重启 `python -m app.runtime.reply_bot`；每个回合的模型/工具/发送/路由会即时追加到该文件。\n"
           "停止录音：去掉该环境变量并重启。")
     return 0
 

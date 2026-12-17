@@ -15,14 +15,14 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import message_delivery as md  # noqa: E402
-import reply_bot as rb  # noqa: E402
+from app.runtime import message_delivery as md  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
 from app.agent_core.intent_exemplars import (  # noqa: E402
     ALLOWED_INTENTS, INTENT_EXEMPLARS, INTENT_HINTS,
 )
 from app.agent_core.intent_layer import _FAST_PATH_INTENTS, _infer_scope  # noqa: E402
-from agent_intent import INTENT_TOOLS, mark_abstain  # noqa: E402
-from agent_intent import ABSTAIN_INTENT  # noqa: E402
+from app.intent.agent_intent import INTENT_TOOLS, mark_abstain  # noqa: E402
+from app.intent.agent_intent import ABSTAIN_INTENT  # noqa: E402
 
 MAX = 40
 

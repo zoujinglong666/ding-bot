@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import agent_reach_tools as reach  # noqa: E402
-import tool_evidence  # noqa: E402
+from app.tools import agent_reach_tools as reach  # noqa: E402
+from app.tools import tool_evidence  # noqa: E402
 
 
 CATALOG = {
@@ -440,7 +440,7 @@ class TestEvidenceWiring(unittest.TestCase):
         self.assertIn("agent_reach", tool_evidence.TOOL_SOURCES)
 
     def test_tool_registry_entry(self) -> None:
-        import reply_bot
+        from app.runtime import reply_bot
         spec = reply_bot.TOOL_REGISTRY.get("agent_reach")
         self.assertIsNotNone(spec)
         self.assertIs(spec["run"], reach._tool_agent_reach)
@@ -455,7 +455,7 @@ class TestEvidenceWiring(unittest.TestCase):
         self.assertIn("agent_reach", INTENT_TOOLS["knowledge"])
 
     def test_intent_tools_subset_of_registry(self) -> None:
-        import reply_bot
+        from app.runtime import reply_bot
         from app.agent_core.intent_layer import INTENT_TOOLS
         for intent, tools in INTENT_TOOLS.items():
             unknown = set(tools) - set(reply_bot.TOOL_REGISTRY)

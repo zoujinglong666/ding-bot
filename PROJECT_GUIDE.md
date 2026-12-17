@@ -390,7 +390,7 @@ TaskSpec {
   旧草稿一并迁到私聊会话，转过去还能接着改；
 - **双保险**：即便意图模型绕过规则快路径直接调 `submit_leave`，`tool_denied` 也会拒绝非私聊会话，
   私有写操作不再可能被模型在群里展示；
-- **默认不再镜像单聊到群**：`bot.py` 的 `DM_MIRROR_TO_GROUP` 默认 `0`（此前为 `1`），
+- **默认不再镜像单聊到群**：`app/runtime/bot.py` 的 `DM_MIRROR_TO_GROUP` 默认 `0`（此前为 `1`），
   避免任何单聊问答被同步广播；
 - **三条门槛缺一不可**：会话未登记 / 发送人不是管理员 / 文本不以 `/` 开头，都静默忽略，
   同事的单聊内容既不执行也不写日志；
@@ -421,7 +421,7 @@ TaskSpec {
    旧配置仍兼容：`.env` 写 `CODING_AGENT=trae` + `CODING_AGENT_BIN=<trae-cli 路径>`，
    会自动生成 `trae_config.yaml`（含密钥，随临时目录删除），复用主机器人模型配置。
    高级用法：`CODING_AGENT_CMD_JSON` 可写完整命令数组覆盖默认预设。
-5. 定时触发：**只通知不修复**。`zentao_status_poller()`（`reply_bot.py`）把**本次新增**的 bug
+5. 定时触发：**只通知不修复**。`zentao_status_poller()`（`app/runtime/reply_bot.py`）把**本次新增**的 bug
    （`zentao_tools.new_bug_links()` 判定，首轮只建基线）经 `_trigger_new_bug_fix()` 发管理员私聊，
    文本由 `zentao_flow.prepare_bug_notice()` 生成（只抓摘要），**不建 pending、不调 CodeBuddy、
    连确认都不问**。用户想修时自己发链接走 `start()`（2026-12-16 用户明确要求：禁止主动修复）。
@@ -543,17 +543,17 @@ python -X utf8 evals/run_answer_evals.py score \
 
 | 模块 | 职责 |
 |---|---|
-| `reply_bot.py` | 群聊主链路、事件接入、意图分流、大部分 handler |
-| `bot.py` | 单聊链路 |
-| `agent_intent.py` | 意图提示词、置信度标定、子问题拆解与完成度校验 |
-| `agent_planning.py` | 规划器提示词 |
-| `model_gateway.py` | 模型网关、限流降级 |
-| `dws_client.py` | 所有钉钉 CLI 调用的封装、缓存、去重 |
-| `chat_tools.py` / `directory_tools.py` / `document_tools.py` / `office_tools.py` / `gitlab_tools.py` | 各类业务工具 |
-| `memory_store.py` / `app/agent_core/memory_router.py` / `app/agent_core/dreaming.py` | 分层记忆与离线巩固 |
-| `message_delivery.py` / `app/agent_core/delivery/` | 出站清理、渲染、完成度补丁 |
-| `tool_evidence.py` / `app/agent_core/outbox.py` | 写操作网关、幂等与回执对账 |
-| `v2_task_state.py` / `v2_build_flow.py` | 任务状态机与构建排障流程 |
+| `app/runtime/reply_bot.py` | 群聊主链路、事件接入、意图分流、大部分 handler |
+| `app/runtime/bot.py` | 单聊链路 |
+| `app/intent/agent_intent.py` | 意图提示词、置信度标定、子问题拆解与完成度校验 |
+| `app/intent/agent_planning.py` | 规划器提示词 |
+| `app/integrations/model_gateway.py` | 模型网关、限流降级 |
+| `app/integrations/dws_client.py` | 所有钉钉 CLI 调用的封装、缓存、去重 |
+| `app/tools/{chat,directory,document,office,gitlab}_tools.py` | 各类业务工具 |
+| `app/memory/memory_store.py` / `app/agent_core/memory_router.py` / `app/agent_core/dreaming.py` | 分层记忆与离线巩固 |
+| `app/runtime/message_delivery.py` / `app/agent_core/delivery/` | 出站清理、渲染、完成度补丁 |
+| `app/tools/tool_evidence.py` / `app/agent_core/outbox.py` | 写操作网关、幂等与回执对账 |
+| `app/flows/{v2_task_state,v2_build_flow}.py` | 任务状态机与构建排障流程 |
 | `app/agent_core/`（路由/策略/置信度/质检/日志等） | Agent 平台骨架 |
 | `app/langchain_bridge/` | 增量桥接（默认关闭、按链灰度） |
 | `evals/` / `tests/` | 评测基线、任务集、回归测试 |
@@ -567,7 +567,7 @@ python -X utf8 evals/run_answer_evals.py score \
 ```bash
 pip install -r requirements.txt
 cp .env.example .env   # 填写真实配置
-python -X utf8 -u reply_bot.py   # 群聊主服务
+python -X utf8 -u -m app.runtime.reply_bot   # 群聊主服务
 ```
 
 运行后 `health.json` 可看心跳；日志统一写入 SQLite `agent_logs.sqlite`，不生成文本文件日志。
@@ -575,15 +575,15 @@ python -X utf8 -u reply_bot.py   # 群聊主服务
 ### 记忆运维
 
 ```bash
-python memory_cli.py dream --dry-run          # 预览巩固报告，不写库
-python memory_cli.py dream                    # 执行巩固：校验/去重/反思/衰减
-python memory_cli.py episodes --ns cidXXX==   # 查看情景记忆
-python memory_cli.py procedures --ns cidXXX== # 查看操作规则
-python memory_cli.py verify-procedure <id>    # 管理员验证 provisional 规则
-python memory_cli.py forget atom <id> --by admin --reason "用户请求遗忘"
+python -m app.memory.memory_cli dream --dry-run          # 预览巩固报告，不写库
+python -m app.memory.memory_cli dream                    # 执行巩固：校验/去重/反思/衰减
+python -m app.memory.memory_cli episodes --ns cidXXX==   # 查看情景记忆
+python -m app.memory.memory_cli procedures --ns cidXXX== # 查看操作规则
+python -m app.memory.memory_cli verify-procedure <id>    # 管理员验证 provisional 规则
+python -m app.memory.memory_cli forget atom <id> --by admin --reason "用户请求遗忘"
 ```
 
-`DREAM_DECAY_DAYS` 控制陈旧记忆观察期；定时任务用 `python memory_cli.py dream` 手动执行或交由外部调度。
+`DREAM_DECAY_DAYS` 控制陈旧记忆观察期；定时任务用 `python -m app.memory.memory_cli dream` 手动执行或交由外部调度。
 
 ### GitLab 合并请求
 

@@ -163,13 +163,13 @@ DM_COMMAND_PREFIX=/
 ## 6. 启动
 
 ```bash
-python -X utf8 -u reply_bot.py
+python -X utf8 -u -m app.runtime.reply_bot
 ```
 
 Windows 后台运行（关掉终端也不停）：
 
 ```powershell
-Start-Process python -ArgumentList '-X','utf8','-u','reply_bot.py' -WorkingDirectory (Get-Location).Path -WindowStyle Hidden
+Start-Process python -ArgumentList '-X','utf8','-u','-m','app.runtime.reply_bot' -WorkingDirectory (Get-Location).Path -WindowStyle Hidden
 ```
 
 看到下面这些日志就说明起来了：

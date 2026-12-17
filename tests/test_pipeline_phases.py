@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 import app.agent_core.pipeline.degrade as degrade  # noqa: E402
 from app.agent_core.pipeline import admission, decision, plan  # noqa: E402
 
@@ -167,7 +167,10 @@ class TestStageBoundary(unittest.TestCase):
             src = Path(module.__file__).read_text(encoding="utf-8")
             # 只禁止「导入 reply_bot / 直调发送」，docstring 里提到阶段名不算耦合。
             self.assertIsNone(
-                re.search(r"^(?:import|from)\s+reply_bot\b", src, re.M),
+                re.search(r"^(?:import|from)\s+(?:app\.runtime\.)?reply_bot\b", src, re.M),
+                module.__name__)
+            self.assertIsNone(
+                re.search(r"^from\s+app\.runtime\s+import\s+reply_bot\b", src, re.M),
                 module.__name__)
             self.assertNotIn("send_reply(", src, module.__name__)
             self.assertNotIn("compose_turn(", src, module.__name__)

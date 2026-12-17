@@ -32,8 +32,8 @@ if str(ROOT) not in sys.path:
 # 录音必须写临时状态目录：否则会污染生产 agent_logs.sqlite / histories.json。
 os.environ.setdefault("AGENT_STATE_DIR", tempfile.mkdtemp(prefix="replay_record_"))
 
-import model_gateway  # noqa: E402
-import reply_bot  # noqa: E402
+from app.integrations import model_gateway  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 from app.agent_core.replay import cassette, recorder  # noqa: E402
 
 CHAT = "cid-p1-replay"

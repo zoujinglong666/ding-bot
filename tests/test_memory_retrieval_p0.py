@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 from app.agent_core import embeddings  # noqa: E402
 from app.agent_core import memory_retrieval as mr  # noqa: E402
 from app.agent_core.memory_router import MemoryRouter  # noqa: E402
-from memory_store import MemoryStore  # noqa: E402
+from app.memory.memory_store import MemoryStore  # noqa: E402
 
 
 class _TempStore:

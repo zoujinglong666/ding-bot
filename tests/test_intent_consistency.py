@@ -23,9 +23,9 @@ from app.agent_core.intent_layer import (  # noqa: E402
 from app.agent_core.semantic_router import (  # noqa: E402
     EXPANDED_ROUTE_INTENTS, ROUTE_EXAMPLES, SAFE_ROUTE_INTENTS,
 )
-from agent_intent import INTENT_TOOLS  # noqa: E402
-import reply_bot as rb  # noqa: E402
-from reply_bot import OWNER_ONLY_TOOLS, TOOL_REGISTRY, WRITE_TOOLS  # noqa: E402
+from app.intent.agent_intent import INTENT_TOOLS  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
+from app.runtime.reply_bot import OWNER_ONLY_TOOLS, TOOL_REGISTRY, WRITE_TOOLS  # noqa: E402
 
 # 只由确定性快路径消费、LLM 不会输出的历史意图，不进 ALLOWED_INTENTS。
 LEGACY_FAST_PATH_INTENTS = {"group_owner", "top_leader"}

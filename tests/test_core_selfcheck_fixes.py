@@ -19,11 +19,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import bot  # noqa: E402
-import dm_entry  # noqa: E402
-import leave_flow  # noqa: E402
-import message_delivery as md  # noqa: E402
-import reply_bot as rb  # noqa: E402
+from app.runtime import bot  # noqa: E402
+from app.runtime import dm_entry  # noqa: E402
+from app.flows import leave_flow  # noqa: E402
+from app.runtime import message_delivery as md  # noqa: E402
+from app.runtime import reply_bot as rb  # noqa: E402
 from app.agent_core import log_store  # noqa: E402
 from app.agent_core.confidence import calibrate  # noqa: E402
 from app.agent_core.memory_guard import check_memory_write  # noqa: E402

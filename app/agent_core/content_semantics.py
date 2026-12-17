@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from agent_intent import (
+from app.intent.agent_intent import (
     MENTION_RE, OTHER_LEADER_RE, PROFILE_RE, SELF_LEADER_RE, TITLE_CLASS_RE,
     _ask_text, classify_intent,
 )

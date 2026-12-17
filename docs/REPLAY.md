@@ -57,7 +57,7 @@ app/agent_core/replay/
 ```powershell
 # .env 或命令行
 $env:REPLAY_RECORD = "evals/replay/2026-12-16.jsonl"
-python -X utf8 -u reply_bot.py
+python -X utf8 -u -m app.runtime.reply_bot
 # 每个回合的模型/工具/发送/路由会即时追加到该文件；去掉变量重启即停止
 ```
 

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import agent_intent  # noqa: E402
+from app.intent import agent_intent  # noqa: E402
 from app.agent_core.intent_contract import (  # noqa: E402
     INTENT_CONTRACT_VERSION, decide_gate, infer_missing_slots, normalize_mode,
     route_intent,

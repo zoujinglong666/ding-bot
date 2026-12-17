@@ -2,7 +2,7 @@
 
 本文件写给接手本仓库的 AI Agent（以及人类评审者）。
 
-**读法**：先读 `PROJECT_GUIDE.md`（注意该文件是 **GBK 编码**，用 `Get-Content` 会乱码，需按 GBK 解码）了解功能与架构全貌，再回来读本文件的强制规则。两者冲突时，本文件的"不变量"和"禁止事项"优先。
+**读法**：先读 `PROJECT_GUIDE.md`（UTF-8 编码）了解功能与架构全貌，再回来读本文件的强制规则。两者冲突时，本文件的"不变量"和"禁止事项"优先。
 
 **一句话定位**：这是一个事件驱动的钉钉群 Agent 运行时。大模型只负责理解与表述，事实现取于工具，答复必须过证据与覆盖校验才能发出。
 
@@ -60,7 +60,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
 4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 234 例；pytest 969 例）。
 5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
-6. **重启验证**：重启 `reply_bot.py`，确认真实链路生效。
+6. **重启验证**：重启 `python -m app.runtime.reply_bot`，确认真实链路生效。
 
 ### 2.3 允许的例外（可以不重构）
 
@@ -132,10 +132,12 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 ## 5. 代码地图（省探索成本）
 
-> **目录分层（2026-12-17）**：业务实现统一迁入 `app/{runtime,intent,memory,tools,flows,integrations,config,agent_core,langchain_bridge}/`；
-> 根目录同名 `.py` 只是启动入口 / 旧导入 shim（`import reply_bot` 与 `app.runtime.reply_bot`
-> 是同一个模块对象，monkeypatch 仍然作用于实现）。核心包也位于 `app/agent_core/` 与
-> `app/langchain_bridge/`，根目录不再保留对应目录。运行时 JSON/SQLite 等数据文件仍落项目根目录；
+> **目录分层（2026-12-17）**：全部 Python 代码位于 `app/` 包内：
+> `app/{runtime,intent,memory,tools,flows,integrations,config,agent_core,langchain_bridge}/`。
+> 根目录**不再保留任何 `.py` 业务模块或兼容 shim**；入口统一用模块方式执行
+> （`python -m app.runtime.reply_bot` / `python -m app.runtime.bot` /
+> `python -m app.memory.memory_cli` / `python -m app.runtime.health_report` /
+> `python -m app.integrations.gitlab_merge_cli`）。运行时 JSON/SQLite 等数据文件仍落项目根目录；
 > 下文裸文件名对应 `app/` 下的同名实现（如 `reply_bot.py` → `app/runtime/reply_bot.py`）。
 
 | 关注点 | 位置 |
@@ -173,7 +175,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 - 写操作确认：`requires_confirmation` 只在契约里声明，执行器 `_run_tool_impl` 是唯一挂起/执行点；「确认/取消」只在 `pending_action.ack_kind` 解释。**不要**在入口层或 handler 里另判「是不是确认」，也不要让模型二次表述挂起结果（`ctx["_parked_question"]` 原样发出）。
 - 群聊免 @ / 私聊免 `/` 的唯一例外是 `pending_action.accepts_bare_reply`：只对该会话里刚被问过确认的那个人、只在 TTL 内有效。
 - `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
-- `PROJECT_GUIDE.md` 为 GBK 编码。
+- `PROJECT_GUIDE.md` 为 UTF-8 编码。
 - 单文件 `reply_bot.py` 仍很大，**禁止整体重写**；判断一律下沉到六阶段（`_stage_*`）或
   `app/agent_core/pipeline/`。新增判断时先问「属于准入/意图/计划/覆盖/发送/降级哪一类」，
   不要在 `_handle_event_impl` 里加 if（守卫：`tests/test_pipeline_phases.py` 要求主链 ≤5 个 if）。
@@ -257,6 +259,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
                                           回合外文本走 reply_bot._say（不写历史）
 
 待清理（只减不增）：
+  已清理（禁止重新引入）：根目录 37 个兼容 shim 已全部删除；业务模块统一从 `app.*` 导入，
+          入口统一为 `python -m app.runtime.reply_bot` / `...bot` / `...memory_cli` 等模块入口；
   已收敛：`_handle_event_impl` 594 行 / 105 if → 六阶段（准入/意图/计划/覆盖/发送）+ 32 行编排 / 2 if
             （2026-12-16：阶段只返回 Decision；纯裁决在 app/agent_core/pipeline/，见 docs/PIPELINE.md；
               守卫 tests/test_pipeline_phases.py：主链 ≤5 if、pipeline 模块不得 send_reply/导入 reply_bot）
@@ -349,10 +353,10 @@ python -X utf8 -m app.agent_core.replay replay --cassette x.jsonl --out base.jso
 python -X utf8 -m app.agent_core.replay diff --baseline base.json --candidate after.json
 
 # 语法/导入自检
-python -X utf8 -c "import reply_bot"
+python -X utf8 -c "from app.runtime import reply_bot"
 
 # 重启
-# 终止匹配 reply_bot.py 的 python.exe，再以 -X utf8 -u 启动（不要备份日志）
+# 终止命令行包含 app.runtime.reply_bot 的 python.exe，再以 -X utf8 -u -m app.runtime.reply_bot 启动（不要备份日志）
 # 校验：health.json 的 pid 与 heartbeat 必须更新（心跳 30s 一次，勿以 20s 未变判故障）
 ```
 
@@ -366,7 +370,7 @@ python -X utf8 -c "import reply_bot"
 - 需要手工隔离/搬移时设 `AGENT_STATE_DIR=<目录>`；单文件仍可用 `AGENT_LOG_DB` 等原有变量覆盖。
 - **禁止**在任何模块里重新 `os.getenv(...) or ROOT / "xxx.sqlite"` 拼路径——那正是 2026-12-08
   自检把 `agent_logs.sqlite` 写满 7MB、`histories.json` 混进 `测试用户` 会话的原因。
-- 手工清理：`DELETE FROM` 各表后 `VACUUM`；先停掉 `reply_bot.py`，否则进程内的
+- 手工清理：`DELETE FROM` 各表后 `VACUUM`；先停掉 `app.runtime.reply_bot` 进程，否则进程内的
   会话缓存会在下一次写入时把清掉的 `histories.json` 又刷回来。
 
 ---

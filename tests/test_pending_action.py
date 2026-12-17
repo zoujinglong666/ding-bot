@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import dm_entry  # noqa: E402
-import reply_bot  # noqa: E402
+from app.runtime import dm_entry  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 from app.agent_core import pending_action  # noqa: E402
 from app.agent_core.gateway.inbound import InboundGateway  # noqa: E402
 

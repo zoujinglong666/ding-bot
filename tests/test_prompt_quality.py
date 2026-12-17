@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot  # noqa: E402
-from agent_planning import PLANNER_SYSTEM  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
+from app.intent.agent_planning import PLANNER_SYSTEM  # noqa: E402
 
 MAIN_SECTIONS = ("role", "context", "format", "security", "untrusted_content_policy",
                  "capabilities", "behavior", "output_format", "tools", "examples",

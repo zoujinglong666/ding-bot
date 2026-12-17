@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from model_gateway import DEFAULT_MODEL
+from app.integrations.model_gateway import DEFAULT_MODEL
 
 _TRUE = {"1", "true", "yes", "on"}
 

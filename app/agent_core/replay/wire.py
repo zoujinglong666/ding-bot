@@ -61,7 +61,7 @@ def turn_request(evt: dict, question: str) -> dict:
     sender_id = str((evt or {}).get("sender_open_dingtalk_id")
                     or (evt or {}).get("sender_id") or "")
     try:
-        import dm_entry
+        from app.runtime import dm_entry
         dm = dm_entry.is_direct(chat_id)
     except Exception:  # noqa: BLE001 录音标签，失败不影响业务
         dm = False

@@ -30,7 +30,7 @@ if ROOT not in sys.path:
 from app.agent_core.intent_exemplars import (  # noqa: E402
     INTENT_EXEMPLARS, INTENT_HINTS, retrieve_examples,
 )
-from agent_intent import ALLOWED_INTENTS  # noqa: E402
+from app.intent.agent_intent import ALLOWED_INTENTS  # noqa: E402
 from evals.dataset import GOLD_CASES, SCOPE_CASES  # noqa: E402
 from evals.person_cases import PERSON_CASES  # noqa: E402
 

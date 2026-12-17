@@ -27,7 +27,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          ".env"), override=True)
 
-import model_gateway  # noqa: E402
+from app.integrations import model_gateway  # noqa: E402
 
 
 def _client() -> model_gateway.ModelClient:

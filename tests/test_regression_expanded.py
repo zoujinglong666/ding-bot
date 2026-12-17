@@ -9,10 +9,10 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import chat_tools
-import gitlab_merge_cli
-import gitlab_tools
-import reply_bot
+from app.tools import chat_tools
+from app.integrations import gitlab_merge_cli
+from app.tools import gitlab_tools
+from app.runtime import reply_bot
 from app.agent_core import code_sandbox
 from app.agent_core.content_semantics import analyze_content
 from app.agent_core.gateway.inbound import InboundGateway

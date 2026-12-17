@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import office_tools as ot  # noqa: E402
+from app.tools import office_tools as ot  # noqa: E402
 
 ARGS = {"leave_type": "调休", "start": "2026-12-09 09:00",
         "end": "2026-12-09 18:30", "reason": "家里有事",
@@ -35,8 +35,8 @@ class TestLeaveSubmitResult(unittest.TestCase):
         with patch.object(ot, "run_dws", AsyncMock(return_value='{"errorMsg":"ok"}')), \
              patch.object(ot, "run_dws_json", AsyncMock(return_value=listed)), \
              patch.object(ot, "_tool_approval_detail", AsyncMock(return_value="审批详情")), \
-             patch("leave_flow.drop_draft"), \
-             patch("media_registry.take"):
+             patch("app.flows.leave_flow.drop_draft"), \
+             patch("app.tools.media_registry.take"):
             out = asyncio.run(ot._leave_submit_request(
                 {}, SUMMARY, "HR-001休假申请流程", ARGS,
                 {"chat_id": "c", "sender": "邹京龙", "sender_id": "oid"}, "key"))
@@ -47,8 +47,8 @@ class TestLeaveSubmitResult(unittest.TestCase):
     def test_success_without_findable_instance_still_not_failure(self) -> None:
         with patch.object(ot, "run_dws", AsyncMock(return_value='{"errorMsg":"ok"}')), \
              patch.object(ot, "run_dws_json", AsyncMock(return_value={})), \
-             patch("leave_flow.drop_draft"), \
-             patch("media_registry.take"):
+             patch("app.flows.leave_flow.drop_draft"), \
+             patch("app.tools.media_registry.take"):
             out = asyncio.run(ot._leave_submit_request(
                 {}, SUMMARY, "HR-001", ARGS, {"chat_id": "c"}, "key"))
         self.assertIn("已提交请假审批", out)

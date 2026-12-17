@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 
 REAL_DEPT = "创通易购-数据信息中心-开发组-前端组"
 

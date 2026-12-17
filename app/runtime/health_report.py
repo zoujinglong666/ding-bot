@@ -2,9 +2,9 @@
 """主动决策健康度报告入口。
 
 用法：
-  python health_report.py            # 近 24 小时
-  python health_report.py 72         # 近 72 小时
-  python health_report.py 24 --json  # 输出结构化 JSON（便于二次分析）
+  python -m app.runtime.health_report            # 近 24 小时
+  python -m app.runtime.health_report 72         # 近 72 小时
+  python -m app.runtime.health_report 24 --json  # 输出结构化 JSON（便于二次分析）
 """
 import json
 import sys

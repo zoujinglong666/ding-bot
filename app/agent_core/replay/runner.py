@@ -74,7 +74,7 @@ def _register_dm(turn: Entry) -> None:
     if not chat_id:
         return
     try:
-        import dm_entry
+        from app.runtime import dm_entry
         if request.get("dm") or dm_entry.is_direct(chat_id):
             dm_entry.register(chat_id, sender_id)
     except Exception as exc:  # noqa: BLE001 回放准备失败要让人看见
@@ -84,7 +84,7 @@ def _register_dm(turn: Entry) -> None:
 @contextlib.contextmanager
 def _groups_open():
     """回放时放开群白名单（只影响当前进程，退出即还原）。"""
-    import reply_bot
+    from app.runtime import reply_bot
     saved = {name: getattr(reply_bot, name, None)
              for name in ("_bound_group", "_gateway_cache", "_gateway_key")}
     reply_bot._bound_group = None
@@ -103,7 +103,7 @@ def _reset_runtime_state() -> None:
     `_route_question_hits` 是「同一问题反复路由」的防抖计数：回放同一个问题两次
     会被它当成线上重试而直接拒绝，必须按回合清零，否则回放器自己就先不确定了。
     """
-    import reply_bot
+    from app.runtime import reply_bot
     for name in ("_WRITE_SEEN", "CACHE", "_AT_MEMBERS_CACHE",
                  "_route_question_hits", "_route_handoffs"):
         cache = getattr(reply_bot, name, None)
@@ -129,7 +129,7 @@ def _recorded_sends(cas: Cassette, turn: Entry) -> list[dict]:
 
 async def _run_one(turn: Entry, player: Player, cas: Cassette,
                    timeout: float) -> Outcome:
-    import reply_bot
+    from app.runtime import reply_bot
 
     question = str((turn.request or {}).get("question") or "")
     outcome = Outcome(turn_seq=turn.seq, question=question,

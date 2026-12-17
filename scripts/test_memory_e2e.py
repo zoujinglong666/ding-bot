@@ -3,7 +3,7 @@
 
 用法：
     python -X utf8 scripts/test_memory_e2e.py              # 跑完自动删临时库
-    python -X utf8 scripts/test_memory_e2e.py --keep-db    # 保留临时库，可用 memory_cli.py 检查
+    python -X utf8 scripts/test_memory_e2e.py --keep-db    # 保留临时库，可用 python -m app.memory.memory_cli 检查
     python -X utf8 scripts/test_memory_e2e.py --db <路径>  # 指定已有库（会写入！）
 
 说明：脚本会真实调用 LLM 做意图识别与工具选择（少量 token 成本），
@@ -33,7 +33,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv()
 
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 
 CHAT_ID = "memory-e2e-test"
 ADMIN_ID = (os.getenv("ADMIN_OPEN_DINGTALK_IDS") or "").split(";")[0].strip()
@@ -155,7 +155,7 @@ async def main() -> None:
     _print_store()
     if args.keep_db or args.db:
         print(f"\n[E2E] 记忆库已保留：{DB_PATH}")
-        print(f"可用：python -X utf8 memory_cli.py atoms --ns {CHAT_ID}")
+        print(f"可用：python -X utf8 -m app.memory.memory_cli atoms --ns {CHAT_ID}")
     else:
         print("\n[E2E] 临时库已清理；加 --keep-db 可保留供 CLI 检查")
 

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import reply_bot
+from app.runtime import reply_bot
 
 
 def _items():

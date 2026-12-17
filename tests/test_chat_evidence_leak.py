@@ -2,7 +2,7 @@
 """回归：群聊检索工具原文（带 messageId）不得泄漏到群回复。"""
 import unittest
 
-from tool_evidence import _enforce_chat_evidence, strip_leaked_chat_evidence
+from app.tools.tool_evidence import _enforce_chat_evidence, strip_leaked_chat_evidence
 
 RAW_LINES = (
     "- 时间：2026-12-04 16:17:58｜发言人：张三｜原文：小助手你找到文档11月绩效发我｜messageId：msg7hvC=="

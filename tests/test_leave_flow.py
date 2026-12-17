@@ -26,9 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import leave_flow  # noqa: E402
-import media_registry  # noqa: E402
-import office_tools  # noqa: E402
+from app.flows import leave_flow  # noqa: E402
+from app.tools import media_registry  # noqa: E402
+from app.tools import office_tools  # noqa: E402
 
 
 class TestParseLeave(unittest.TestCase):

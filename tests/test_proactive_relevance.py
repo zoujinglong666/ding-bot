@@ -3,7 +3,7 @@
 import asyncio
 import unittest
 
-import reply_bot as rb
+from app.runtime import reply_bot as rb
 from app.agent_core import relevance
 
 

@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from agent_intent import RULE_CONFIDENCE, UNMEASURED_RULE_INTENTS  # noqa: E402
+from app.intent.agent_intent import RULE_CONFIDENCE, UNMEASURED_RULE_INTENTS  # noqa: E402
 from evals.measure_rule_confidence import measure  # noqa: E402
 
 # 允许的浮点误差（表里保留两位小数）

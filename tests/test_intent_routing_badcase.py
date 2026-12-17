@@ -26,9 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import reply_bot  # noqa: E402
+from app.runtime import reply_bot  # noqa: E402
 from app.agent_core.intent_layer import _infer_scope, resolve_intent_decision  # noqa: E402
-from agent_intent import _extract_role_count_query, classify_intent  # noqa: E402
+from app.intent.agent_intent import _extract_role_count_query, classify_intent  # noqa: E402
 
 
 class TestRoleCountBadcase(unittest.TestCase):
@@ -147,7 +147,7 @@ class TestPersonaBadcase(unittest.TestCase):
 
     def test_planner_prompt_routes_persona_to_chat(self) -> None:
         """开放语义交给规划器时，提示词要明确画像问题先查聊天记录。"""
-        from agent_planning import PLANNER_SYSTEM
+        from app.intent.agent_planning import PLANNER_SYSTEM
         self.assertIn("画像", PLANNER_SYSTEM)
         self.assertIn("search_chat{keyword", PLANNER_SYSTEM)
 
