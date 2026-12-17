@@ -78,7 +78,7 @@ async def prepare_bug_notice(url: str) -> str:
     except Exception as e:
         return f"禅道新增 bug 读取失败（{type(e).__name__}）：{url}\n请手动发链接重试。"
     return (f"🆕 禅道新增 bug（未修复）：\n{summary}\n\n"
-            f"链接：{url}\n如需修复，请在私聊发该链接或「修复#{zentao_tools.bug_id_from_url(url)}」。")
+            f"如需修复，请在私聊发该链接或「修复#{zentao_tools.bug_id_from_url(url)}」。")
 
 
 async def start(chat_id: str, sender_id: str, url: str) -> str:

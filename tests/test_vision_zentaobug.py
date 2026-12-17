@@ -249,6 +249,33 @@ class TestZentaoBugImages(unittest.TestCase):
         summary = zentao_tools.summarize(bug)
         self.assertIn("未识别", summary)
 
+    def test_bug_image_prompt_asks_for_short_defect_summary(self) -> None:
+        prompt = zentao_tools._BUG_IMAGE_PROMPT
+        self.assertIn("80 字以内", prompt)
+        self.assertNotIn("400 字以内", prompt)
+
+    def test_summarize_is_concise_and_drops_page_chrome(self) -> None:
+        bug = {
+            "id": "7823", "url": BUG_URL,
+            "title": "7823采购入库新增编辑，明细金额没有实时计算变动",
+            "fields": {"优先级": "3", "所属项目": "创通ERP项目 ERP二期",
+                       "备注": "历史记录 添加备注 添加备注 保存 关闭"},
+            "attachments": [],
+            "raw_text": "返回\n7823\n提Bug\n重现步骤\n历史记录\n添加备注\n保存\n关闭\n",
+            "comments": ["财务信息里的也是实时变动"],
+            "image_notes": [{"name": "截图1", "description": "超长视觉描述" * 200}],
+        }
+        out = zentao_tools.summarize(bug)
+        self.assertIn("采购入库新增编辑", out)
+        self.assertNotIn("7823采购入库", out)
+        self.assertIn("优先级：3", out)
+        self.assertIn("财务信息里的也是实时变动", out)
+        self.assertNotIn("历史记录", out)
+        self.assertNotIn("添加备注", out)
+        self.assertNotIn("页面正文", out)
+        self.assertNotIn("超长视觉描述" * 30, out)
+        self.assertLessEqual(len(out), 600)
+
     def test_start_shows_image_description_and_keeps_pending_serializable(self) -> None:
         bug = {"id": "7734", "url": BUG_URL, "title": "登录页偶发 500",
                "fields": {"状态": "激活"}, "attachments": [],

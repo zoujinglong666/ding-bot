@@ -134,6 +134,40 @@ class TestZentaoFlow(unittest.TestCase):
         self.assertIn("备货单", parsed["title"])
         self.assertEqual(parsed["fields"]["状态"], "激活")
 
+    def test_parse_bug_separates_description_and_comments(self) -> None:
+        html = """<html><head><title>7823 采购入库 - 禅道</title></head><body>
+        <div id="main">
+          <div class="main-col"><div class="cell">
+            <div class="detail">
+              <div class="detail-title">重现步骤</div>
+              <div class="detail-content article-content">打开采购入库页，修改实收数量</div>
+            </div>
+            <div class="detail histories">
+              <div class="detail-title">历史记录
+                <div class="modal">添加备注 保存 关闭</div>
+              </div>
+              <div class="detail-content">
+                <div class="article-content comment">
+                  <div class="comment-content">财务信息里的也是实时变动</div>
+                </div>
+              </div>
+            </div>
+          </div></div>
+          <div class="side-col"><table class="table table-data">
+            <tr><th>优先级</th><td>3</td></tr>
+            <tr><th>所属项目</th><td>创通ERP项目 ERP二期</td></tr>
+          </table></div>
+        </div></body></html>"""
+        parsed = zentao_tools.parse_bug_page(html, BUG["url"])
+        self.assertEqual(parsed["fields"].get("优先级"), "3")
+        self.assertNotIn("备注", parsed["fields"])
+        self.assertIn("打开采购入库页", parsed["description"])
+        self.assertEqual(parsed["comments"], ["财务信息里的也是实时变动"])
+        summary = zentao_tools.summarize(parsed)
+        self.assertIn("财务信息里的也是实时变动", summary)
+        self.assertNotIn("添加备注", summary)
+        self.assertNotIn("历史记录", summary)
+
     def test_start_and_confirm_without_path(self) -> None:
         # 同上：本机 .env 的 ZENTAO_FIX_REPO/ZENTAO_FIX_APPLY 不能参与这条断言
         with patch.dict("os.environ", {"ZENTAO_FIX_REPO": "", "ZENTAO_FIX_APPLY": ""}):
@@ -339,6 +373,7 @@ class TestZentaoFlow(unittest.TestCase):
         self.assertIn("登录页偶发 500", msg)
         self.assertIn("未修复", msg)
         self.assertIn(BUG["url"], msg)
+        self.assertEqual(msg.count(BUG["url"]), 1)
         self.assertNotIn("确认修复", msg)  # 不请求确认，避免轮询把人拉进修复流程
 
 
