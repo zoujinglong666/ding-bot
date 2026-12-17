@@ -70,7 +70,9 @@ from agent_core import pending_action
 from agent_core.policy_gate import POLICY_GATE
 from agent_core.routing.dispatch import IntentDispatcher
 from agent_core.tool_spec import spec_from_registry
-from agent_core.tools.registry import ToolRegistry
+from agent_core.tools.registry import (
+    HandlerRegistry, IntentRouteRegistry, ToolRegistry, WriteToolRegistry,
+)
 from agent_core.skills import SKILLS
 from agent_core.policies import (
     BatchAvatarPolicy, ChatRankPolicy, OtherBotModelPolicy,
@@ -106,6 +108,10 @@ from agent_core.semantic_router import warmup as semantic_router_warmup
 from agent_core.jev import jev_choice
 from agent_core.preprocess import (
     PERMISSION_HINT, normalize_slots, permission_denied, strip_mentions)
+
+# P3：处理器注册表。22 个 reply_bot 处理器在定义处自注册，注册表只放注入占位符。
+TOOL_HANDLERS = HandlerRegistry("tool")
+INTENT_HANDLERS = HandlerRegistry("intent")
 
 # 意图标签：路由澄清卡片上给用户看的中文选项
 _INTENT_LABELS = {
@@ -1516,6 +1522,7 @@ def audit_write(name: str, args: dict, ctx: dict, verdict: dict) -> None:
         print(f"[AUDIT] SQLite 写入失败: {e}")
 
 
+@TOOL_HANDLERS.register("send_dm")
 async def _tool_send_dm(args: dict, ctx: dict) -> str:
     """给指定同事发私聊（以 owner 身份，仅管理员）。name 支持花名、全名或「群主」"""
     name = str(args.get("name") or "").strip()
@@ -1553,6 +1560,7 @@ async def _tool_send_dm(args: dict, ctx: dict) -> str:
 
 # ==================== OA 审批：查询 / 处理 / 发起请假 ====================
 
+@TOOL_HANDLERS.register("trigger_build")
 async def _tool_trigger_build(args: dict, ctx: dict) -> str:
     """触发 Jenkins 构建（全体成员可用）：复用「回复构建」快路径的同一套触发逻辑"""
     # 防误触发：只有明确构建诉求才执行；「演示/模拟/表演」一律不真跑
@@ -1613,11 +1621,13 @@ async def maybe_answer_build_intent(chat_id: str, sender: str, sender_id: str,
     return True
 
 
+@TOOL_HANDLERS.register("jenkins_log")
 async def _tool_jenkins_log(args: dict, ctx: dict) -> str:
     """读取 Jenkins 控制台日志（默认最近一次构建）"""
     return await _jenkins_log_answer(str(args.get("build") or ""))
 
 
+@TOOL_HANDLERS.register("memory_save")
 async def _tool_memory_save(args: dict, ctx: dict) -> str:
     """把关键结论/约定记为长期记忆（仅管理员；管理员亲自添加直接生效免审核）"""
     ns = str(ctx.get("chat_id") or "")
@@ -1671,6 +1681,7 @@ async def _tool_memory_save(args: dict, ctx: dict) -> str:
             f"管理员可执行：python memory_cli.py approve {cid}")
 
 
+@TOOL_HANDLERS.register("memory_search")
 async def _tool_memory_search(args: dict, ctx: dict) -> str:
     """检索本群分层记忆：语义事实、情景经历与操作规则"""
     ns = str(ctx.get("chat_id") or "")
@@ -1703,6 +1714,7 @@ def _pick_url(text: str) -> str:
     return m.group(0).rstrip(".,;，。；：") if m else ""
 
 
+@TOOL_HANDLERS.register("fetch_url")
 async def _tool_fetch_url(args: dict, ctx: dict) -> str:
     """直接抓取公开网页正文；失败时如实返回，让 Planner 改用 search_web。"""
     url = str(args.get("url") or "").strip() or _pick_url(ctx.get("question"))
@@ -1861,6 +1873,7 @@ async def maybe_summarize_url(chat_id: str, sender: str, sender_id: str,
     return True
 
 
+@TOOL_HANDLERS.register("run_calculation")
 async def _tool_run_calculation(args: dict, ctx: dict) -> str:
     """受限计算：可枚举/可验证的问题交给代码真实执行，杜绝心算错误。"""
     code = str(args.get("code") or "")
@@ -1874,6 +1887,7 @@ async def _tool_run_calculation(args: dict, ctx: dict) -> str:
         return f"计算失败：{type(exc).__name__}: {exc}"
 
 
+@TOOL_HANDLERS.register("mention_all")
 async def _tool_mention_all(args: dict, ctx: dict) -> str:
     """在当前群艾特全体成员，可附带一句正文；走统一出站通道（真 at 转换）。
 
@@ -1902,18 +1916,20 @@ async def _tool_mention_all(args: dict, ctx: dict) -> str:
 
 # ---------- 工具注册表（PRD §5.6：名称/参数schema/封装/质检/缓存策略） ----------
 
-TOOL_REGISTRY: dict[str, dict] = {
+TOOL_REGISTRY = ToolRegistry({
     "search_drive": {
         "desc": "搜索钉盘文档，返回文档名+链接",
         "params": {"query": {"required": True, "type": "str"}},
         "run": _tool_search_drive,
         "cache": lambda a, c: (("drive", a["query"].strip().lower()), 600),
+        "requires_confirmation": False,
     },
     "read_doc": {
         "desc": "读取钉钉文档全文（先用 search_drive 拿 nodeId）",
         "params": {"node": {"required": True, "type": "str"}},
         "run": _tool_read_doc,
         "cache": lambda a, c: (("doc", a["node"].strip()), 1800),
+        "requires_confirmation": False,
     },
     "search_chat": {
         "desc": "检索本群消息（不传 keyword 取最近 50 条）",
@@ -1927,6 +1943,7 @@ TOOL_REGISTRY: dict[str, dict] = {
             str((c.get("intent_decision") or {}).get("intent") or ""),
             "self" if "我" in str(c.get("question") or "") else "other",
         ), 60),
+        "requires_confirmation": False,
     },
     "search_contact": {
         "desc": "查人/部门成员/某职位的人（仅公开字段）",
@@ -1936,6 +1953,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "gender": {"required": False, "type": "str"}},
         "run": _tool_search_contact,
         "cache": None,  # 含个人信息的查询结果不缓存（PRD §5.9）
+        "requires_confirmation": False,
     },
     "user_detail": {
         "desc": "查某人档案（部门/职位/直属主管/角色）；不传参数=提问者本人",
@@ -1943,6 +1961,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "user_id": {"required": False, "type": "str"}},
         "run": _tool_user_detail,
         "cache": None,  # 档案含个人信息，不缓存
+        "requires_confirmation": False,
     },
     "search_calendar": {
         "desc": "查询日程（today/tomorrow/YYYY-MM-DD）",
@@ -1950,6 +1969,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "days": {"required": False, "type": "int"}},
         "run": _tool_search_calendar,
         "cache": lambda a, c: (("cal", a.get("date", "today"), a.get("days", 1)), 300),
+        "requires_confirmation": False,
     },
     "search_minutes": {
         "desc": "按标题关键词/时间搜会议纪要",
@@ -1957,12 +1977,14 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "days": {"required": False, "type": "int"}},
         "run": _tool_search_minutes,
         "cache": lambda a, c: (("min", a.get("query", ""), a.get("days", 30)), 300),
+        "requires_confirmation": False,
     },
     "read_minutes": {
         "desc": "读取纪要的摘要与行动项",
         "params": {"id": {"required": True, "type": "str"}},
         "run": _tool_read_minutes,
         "cache": lambda a, c: (("mind", a["id"].strip()), 600),
+        "requires_confirmation": False,
     },
     "read_sheet": {
         "desc": "读取在线表格数据（默认第一个工作表）",
@@ -1970,6 +1992,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "range": {"required": False, "type": "str"}},
         "run": _tool_read_sheet,
         "cache": lambda a, c: (("sheet", a["node"].strip(), a.get("range", "")), 300),
+        "requires_confirmation": False,
     },
     "search_web": {
         "desc": "联网搜索实时/外部信息（新闻、天气、股价、汇率、最新动态、百科）",
@@ -1981,14 +2004,16 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "max_results": {"required": False, "type": "int"}},
         "run": _tool_search_web,
         "cache": lambda a, c: (("web", a["query"].strip().lower(), a.get("days", 0)), 300),
+        "requires_confirmation": False,
     },
     "fetch_url": {
         "desc": ("直接抓取指定公开 URL 的网页正文，用于总结文章或按原文回答其中问题；"
                  "小红书/B站/YouTube/X/Reddit 等平台链接改用 agent_reach；"
                  "失败时再改用 search_web"),
         "params": {"url": {"required": True, "type": "str"}},
-        "run": _tool_fetch_url,
+        "run": TOOL_HANDLERS.inject("fetch_url"),
         "cache": lambda a, c: (("url", str(a.get("url") or "").strip()), 600),
+        "requires_confirmation": False,
     },
     "agent_reach": {
         "desc": ("读外部平台内容（小红书/B站/YouTube/GitHub/V2EX/X/Reddit/雪球/招聘）："
@@ -2013,6 +2038,7 @@ TOOL_REGISTRY: dict[str, dict] = {
             str(a.get("lang") or ""), str(a.get("city") or ""),
             str(a.get("location") or ""),
         ), 180),
+        "requires_confirmation": False,
     },
     "mcp": {
         "desc": ("调用外部 MCP 服务的只读工具（deepwiki=GitHub 仓库问答、"
@@ -2029,6 +2055,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                        else str(a.get("args") or ""), sort_keys=True,
                        ensure_ascii=False),
         ), 300),
+        "requires_confirmation": False,
     },
     "gitlab_tree": {
         "desc": "列 GitLab test 分支仓库目录/文件（默认 src/components，查公共组件先用它）",
@@ -2038,6 +2065,7 @@ TOOL_REGISTRY: dict[str, dict] = {
         "run": _tool_gitlab_tree,
         "cache": lambda a, c: (("gitlab_tree", a.get("path", "src/components"),
                                 a.get("recursive", 1)), 600),
+        "requires_confirmation": False,
     },
     "gitlab_read_file": {
         "desc": "读取 GitLab test 分支源码文件（带行号；keyword=只抽命中行及上下文）",
@@ -2049,6 +2077,7 @@ TOOL_REGISTRY: dict[str, dict] = {
         "cache": lambda a, c: (("gitlab_file", a["path"].strip(),
                                 a.get("keyword", "").strip().lower(),
                                 a.get("context_lines", 8), a.get("max_lines", 320)), 600),
+        "requires_confirmation": False,
     },
     "gitlab_search_code": {
         "desc": "在 GitLab test 分支搜索代码（默认限定 src/，按组件名/关键字定位源码文件）",
@@ -2059,6 +2088,7 @@ TOOL_REGISTRY: dict[str, dict] = {
         "run": _tool_gitlab_search_code,
         "cache": lambda a, c: (("gitlab_search", a["query"].strip().lower(),
                                 a.get("path", "src")), 600),
+        "requires_confirmation": False,
     },
     "send_dm": {
         "desc": "给指定同事发私聊消息（仅管理员）",
@@ -2066,7 +2096,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "text": {"required": True, "type": "str"},
                    "basis": {"required": False, "type": "dict"},
                    "dry_run": {"required": False, "type": "int"}},
-        "run": _tool_send_dm,
+        "run": TOOL_HANDLERS.inject("send_dm"),
         "cache": None,
         # 消息一旦发出无法收回：先挂起，等用户本人确认再发（agent_core/pending_action.py）。
         "requires_confirmation": True,
@@ -2080,6 +2110,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_create_calendar_event,
         "cache": None,  # 写操作不缓存
+        "requires_confirmation": False,
     },
     "send_group_message": {
         "desc": "往当前群发消息/文件（把结果主动推到群里，仅管理员）",
@@ -2096,7 +2127,7 @@ TOOL_REGISTRY: dict[str, dict] = {
         "desc": "在当前群艾特全体成员；message 为要一并发送的正文（可空）",
         "params": {"message": {"required": False, "type": "str"},
                    "dry_run": {"required": False, "type": "int"}},
-        "run": _tool_mention_all,
+        "run": TOOL_HANDLERS.inject("mention_all"),
         "cache": None,
         "requires_confirmation": True,
     },
@@ -2108,12 +2139,14 @@ TOOL_REGISTRY: dict[str, dict] = {
         "run": _tool_read_message_thread,
         "cache": lambda a, c: (("thread", c.get("chat_id", ""), a.get("message_id", ""),
                                 a.get("keyword", "")), 30),
+        "requires_confirmation": False,
     },
     "list_group_members": {
         "desc": "查本群是什么群 + 全量成员（人类/机器人分开），用于「群里有谁/谁没发言」",
         "params": {},
         "run": _tool_list_group_members,
         "cache": lambda a, c: (("members", c.get("chat_id", "")), 120),
+        "requires_confirmation": False,
     },
     "create_todo": {
         "desc": "创建钉钉待办（指定 assignee 按姓名指派，否则给自己建，仅管理员）",
@@ -2124,6 +2157,7 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_create_todo,
         "cache": None,
+        "requires_confirmation": False,
     },
     "list_approvals": {
         "desc": "查审批（默认我的待办；可选 submitted/executed/cc，仅管理员）",
@@ -2133,12 +2167,14 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "limit": {"required": False, "type": "int"}},
         "run": _tool_list_approvals,
         "cache": None,  # 含个人审批信息，不缓存
+        "requires_confirmation": False,
     },
     "approval_detail": {
         "desc": "读审批详情与当前待办任务（仅管理员）",
         "params": {"instance_id": {"required": True, "type": "str"}},
         "run": _tool_approval_detail,
         "cache": None,
+        "requires_confirmation": False,
     },
     "handle_approval": {
         "desc": "同意/拒绝审批（仅管理员；不传 task_id 自动取当前待办）",
@@ -2174,11 +2210,12 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "dry_run": {"required": False, "type": "int"}},
         "run": _tool_submit_leave,
         "cache": None,
+        "requires_confirmation": False,
     },
     "trigger_build": {
         "desc": "触发 Jenkins 构建（test 环境，仅管理员；正在构建/排队时不会重复触发）",
         "params": {},
-        "run": _tool_trigger_build,
+        "run": TOOL_HANDLERS.inject("trigger_build"),
         "cache": None,
         # 会真的跑流水线：同样是「问一句再执行」。
         "requires_confirmation": True,
@@ -2186,8 +2223,9 @@ TOOL_REGISTRY: dict[str, dict] = {
     "jenkins_log": {
         "desc": "读取 Jenkins 控制台日志/失败原因（默认最近一次构建）",
         "params": {"build": {"required": False, "type": "str"}},
-        "run": _tool_jenkins_log,
+        "run": TOOL_HANDLERS.inject("jenkins_log"),
         "cache": None,
+        "requires_confirmation": False,
     },
     "memory_save": {
         "desc": "把关键结论/约定/偏好记为长期记忆，管理员添加直接生效（仅管理员）",
@@ -2196,24 +2234,27 @@ TOOL_REGISTRY: dict[str, dict] = {
                    "kind": {"required": False, "type": "str"},
                    "scope": {"required": False, "type": "str"},
                    "source": {"required": False, "type": "str"}},
-        "run": _tool_memory_save,
+        "run": TOOL_HANDLERS.inject("memory_save"),
         "cache": None,
+        "requires_confirmation": False,
     },
     "memory_search": {
         "desc": "检索本群已审核生效的长期记忆（不返回候选/原文）",
         "params": {"query": {"required": False, "type": "str"},
                    "kind": {"required": False, "type": "str"},
                    "limit": {"required": False, "type": "int"}},
-        "run": _tool_memory_search,
+        "run": TOOL_HANDLERS.inject("memory_search"),
         "cache": None,
+        "requires_confirmation": False,
     },
     "run_calculation": {
         "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）",
         "params": {"code": {"required": True, "type": "str"}},
-        "run": _tool_run_calculation,
+        "run": TOOL_HANDLERS.inject("run_calculation"),
         "cache": None,
+        "requires_confirmation": False,
     },
-}
+})
 
 
 async def _run_tool_impl(name: str, raw_args, ctx: dict,
@@ -2338,11 +2379,11 @@ async def run_tool_structured(name: str, raw_args, ctx: dict,
 
 # ==================== 写操作网关（Phase 1） ====================
 # 初始计划只允许读操作；所有写操作必须经 validate_write_action 放行（fail-closed）
-WRITE_TOOLS = {
+WRITE_TOOLS = WriteToolRegistry({
     "send_dm", "send_group_message", "mention_all", "trigger_build", "create_todo",
     "create_calendar_event", "set_reminder", "handle_approval",
-    "submit_leave", "memory_save",
-}
+    "submit_leave", "memory_save", "clear_reminders",
+})
 # 主动路径（无人 @ 的自主触发）硬拒的「涉及隐私」工具。
 # send_dm 把内容点对点发到群外，既涉及对方隐私，也违反「只在群里回答」的红线；
 # submit_leave 会带出假期类型/时间/事由/代理人，群里展示等于全公司广播，
@@ -2661,6 +2702,7 @@ async def _run_reminder(chat_id: str, text: str, interval_min: int,
         reminder_finish(task_id)
 
 
+@TOOL_HANDLERS.register("set_reminder")
 async def _tool_set_reminder(args: dict, ctx: dict) -> str:
     uid = ctx.get("sender_id", "")
     if not is_admin(uid, ctx.get("sender", "")):
@@ -2700,6 +2742,7 @@ async def _tool_set_reminder(args: dict, ctx: dict) -> str:
                if card else "卡片发送失败，请直接把上述信息告知用户。"))
 
 
+@TOOL_HANDLERS.register("cancel_reminder")
 async def _tool_cancel_reminder(args: dict, ctx: dict) -> str:
     uid = ctx.get("sender_id", "")
     if not is_admin(uid, ctx.get("sender", "")):
@@ -2713,6 +2756,7 @@ async def _tool_cancel_reminder(args: dict, ctx: dict) -> str:
     return reminder_cancel(tid, str(ctx.get("sender") or ""))
 
 
+@TOOL_HANDLERS.register("clear_reminders")
 async def _tool_clear_reminders(args: dict, ctx: dict) -> str:
     uid = ctx.get("sender_id", "")
     if not is_admin(uid, ctx.get("sender", "")):
@@ -2720,29 +2764,31 @@ async def _tool_clear_reminders(args: dict, ctx: dict) -> str:
     return reminder_clear(str(ctx.get("sender") or ""))
 
 
-TOOL_REGISTRY["set_reminder"] = {
+TOOL_REGISTRY.register("set_reminder", {
     "desc": "创建临时定时提醒（管理员专用；每N分钟发一次文字，发满M次自动关闭；返回任务号，可取消；"
             "不能@机器人——钉钉机器人之间无法互相@）",
     "params": {"text": {"required": True, "type": "str"},
                "interval_minutes": {"required": True, "type": "int"},
                "times": {"required": True, "type": "int"}},
-    "run": _tool_set_reminder,
+    "run": TOOL_HANDLERS.inject("set_reminder"),
     "cache": None,  # 写操作不缓存
-}
-TOOL_REGISTRY["cancel_reminder"] = {
+    "requires_confirmation": False,
+})
+TOOL_REGISTRY.register("cancel_reminder", {
     "desc": "取消定时提醒（管理员专用）：传任务号 R-xxxx 精准取消；不传则列出进行中的任务",
     "params": {"task_id": {"required": False, "type": "str"}},
-    "run": _tool_cancel_reminder,
+    "run": TOOL_HANDLERS.inject("cancel_reminder"),
     "cache": None,
-}
-TOOL_REGISTRY["clear_reminders"] = {
+    "requires_confirmation": False,
+})
+TOOL_REGISTRY.register("clear_reminders", {
     "desc": "一键清空全部进行中的定时提醒（管理员专用，需二次确认）",
     "params": {},
-    "run": _tool_clear_reminders,
+    "run": TOOL_HANDLERS.inject("clear_reminders"),
     "cache": None,
     # 批量终止属于破坏性写操作：走写确认网关挂起，用户回「确认」才执行
     "requires_confirmation": True,
-}
+})
 
 
 # ==================== Sys1 决策网关 + 意图澄清（PRD F19，M2c） ====================
@@ -5076,6 +5122,7 @@ def _extract_slots(question: str, sender: str = "", sender_id: str = "") -> dict
     return {"asker": asker, "target": "", "intent": "general"}
 
 
+@INTENT_HANDLERS.register("leader")
 async def maybe_answer_leader_question(chat_id: str, sender: str, question: str,
                                        deadline: float | None = None,
                                        sender_id: str = "",
@@ -5292,6 +5339,7 @@ async def _asker_dept(ctx: dict, budget: float) -> str:
     return m.group(1).strip() if m else ""
 
 
+@INTENT_HANDLERS.register("role_members")
 async def maybe_answer_role_question(chat_id: str, sender: str, question: str,
                                      deadline: float | None = None,
                                      sender_id: str = "",
@@ -5437,6 +5485,7 @@ _ATTR_KEYS = {
 }
 
 
+@INTENT_HANDLERS.register("self_attribute")
 async def maybe_answer_self_attribute(chat_id: str, sender: str, question: str,
                                       deadline: float | None = None,
                                       sender_id: str = "",
@@ -5499,6 +5548,7 @@ async def maybe_answer_self_attribute(chat_id: str, sender: str, question: str,
     return f"{display_name(sender, sender_id)}，你的{raw_attr}是：{value}"
 
 
+@INTENT_HANDLERS.register("dept_members")
 async def maybe_answer_dept_members(chat_id: str, sender: str, question: str,
                                     deadline: float | None = None,
                                     sender_id: str = "",
@@ -5569,6 +5619,7 @@ def _leader_names(obs: str) -> list[str]:
     return names
 
 
+@INTENT_HANDLERS.register("relationship")
 async def maybe_answer_relationship(chat_id: str, sender: str, question: str,
                                     deadline: float | None = None,
                                     sender_id: str = "",
@@ -5751,6 +5802,7 @@ async def _search_people_by_titles(include: list[str], exclude: list[str],
                   key=lambda p: _title_rank(_strip_highlight(_pick(p, "title", "position"))))
 
 
+@INTENT_HANDLERS.register("executives")
 async def maybe_answer_title_class(chat_id: str, sender: str, question: str,
                                    deadline: float | None = None,
                                    sender_id: str = "",
@@ -5803,6 +5855,7 @@ def _split_text(text: str, limit: int = 3500) -> list[str]:
     return chunks or [str(text or "")[:limit]]
 
 
+@INTENT_HANDLERS.register("contact_info")
 async def maybe_answer_contact_info(chat_id: str, sender: str, question: str,
                                     deadline: float | None = None,
                                     sender_id: str = "",
@@ -5879,6 +5932,7 @@ async def maybe_answer_contact_info(chat_id: str, sender: str, question: str,
             "以下是公开的姓名/职位/部门：\n" + "\n".join(public_lines))
 
 
+@INTENT_HANDLERS.register("document_qa")
 async def maybe_answer_doc_link(chat_id: str, sender: str, question: str,
                                 deadline: float | None = None,
                                 sender_id: str = "",
@@ -6245,6 +6299,7 @@ async def maybe_answer_casual_chat(chat_id: str, sender: str, question: str,
         chat_id, sender, question, deadline, sender_id, admin, data)
 
 
+@INTENT_HANDLERS.register("person_profile")
 async def maybe_answer_person_profile(chat_id: str, sender: str, question: str,
                                       deadline: float | None = None,
                                       sender_id: str = "",
@@ -6548,6 +6603,7 @@ async def maybe_answer_redpacket(chat_id: str, sender: str, question: str,
     return f"本群{label}（{day}）发过红包的有 {len(per)} 人，共 {len(rows)} 个：\n" + "\n".join(lines)
 
 
+@INTENT_HANDLERS.register("group_members")
 async def maybe_answer_group_members_intent(
     chat_id: str, sender: str, question: str,
     deadline=None, sender_id: str = "", slots: dict | None = None,
@@ -6566,6 +6622,7 @@ _WORKCHAT_RUNNING: set[str] = set()
 _WORKCHAT_BG_TASKS: set[asyncio.Task] = set()
 
 
+@INTENT_HANDLERS.register("work_chat_export")
 async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
                                  deadline: float | None = None,
                                  sender_id: str = "",
@@ -6644,22 +6701,35 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
 # 确定性意图 handler 的唯一注册表。
 # 谁有确定性能力只在这里声明一次：dispatch_intent、多任务子问题、覆盖补答都从这里取，
 # 不再各自维护一份子集——多任务子问题曾经因为没有查这张表而绕过全部 handler。
-INTENT_ROUTES = {
-    "leader": ("LEADER", maybe_answer_leader_question),
-    "role_members": ("ROLE", maybe_answer_role_question),
-    "dept_members": ("DEPT", maybe_answer_dept_members),
-    "self_attribute": ("SELF", maybe_answer_self_attribute),
-    "executives": ("EXEC", maybe_answer_title_class),
-    "contact_info": ("CONTACT", maybe_answer_contact_info),
-    "document_qa": ("DOC", maybe_answer_doc_link),
-    "relationship": ("RELATION", maybe_answer_relationship),
-    "person_profile": ("PROFILE", maybe_answer_person_profile),
-    "group_members": ("GROUP-MEMBERS", maybe_answer_group_members_intent),
-    "work_chat_export": ("WORK-CHAT", maybe_answer_work_chat),
-}
+INTENT_ROUTES = IntentRouteRegistry({
+    "leader": ("LEADER", INTENT_HANDLERS.inject("leader")),
+    "role_members": ("ROLE", INTENT_HANDLERS.inject("role_members")),
+    "dept_members": ("DEPT", INTENT_HANDLERS.inject("dept_members")),
+    "self_attribute": ("SELF", INTENT_HANDLERS.inject("self_attribute")),
+    "executives": ("EXEC", INTENT_HANDLERS.inject("executives")),
+    "contact_info": ("CONTACT", INTENT_HANDLERS.inject("contact_info")),
+    "document_qa": ("DOC", INTENT_HANDLERS.inject("document_qa")),
+    "relationship": ("RELATION", INTENT_HANDLERS.inject("relationship")),
+    "person_profile": ("PROFILE", INTENT_HANDLERS.inject("person_profile")),
+    "group_members": ("GROUP-MEMBERS", INTENT_HANDLERS.inject("group_members")),
+    "work_chat_export": ("WORK-CHAT", INTENT_HANDLERS.inject("work_chat_export")),
+})
 
 # 覆盖补答只对「槽位驱动的事实型意图」重新取数；白名单唯一归属在 coverage.py。
 from agent_core.delivery.coverage import ENFORCEABLE_INTENTS as ANSWER_COMPLETE_INTENTS
+
+
+def validate_registries() -> None:
+    """启动断言：注册表可枚举、可校验，写工具缺 requires_confirmation 声明即失败。"""
+    TOOL_REGISTRY.validate()
+    WRITE_TOOLS.validate(TOOL_REGISTRY)
+    INTENT_ROUTES.validate()
+    TOOL_HANDLERS.validate()
+    INTENT_HANDLERS.validate()
+
+
+# 模块导入即启动校验，契约缺口在启动时暴露，而不是等到模型调用才炸。
+validate_registries()
 
 
 def has_deterministic_handler(intent_name: str) -> bool:
