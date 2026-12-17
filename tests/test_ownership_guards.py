@@ -77,7 +77,8 @@ class TestFailureTextSingleEntry(unittest.TestCase):
 
     def test_only_degrade_formats_the_model_error_template(self) -> None:
         offenders = []
-        for path in [ROOT / "reply_bot.py", *sorted((ROOT / "agent_core").rglob("*.py"))]:
+        for path in [*sorted((ROOT / "app").rglob("*.py")),
+                     *sorted((ROOT / "agent_core").rglob("*.py"))]:
             src = path.read_text(encoding="utf-8")
             if "MODEL_ERROR_ANSWER.format(" in src and path.name != "degrade.py":
                 offenders.append(str(path.relative_to(ROOT)))
@@ -85,7 +86,7 @@ class TestFailureTextSingleEntry(unittest.TestCase):
                          "这些文件又自己拼接模型异常话术，应改调 pipeline.degrade")
 
     def test_templates_are_declared_only_in_degrade(self) -> None:
-        src = (ROOT / "reply_bot.py").read_text(encoding="utf-8")
+        src = (ROOT / "app/runtime/reply_bot.py").read_text(encoding="utf-8")
         self.assertNotIn("RATE_LIMIT_ANSWER = (", src)
         self.assertNotIn("MODEL_ERROR_ANSWER = (", src)
         self.assertNotIn("AI 开小差了", src)

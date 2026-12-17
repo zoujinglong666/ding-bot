@@ -37,11 +37,24 @@ def _is_test_process() -> bool:
     # pytest 在用例执行期会设置该变量；导入期（收集模块）还没有，因此下面还要看 argv。
     if os.getenv("PYTEST_CURRENT_TEST", "").strip():
         return True
+    test_runners = ("unittest", "pytest", "hypothesis")
+    # `python -m unittest` / `python -m pytest`：Windows 下 sys.argv[0] 可能是
+    # `python.exe -m unittest`（不是真实路径），sys.orig_argv 则是完整命令行。
+    orig = list(getattr(sys, "orig_argv", []) or [])
+    for idx, token in enumerate(orig[:-1]):
+        if token == "-m" and orig[idx + 1].split(".")[0] in test_runners:
+            return True
+    argv0 = sys.argv[0] if sys.argv else ""
+    argv0_tokens = argv0.replace("\\", "/").split()
+    if "-m" in argv0_tokens:
+        idx = argv0_tokens.index("-m")
+        if idx + 1 < len(argv0_tokens) and argv0_tokens[idx + 1].split(".")[0] in test_runners:
+            return True
     if len(sys.argv) > 1:
         module = sys.argv[1]
-        if module in ("unittest", "pytest", "hypothesis") or module.startswith("tests."):
+        if module in test_runners or module.startswith("tests."):
             return True
-    argv = sys.argv[0] if sys.argv else ""
+    argv = argv0
     if not argv or argv.startswith("-"):
         return False
     script = Path(argv).resolve()
@@ -49,8 +62,12 @@ def _is_test_process() -> bool:
             or script.name.startswith("test_")
             or script.name.lower() in ("pytest", "py.test", "pytest.exe", "py.test.exe")):
         return True
-    # `python -m pytest` 的 argv[0] 是 site-packages/pytest/__main__.py：
-    # 只看脚本名会漏判，测试就会直接写生产库（2026-12-16 回放器自检踩到）。
+    # `python -m pytest` / `python -m unittest` 的 argv[0] 是
+    # site-packages/pytest/__main__.py 或 Lib/unittest/__main__.py：
+    # 只看脚本名会漏判，测试就会直接写生产库（2026-12-16 回放器自检踩到 pytest；
+    # 2026-12-17 `python -m unittest discover` 同样漏判并改写了生产 histories.json）。
+    if script.name == "__main__.py" and script.parent.name in ("pytest", "unittest"):
+        return True
     if "site-packages" in script.parts and "pytest" in script.parts:
         return True
     return False

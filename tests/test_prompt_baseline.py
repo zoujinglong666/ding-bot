@@ -15,11 +15,11 @@ from evals.prompt_baseline import (collect_prompts, compare_baseline,  # noqa: E
                                    load_baseline)
 
 CORE_KEYS = (
-    "agent_intent.py:<module>:INTENT_SYSTEM_PROMPT",
-    "agent_planning.py:<module>:PLANNER_SYSTEM",
-    "bot.py:<module>:SYSTEM_PROMPT",
-    "reply_bot.py:_gen_clarify_options:prompt",
-    "reply_bot.py:answer_with_tools:strict_prompt",
+    "app/intent/agent_intent.py:<module>:INTENT_SYSTEM_PROMPT",
+    "app/intent/agent_planning.py:<module>:PLANNER_SYSTEM",
+    "app/runtime/bot.py:<module>:SYSTEM_PROMPT",
+    "app/runtime/reply_bot.py:_gen_clarify_options:prompt",
+    "app/runtime/reply_bot.py:answer_with_tools:strict_prompt",
 )
 
 

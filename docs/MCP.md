@@ -1,7 +1,7 @@
 # 外部 MCP 服务接入（2026-12-16）
 
 机器人通过单一只读工具 `mcp`（`server + tool + args`）调用外部 MCP 服务器。
-实现：`mcp_tools.py`；注册表入口在 `reply_bot.TOOL_REGISTRY["mcp"]`；
+实现：`app/tools/mcp_tools.py`；注册表入口在 `reply_bot.TOOL_REGISTRY["mcp"]`；
 证据来源 `tool_evidence.TOOL_SOURCES["mcp"]`，失败前缀 `MCP 工具调用失败`
 已登记 `tool_evidence._tool_failed`（失败不缓存、不当证据，I3/I4）。
 

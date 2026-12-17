@@ -166,7 +166,7 @@ class HandlerInjectionTest(unittest.TestCase):
         self.assertIs(rb._tool_fetch_url, original)
 
     def test_ast_guards_registry_definitions_and_decorators(self) -> None:
-        tree = ast.parse((ROOT / "reply_bot.py").read_text(encoding="utf-8"))
+        tree = ast.parse(Path(rb.__file__).read_text(encoding="utf-8"))
         assignments = {}
         decorated = {}
         for node in tree.body:

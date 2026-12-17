@@ -18,4 +18,4 @@ ignore = [
 "tests/*" = ["SIM"]
 # sqlite3.Row 的 `in` 判断的是“值”而不是“列名”，`keys()` 是必要的，
 # 不适用 SIM118（`key in dict`）改写。
-"memory_store.py" = ["SIM118"]
+"app/memory/memory_store.py" = ["SIM118"]

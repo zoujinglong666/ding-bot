@@ -36,7 +36,7 @@ class SingleSendExitTest(unittest.TestCase):
 
     def test_known_long_tail_paths_go_through_exit(self):
         """提醒 / 卡片回调 / 后台导出这些「回合外」文本也必须走 `_say`。"""
-        source = (ROOT / "reply_bot.py").read_text(encoding="utf-8", errors="ignore")
+        source = (ROOT / "app/runtime/reply_bot.py").read_text(encoding="utf-8", errors="ignore")
         self.assertIn("async def _say(", source)
         self.assertIn("await _say(chat_id, f\"⏰ 定时提醒", source)
         self.assertIn("spawn(_say(", source)

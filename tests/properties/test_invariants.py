@@ -58,7 +58,7 @@ class TestFiniteDomainProofs(unittest.TestCase):
         self.assertEqual(bad, [], "存在未显式声明 strict 的 zip 调用")
 
     def test_no_unguarded_create_task_proven_by_ast(self) -> None:
-        path = ROOT / "reply_bot.py"
+        path = Path(rb.__file__)
         tree = ast.parse(path.read_text(encoding="utf-8"))
         parents: dict[ast.AST, ast.AST] = {}
         for parent in ast.walk(tree):

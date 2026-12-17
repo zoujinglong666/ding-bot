@@ -464,7 +464,7 @@ class TestEvidenceWiring(unittest.TestCase):
 
 class TestNoShellUsage(unittest.TestCase):
     def test_module_never_uses_shell_true(self) -> None:
-        source = (ROOT / "agent_reach_tools.py").read_text(encoding="utf-8")
+        source = Path(reach.__file__).read_text(encoding="utf-8")
         self.assertNotIn("shell=True", source)
         self.assertNotIn("create_subprocess_shell", source)
 

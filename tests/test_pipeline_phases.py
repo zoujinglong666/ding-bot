@@ -132,7 +132,7 @@ class TestDegrade(unittest.TestCase):
 
 class TestStageBoundary(unittest.TestCase):
     def test_main_chain_is_thin(self) -> None:
-        node = ast.parse((ROOT / "reply_bot.py").read_text(encoding="utf-8"))
+        node = ast.parse(Path(reply_bot.__file__).read_text(encoding="utf-8"))
         fn = next(n for n in ast.walk(node)
                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "_handle_event_impl")
         ifs = sum(1 for n in ast.walk(fn) if isinstance(n, ast.If))

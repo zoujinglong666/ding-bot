@@ -1,0 +1,318 @@
+# -*- coding: utf-8 -*-
+"""模型网关：单一 provider —— 硅基流动 SiliconFlow（OpenAI 兼容接口）。
+
+变更记录：
+- 2026-12-09：主模型 deepseek-ai/DeepSeek-V4-Flash → THUDM/GLM-Z1-9B-0414；
+  意图识别继续走独立模型 Qwen/Qwen3-8B。两者同一 provider，仍只有一个网关。
+  同类模型改为「模型链」（LLM_MODELS / INTENT_MODELS）：链内前一个不可用时按序切换，
+  可配置任意多个；切换仅在网关一处发生，并通过回调写入 trace，不做静默降级。
+- 2026-12-08：原 Agnes 主模型 + OpenRouter 备用 → 智谱 GLM-4.7-Flash → 硅基流动。
+  智谱免费池实测约 50% 请求撞 1305「访问量过大」（间隔 6s 也无改善），
+  换成硅基流动；仍保持「只有一个 provider」，不做静默切换。
+
+设计约束：
+- 调用方统一走 `ai_client.chat.completions.create(...)`，本模块只替换对象，不动调用点；
+- 仍是单一 provider（硅基流动），模型链里的候选也全部来自同一网关；
+  「这句到底是谁答的」通过 failover 回调写入 trace，不做静默降级；
+- 故障切换只发生在网关一处：`chain_for()` 决定候选链，`create_with_failover()` 按序尝试；
+  上层 reply_bot 的 rate_limit / model_error 策略保持不变（链内全灭仍如实告知用户）；
+- 图片生成走 SenseNova（token.sensenova.cn），视频生成仍走 Agnes media_base()；
+  两者都在 media_tools，不跟随对话模型切换。
+
+环境变量：
+- LLM_API_KEY      硅基流动 API Key（https://cloud.siliconflow.cn/account/ak）
+- LLM_BASE_URL     默认 https://api.siliconflow.cn/v1
+- LLM_MODELS       主力模型链，逗号分隔，前一个不可用按序切下一个；未配置时退化为 LLM_MODEL
+- LLM_MODEL        主力模型（模型链的首项），默认 THUDM/GLM-Z1-9B-0414
+- INTENT_MODELS    意图识别模型链，逗号分隔；未配置时退化为 INTENT_MODEL
+- INTENT_MODEL     意图识别专用模型，默认 Qwen/Qwen3-8B；只影响 classify_intent_llm
+- LLM_THINKING     1 时开思考链（请求体 enable_thinking=true），作用于主模型
+- INTENT_THINKING  意图识别思考链开关，默认 0；与 LLM_THINKING 解耦，避免分类被推理拖慢
+- LLM_ATTEMPT_TIMEOUT 模型链中单个候选的超时秒数（默认 20）；超时后切下一个而非等外层取消
+- INTENT_ATTEMPT_TIMEOUT 意图链单个候选的超时秒数（默认 8）；实测正常 3s、卡死 15s+
+- INTENT_TIMEOUT  意图链总预算的基准（默认 15），总预算 = 基准 × 候选数
+- LLM_RETRY_MAX    503/超时等可重试错误的最大尝试次数，默认 3
+- MEDIA_BASE_URL      视频生成网关地址，默认沿用原 Agnes hub
+- SENSENOVA_IMAGE_MODEL 生图模型，默认 sensenova-u1.5-lite（SenseNova U 系列）
+生图端点/密钥复用 SENSENOVA_BASE_URL / SENSENOVA_API_KEY（见 vision_tools）。
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from types import SimpleNamespace
+from typing import Any
+
+from openai import AsyncOpenAI
+
+DEFAULT_BASE = "https://api.siliconflow.cn/v1"
+DEFAULT_MODEL = "THUDM/GLM-Z1-9B-0414"
+# 意图识别专用模型：与主对话模型解耦，便于用小模型压低分类延迟/成本。
+# 仍是同一 provider（硅基流动 OpenAI 兼容端点），不引入第二个网关。
+DEFAULT_INTENT_MODEL = "Qwen/Qwen3-8B"
+DEFAULT_MEDIA_BASE = "https://apihub.agnes-ai.com/v1"
+# 生图已切到 SenseNova U 系列（兼容 OpenAI /v1/images/generations）。
+# 通用文生图选 u1.5-lite；u1-fast 是信息图专用、尺寸固定在 2K 比例，不适合普通生图。
+DEFAULT_IMAGE_MODEL = "sensenova-u1.5-lite"
+DEFAULT_VIDEO_MODEL = "agnes-video-2.5-flash"
+
+
+def _cfg(name: str, default: str = "") -> str:
+    # 环境变量存在但留空时按未配置处理，避免空串覆盖下面的默认值。
+    return str(os.getenv(name) or default or "").strip()
+
+
+def api_key() -> str:
+    return _cfg("LLM_API_KEY")
+
+
+def primary_base() -> str:
+    return _cfg("LLM_BASE_URL", DEFAULT_BASE)
+
+
+def _model_chain(multi_key: str, single_key: str, default: str) -> list[str]:
+    """读取模型链：复数变量优先，逗号/中文逗号分隔；未配置时退化成单项。"""
+    raw = _cfg(multi_key)
+    if raw:
+        parts = [p.strip() for p in raw.replace("，", ",").split(",") if p.strip()]
+        if parts:
+            return list(dict.fromkeys(parts))
+    return [_cfg(single_key, default)]
+
+
+def primary_models() -> list[str]:
+    return _model_chain("LLM_MODELS", "LLM_MODEL", DEFAULT_MODEL)
+
+
+def intent_models() -> list[str]:
+    return _model_chain("INTENT_MODELS", "INTENT_MODEL", DEFAULT_INTENT_MODEL)
+
+
+def primary_model() -> str:
+    """主力模型（链首），供日志/显式指定使用；实际调用由 chain_for 展开整条链。"""
+    return primary_models()[0]
+
+
+def intent_model() -> str:
+    """意图识别模型（链首），默认 Qwen/Qwen3-8B。"""
+    return intent_models()[0]
+
+
+def chain_for(model: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """把调用方传入的 model 解析成候选链。
+
+    调用方仍旧传单个模型名（AGNES_MODEL / INTENT_MODEL），这里按链首身份自动展开，
+    因此几十处 create(...) 调用点无需改动。显式传入不在任何链内的模型名时保持单项，
+    视为调用方主动指定，不做故障切换。
+    """
+    if isinstance(model, (list, tuple)):
+        out = [str(m).strip() for m in model if str(m).strip()]
+        return out or primary_models()
+    if not model:
+        return primary_models()
+    for chain in (primary_models(), intent_models()):
+        if chain and model == chain[0]:
+            return list(chain)
+    return [model]
+
+
+def image_model() -> str:
+    """生图模型（SenseNova）。
+
+    不再读取旧的 MEDIA_IMAGE_MODEL：生产 .env 里它曾是 Agnes 模型名，
+    兼容别名会让「全部切到 SenseNova」在真实环境失效。需要换模型时配
+    SENSENOVA_IMAGE_MODEL。
+    """
+    return _cfg("SENSENOVA_IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
+
+
+def image_base() -> str:
+    """生图端点基址：复用 SenseNova 视觉的 base，与视频 Agnes 网关解耦。"""
+    # 延迟引入避免与 vision_tools 形成导入环（两者都只依赖 os）。
+    from app.tools.vision_tools import base_url
+    return base_url()
+
+
+def image_api_key() -> str:
+    """生图鉴权：复用 SenseNova API Key，不再使用 AGNES_API_KEY。"""
+    from app.tools.vision_tools import api_key
+    return api_key()
+
+
+def video_model() -> str:
+    return _cfg("MEDIA_VIDEO_MODEL", DEFAULT_VIDEO_MODEL)
+
+
+def media_base() -> str:
+    """图片/视频生成网关：与对话模型解耦，切换对话模型不会打断出图/出视频。"""
+    return _cfg("MEDIA_BASE_URL", DEFAULT_MEDIA_BASE)
+
+
+def thinking_enabled() -> bool:
+    return _cfg("LLM_THINKING", "0") != "0"
+
+
+def intent_thinking_enabled() -> bool:
+    """意图识别的思考链开关，默认关；主模型开思考不应拖慢结构化分类。"""
+    return _cfg("INTENT_THINKING", "0") != "0"
+
+
+def attempt_timeout(chain: list[str]) -> float:
+    """模型链里单个候选的超时：意图链读 INTENT_TIMEOUT，其余读 LLM_ATTEMPT_TIMEOUT。
+
+    必须小于调用方的整条链预算，卡住的候选才能由网关自己判超时并切下一个，
+    而不是被外层 wait_for 连整条链一起取消（那样用户会收到弃权/兜底）。
+    """
+    is_intent = bool(chain) and chain == intent_models()
+    key, default = (("INTENT_ATTEMPT_TIMEOUT", "8") if is_intent
+                    else ("LLM_ATTEMPT_TIMEOUT", "20"))
+    try:
+        return max(1.0, float(_cfg(key, default) or default))
+    except ValueError:
+        return float(default)
+
+
+def _with_thinking(kwargs: dict) -> dict:
+    """思考链开关：硅基流动是请求体顶层布尔参数 enable_thinking，默认 false。
+
+    注意：openai SDK 会校验关键字参数，非标准字段必须走 extra_body 透传，
+    直接写 enable_thinking=... 会抛 TypeError（实测）。
+    仍显式传值：供应商改默认值后思维 token 会吃掉 max_tokens（智谱那颗就是
+    默认开思考，max_tokens=200 全被 reasoning 吃光、content 为空）。
+    """
+    out = dict(kwargs)
+    raw = out.get("extra_body")
+    extra = dict(raw) if isinstance(raw, dict) else {}
+    extra.setdefault("enable_thinking", thinking_enabled())
+    out["extra_body"] = extra
+    return out
+
+
+def _is_transient_busy(exc: BaseException) -> bool:
+    """只重试「平台过载/连接抖动」；429 属 TPM 配额，重试无效，交给上层限流策略。"""
+    text = str(exc or "").lower()
+    if "503" in text or "overloaded" in text or "50505" in text:
+        return True
+    name = type(exc).__name__
+    return "Connection" in name or "Timeout" in name or "timed out" in text
+
+
+async def _create_with_retry(client: Any, *, model: str, messages: Any,
+                            kwargs: dict, retry_transient: bool = True) -> Any:
+    # 单模型模式下 503/连接抖动短暂重试；模型链模式下直接切下一个，
+    # 否则「卡住 → 重试 3 次」会把整条链预算吃光，用户又收到兜底。
+    attempts = max(1, int(_cfg("LLM_RETRY_MAX", "3") or 3)) if retry_transient else 1
+    backoff = float(_cfg("LLM_RETRY_BACKOFF", "0.8") or 0.8)
+    for i in range(attempts):
+        try:
+            return await client.chat.completions.create(
+                model=model, messages=messages, **_with_thinking(kwargs))
+        except Exception as exc:
+            if i == attempts - 1 or not retry_transient or not _is_transient_busy(exc):
+                raise
+            print(f"[MODEL] 平台拥塞（第 {i + 1} 次），{backoff * (i + 1):.1f}s 后重试")
+            await asyncio.sleep(backoff * (i + 1))
+
+
+_failover_hook = None
+
+
+def set_failover_hook(fn) -> None:
+    """注册切换观测回调 fn(from_model, to_model, exc)；由上层写入 trace。"""
+    global _failover_hook
+    _failover_hook = fn
+
+
+def _notify_failover(src: str, dst: str, exc: BaseException) -> None:
+    if _failover_hook is None:
+        return
+    try:
+        _failover_hook(src, dst, exc)
+    except Exception:
+        pass  # 观测失败绝不能影响故障切换本身
+
+
+async def create_with_failover(client: Any, *, models: list[str], messages: Any,
+                               kwargs: dict, attempt_timeout_s: float | None = None) -> Any:
+    """按模型链顺序尝试；前一个失败/超时才切下一个，链内全灭抛最后一次异常。
+
+    每个候选各自带超时（attempt_timeout_s），所以「卡住不返回」也会在网关层
+    被判定为失败并切换；调用方看到的仍是正常答复，不会收到弃权或异常提示。
+    """
+    chain = list(models) or primary_models()
+    call_kwargs = dict(kwargs)
+    if attempt_timeout_s is not None:
+        call_kwargs.setdefault("timeout", attempt_timeout_s)
+    last_exc: BaseException | None = None
+    for i, name in enumerate(chain):
+        try:
+            return await _create_with_retry(
+                client, model=name, messages=messages, kwargs=call_kwargs,
+                retry_transient=False)
+        except Exception as exc:
+            last_exc = exc
+            if i == len(chain) - 1:
+                break
+            nxt = chain[i + 1]
+            print(f"[MODEL] {name} 不可用（{type(exc).__name__}: {str(exc)[:80]}），"
+                  f"切换 {nxt}（{i + 2}/{len(chain)}）")
+            _notify_failover(name, nxt, exc)
+    raise last_exc  # type: ignore[misc]
+
+
+def assistant_message(response: Any) -> dict:
+    """从 SDK 响应提取可回传的 assistant 消息（保留思考内容，便于多轮衔接）。"""
+    try:
+        msg = response.choices[0].message
+    except (AttributeError, IndexError, TypeError):
+        return {}
+    out = {"role": "assistant", "content": getattr(msg, "content", None)}
+    extra = getattr(msg, "model_extra", None)
+    if isinstance(extra, dict):
+        for key in ("reasoning_content", "reasoning_details"):
+            if extra.get(key):
+                out[key] = extra[key]
+    return out
+
+
+class _Completions:
+    def __init__(self, gateway: ModelClient) -> None:
+        self._gateway = gateway
+
+    async def create(self, *, model: str | list[str] | tuple[str, ...] | None = None,
+                     messages: Any = None, **kwargs: Any) -> Any:
+        client = self._gateway.primary
+        if client is None:
+            raise RuntimeError("模型不可用：未配置 LLM_API_KEY（硅基流动）")
+        chain = chain_for(model or primary_model())
+        if len(chain) == 1:
+            return await _create_with_retry(
+                client, model=chain[0], messages=messages, kwargs=kwargs)
+        return await create_with_failover(
+            client, models=chain, messages=messages, kwargs=kwargs,
+            attempt_timeout_s=attempt_timeout(chain))
+
+
+class ModelClient:
+    """保持 ai_client.chat.completions.create(...) 调用形式不变。"""
+
+    def __init__(self, *, primary: Any = None) -> None:
+        if primary is not None:
+            self.primary = primary
+        else:
+            key = api_key()
+            self.primary = AsyncOpenAI(
+                api_key=key,
+                base_url=primary_base(),
+                timeout=float(_cfg("LLM_TIMEOUT_SECONDS", "60") or 60),
+                max_retries=0,      # 重试策略统一由上层决定（限流/故障要如实告知用户）
+            ) if key else None
+        self.chat = SimpleNamespace(completions=_Completions(self))
+
+    @property
+    def configured(self) -> bool:
+        return self.primary is not None
+
+
+# 兼容旧引用名（历史代码/测试仍按 DualModelClient 导入）
+DualModelClient = ModelClient

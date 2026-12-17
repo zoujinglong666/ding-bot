@@ -1978,7 +1978,7 @@ def _product_link_gate() -> str:
 
 def _route_not_blocking() -> str:
     """回归：路由必须走线程池，否则首次加载 embedding 会卡住事件循环。"""
-    src = open("reply_bot.py", encoding="utf-8").read()
+    src = open(reply_bot.__file__, encoding="utf-8").read()
     # 只认「在线程池里调用 semantic_route」，参数名随阶段重构变化不影响判定。
     return f"to_thread={'asyncio.to_thread(semantic_route' in src}"
 
@@ -2007,7 +2007,7 @@ def _timeout_no_duplicate() -> str:
     sent = message_delivery.scope_has_sent("t-sent")
     message_delivery.forget_scope("t-sent")
     cleaned = "t-sent" not in message_delivery._SCOPE_SENT
-    src = open("reply_bot.py", encoding="utf-8").read()
+    src = open(reply_bot.__file__, encoding="utf-8").read()
     return (f"empty={empty} sent={sent} cleaned={cleaned} "
             f"worker_guard={'scope_has_sent(tid)' in src}")
 
@@ -2018,7 +2018,7 @@ def _bot_identity_auto() -> str:
         bot_names_from_roster, is_bot_message, is_bot_sender,
     )
 
-    src = open("chat_tools.py", encoding="utf-8").read()
+    src = open(chat_tools.__file__, encoding="utf-8").read()
     hardcoded = "_FALLBACK_BOT_NAMES" in src
     names = bot_names_from_roster(
         [{"name": "新机器人A"}, {"botName": "CI小助手"}],

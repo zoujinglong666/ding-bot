@@ -67,6 +67,27 @@ class TestStateDirIsolation(unittest.TestCase):
         finally:
             sys.argv[:] = old
 
+    def test_unittest_discover_process_is_recognized(self) -> None:
+        import tempfile
+
+        from agent_core import state_paths
+        old = sys.argv[:]
+        discover_entry = Path(tempfile.gettempdir()) / "unittest" / "__main__.py"
+        sys.argv[:] = [str(discover_entry), "discover", "-s", "tests"]
+        try:
+            self.assertTrue(state_paths._is_test_process())
+        finally:
+            sys.argv[:] = old
+
+    def test_unittest_dash_m_argv0_is_recognized(self) -> None:
+        from agent_core import state_paths
+        old = sys.argv[:]
+        sys.argv[:] = ["python.exe -m unittest", "discover", "-s", "tests"]
+        try:
+            self.assertTrue(state_paths._is_test_process())
+        finally:
+            sys.argv[:] = old
+
 
 class TestResolveGroupIds(unittest.TestCase):
     """批次2：群 ID 解析在同一个事件循环内完成。"""

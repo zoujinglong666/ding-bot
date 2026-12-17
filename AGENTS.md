@@ -132,6 +132,11 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 ## 5. 代码地图（省探索成本）
 
+> **目录分层（2026-12-17）**：业务实现统一迁入 `app/{runtime,intent,memory,tools,flows,integrations,config}/`；
+> 根目录同名 `.py` 只是启动入口 / 旧导入 shim（`import reply_bot` 与 `app.runtime.reply_bot`
+> 是同一个模块对象，monkeypatch 仍然作用于实现）。运行时 JSON/SQLite 等数据文件仍落项目根目录；
+> 下文裸文件名对应 `app/` 下的同名实现（如 `reply_bot.py` → `app/runtime/reply_bot.py`）。
+
 | 关注点 | 位置 |
 |---|---|
 | 主链编排（**只做**取事件→走阶段→发结果） | `reply_bot.py` `_handle_event_impl`（约 31 行 / ≤5 个 if） |

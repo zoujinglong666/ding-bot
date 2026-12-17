@@ -130,10 +130,10 @@ CLI 未安装时**不会**回答「没有查到相关内容」，而是明确说
 
 | 关注点 | 位置 |
 |---|---|
-| 工具实现（CLI 定位、目录缓存、argv 组装、结果/错误渲染） | `agent_reach_tools.py` |
+| 工具实现（CLI 定位、目录缓存、argv 组装、结果/错误渲染） | `app/tools/agent_reach_tools.py` |
 | 注册表登记（含缓存键 TTL 180s） | `reply_bot.TOOL_REGISTRY["agent_reach"]` |
 | 意图白名单 | `agent_core/intent_layer.py::INTENT_TOOLS`（`web_search` / `knowledge` / `document_qa` / `general`） |
-| 规划器提示 | `agent_planning.py::PLANNER_TOOL_HINTS["agent_reach"]` + `PLANNER_SYSTEM` 分工规则 |
+| 规划器提示 | `app/intent/agent_planning.py::PLANNER_TOOL_HINTS["agent_reach"]` + `PLANNER_SYSTEM` 分工规则 |
 | 证据归类 | `tool_evidence.TOOL_SOURCES` / `_tool_failed` |
 | URL 摘要取材（判平台 + 取字幕） | `agent_reach_tools.read_url_info` + `reply_bot.maybe_summarize_url` |
 | 抓取形态信号（页面壳 vs 文章） | `agent_core/web_fetch.content_shape` → `fetch_url(...)["thin"]` |

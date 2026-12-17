@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""CI 集成的共享默认值，避免多个模块重复硬编码同一套地址/项目/分支。"""
-import os
+"""兼容入口：实现位于 app.config.ci_config。"""
+import sys
 
-GITLAB_BASE_URL = os.getenv("GITLAB_BASE_URL", "https://gitlab.dev.ctonetech.net").rstrip("/")
-GITLAB_PROJECT = os.getenv("GITLAB_PROJECT", "ctmy_erp/ctmy_erp_vue").strip().strip("/")
-GITLAB_BRANCH = os.getenv("GITLAB_BRANCH", "test").strip()
-GITLAB_VERIFY = os.getenv("GITLAB_VERIFY", "1") != "0"
+from app.config import ci_config as _impl
+
+if __name__ == "__main__":
+    raise SystemExit("请通过 app 包导入 app.config.ci_config")
+sys.modules[__name__] = _impl
