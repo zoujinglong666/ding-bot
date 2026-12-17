@@ -67,7 +67,7 @@
 - ❌ 模型失败时直接关闭所有快路径——把 I5 的延迟优势一起砍掉，属于"拆除"而非"收紧"。
 
 ### 修法（唯一归属点）
-`agent_core/fast_path.py` 的 `FastPathSpec(untrusted=deny / allow / pattern)`：不可信来源**默认 deny**，由注册表一处裁决；删掉 handler 内部全部同类判断。
+`app/agent_core/fast_path.py` 的 `FastPathSpec(untrusted=deny / allow / pattern)`：不可信来源**默认 deny**，由注册表一处裁决；删掉 handler 内部全部同类判断。
 
 ```python
 # 旧：handler 自己判
@@ -326,7 +326,7 @@ def _golden_rag_summary_uses_all_messages():
 ### 修法（结构性）
 
 ```python
-# agent_core/turn.py：compose 新增 polish 钩子（发送前唯一文本处理点）
+# app/agent_core/turn.py：compose 新增 polish 钩子（发送前唯一文本处理点）
 async def compose_turn(turn, *, send, record, notice, safe_log, display_name,
                        polish: Callable[[str], str] | None = None):
     text = turn.answer
@@ -430,7 +430,7 @@ f"规则初判（仅参考，可推翻）：{hint}\n"
 
 #### 版本 A：字段白名单 + 隐私词黑名单
 ```python
-# agent_core/intent_contract.py
+# app/agent_core/intent_contract.py
 PERSON_PROFILE_FIELDS = frozenset({"姓名","职位","部门","直属主管",...})
 if intent == "person_profile":
     ref = slots.get("target_ref")
@@ -457,7 +457,7 @@ _BOT_SELF_REFS = frozenset({"你", "您"})   # 同样被否决，同样回滚
 
 ### 最终修法（两处，零关键词）
 
-**1. few-shot 让模型真懂**（`agent_core/intent_exemplars.py`，仓库规定的 badcase 入口）：
+**1. few-shot 让模型真懂**（`app/agent_core/intent_exemplars.py`，仓库规定的 badcase 入口）：
 
 ```python
 "chitchat": (
@@ -470,7 +470,7 @@ _BOT_SELF_REFS = frozenset({"你", "您"})   # 同样被否决，同样回滚
 
 `retrieve_examples` 对「你老婆是谁」返回 chitchat 作为满分匹配，注入 prompt。实测模型从 `person_profile` 改判 `chitchat(banter)` conf=0.9。
 
-**2. 唯一规范化点做结构性事实校验**（`agent_core/preprocess.py::normalize_slots`）：
+**2. 唯一规范化点做结构性事实校验**（`app/agent_core/preprocess.py::normalize_slots`）：
 
 ```python
 # 不变量（system prompt 已声明）：不得编造 current_input 中不存在的实体。
@@ -537,7 +537,7 @@ class TaskStore:
 ### 修法（结构对照）
 
 ```python
-# 新增：StateDict 暴露统一锁（agent_core/turn_state.py）
+# 新增：StateDict 暴露统一锁（app/agent_core/turn_state.py）
 @contextmanager
 def locked(self):
     with self._lock:
@@ -599,11 +599,11 @@ def _golden_v2_task_store_unified():
 
 ### 改动前的调用点分布（grep 结果）
 ```
-reply_bot.py:62   from agent_core.memory_guard import check_memory_write, detect_memory_conflicts
+reply_bot.py:62   from app.agent_core.memory_guard import check_memory_write, detect_memory_conflicts
 reply_bot.py:1635 guard = check_memory_write(content, kind, anchor, ctx.get("evidence"))
-memory_cli.py:23  from agent_core.memory_guard import check_memory_write
+memory_cli.py:23  from app.agent_core.memory_guard import check_memory_write
 memory_cli.py:177 verdict = check_memory_write(args.content, args.kind, args.content, [])
-# ← agent_core/memory_router.py 完全没有 guard
+# ← app/agent_core/memory_router.py 完全没有 guard
 ```
 
 ### 关键设计难点
@@ -826,7 +826,7 @@ ADMISSION defer vector_low_confidence        ← 修复后
 ### 修法（唯一归属点收紧门禁）
 
 ```python
-# agent_core/intent_admission.py
+# app/agent_core/intent_admission.py
 MIN_ADMIT_SCORE  = 0.75
 MIN_ADMIT_MARGIN = 0.06
 LOW_CONFIDENCE_REASON = "vector_low_confidence"
@@ -916,7 +916,7 @@ sub_questions=[{'text':'群里有几个机器人','answer_type':'count'},
 
 ### 修法（意图决策唯一裁决点）
 
-代码关键位置：`agent_core/intent_layer.py::resolve_intent_decision`，在 `repaired_slots` 构造之后、`tools = INTENT_TOOLS.get(...)` 之前：
+代码关键位置：`app/agent_core/intent_layer.py::resolve_intent_decision`，在 `repaired_slots` 构造之后、`tools = INTENT_TOOLS.get(...)` 之前：
 
 ```python
 # 模型拆出了多条 sub_questions = 这条消息有多个独立诉求。
@@ -1046,7 +1046,7 @@ sent = await compose_turn(
   （项目既有 `_tool_send_group_message` 也是 `--as user` 发群消息，身份一致）。
 
 ### 修法（唯一归属点，不侵入 compose_turn 的 30+ 调用点）
-- `agent_core.bot_identity.resolve_at_mentions(text, members, robot_names=)` 纯函数：
+- `app.agent_core.bot_identity.resolve_at_mentions(text, members, robot_names=)` 纯函数：
   把 `@群成员名/昵称` 转成 `<@openDingTalkId>` 占位符并收集 at 标识；
   机器人名不转（保留文本 @ 由出站层去 @ 防自触发）、解析不到的人不猜测；
 - `message_delivery`：`set_at_member_provider()` 注入群成员来源（默认 None 关闭真 at），
@@ -1167,7 +1167,7 @@ prompt 的「仅管理员」文案。
 - ❌ 用 LLM 判每条消息——同步路径延迟不可接受，也会让简单判断依赖外部服务。
 
 ### 修法（唯一归属点 + 结构化优先）
-- `agent_core/semantic_labels.py`：**示例语义相似度**（embedding，缺失时 n-gram 降级）成为
+- `app/agent_core/semantic_labels.py`：**示例语义相似度**（embedding，缺失时 n-gram 降级）成为
   唯一的语义兜底入口；新增说法只补示例，不再加关键词。
 - 顺序固定：**模型结构化信号 → 示例语义 → 默认值**。
   - `pipeline_service._is_log_question(question, intent)`：`intent=build_troubleshoot/jenkins_log`
@@ -1373,11 +1373,11 @@ if vr.get("intent") and (not vr.get("accepted") or
 **修法（判断上移到唯一归属点）**：
 
 ```python
-# agent_core/intent_admission.py
+# app/agent_core/intent_admission.py
 def agreement_eligible_after_admission(vr, admission) -> bool:
     if not vr or vr.get("accepted") or admission.action != DEFER:
         return False
-    from agent_core import semantic_router  # 延迟导入避免循环依赖
+    from app.agent_core import semantic_router  # 延迟导入避免循环依赖
     return semantic_router.agreement_eligible(vr)
 
 # reply_bot：主链只读结果，不再自己拼条件
@@ -1453,7 +1453,7 @@ fastembed.common.model_management: Could not download model from HuggingFace: ti
 无代码改动。本机恢复模型缓存即可：
 ```powershell
 $env:HF_ENDPOINT='https://hf-mirror.com'
-python -c "from agent_core import embeddings; print(embeddings.available())"
+python -c "from app.agent_core import embeddings; print(embeddings.available())"
 ```
 
 ### 教训
@@ -1495,7 +1495,7 @@ python -c "from agent_core import embeddings; print(embeddings.available())"
 **旧路子的错**：`_run_reminder` 用 `asyncio.sleep(interval*60)` 拼时间，状态只在
 `active_reminders` 内存里——重启就丢、补发不了，也不存在「今天这个时刻发过没有」的记录。
 
-现在把「该不该发」收敛到 `agent_core/clock_reminder.py`（纯函数，可单测）：
+现在把「该不该发」收敛到 `app/agent_core/clock_reminder.py`（纯函数，可单测）：
 - `parse_slots("08:55,18:30")`：配置解析，非法项丢弃、全非法回落默认，避免一个逗号把提醒静默关掉；
 - `due_slots(now, slots, grace_minutes)`：只回答「现在是否落在 `[时刻, 时刻+宽限]` 内」——
   宽限 10 分钟用于重启/抖动补发，超过宽限就作废，**不在半夜补发白天的提醒**；
@@ -1592,8 +1592,8 @@ python -c "from agent_core import embeddings; print(embeddings.available())"
 | 引用只当上下文 | `agent_intent.strip_quoted` / `_ask_text` | 新增剥离引用块的唯一口径；`_fallback_sub_questions`、`_clauses_after`、`_ask_text` 全部改读它 |
 | 引用必须进问题 | `chat_tools.with_quoted_context(question, evt)` | 群聊网关 + 私聊入口共用同一拼接函数；私聊入口补上引用；`_quoted_context` 把引用压成一行，保证可剥离 |
 | 引用不是诉求 | `agent_intent._in_quote_only` | 模型给的子问题若只出现在引用块里、本轮诉求没提，直接丢弃 |
-| 要澄清必须先有问句 | `agent_core/intent_layer.py` | `need_clarify` 且无 `clarify_question` 时补默认问句，杜绝「澄清分支被空字符串跳过」 |
-| 要澄清就没人能抢答 | `agent_core/fast_path.py::model_allows_fast_path` | `need_clarify` / `clarify_question` / `abstain_kind` 任一为真 → 所有快路径 deny |
+| 要澄清必须先有问句 | `app/agent_core/intent_layer.py` | `need_clarify` 且无 `clarify_question` 时补默认问句，杜绝「澄清分支被空字符串跳过」 |
+| 要澄清就没人能抢答 | `app/agent_core/fast_path.py::model_allows_fast_path` | `need_clarify` / `clarify_question` / `abstain_kind` 任一为真 → 所有快路径 deny |
 | 日志问法必须够具体 | `pipeline_service._is_log_question` | embedding 兜底阈值 0.55→0.62（「确认」0.56、「执行」0.554 被挡；真日志问法 ≥0.65） |
 
 `_quoted_context` 里同时把引用正文的换行压成空格：
@@ -1640,8 +1640,8 @@ return f"[引用{'@' + qsnd if qsnd else '消息'}] {qtext[:1500]}"
 | 环节 | 归属点 | 说明 |
 |---|---|---|
 | 「哪些工具要先确认」 | `TOOL_REGISTRY` 的 `requires_confirmation`（`ToolSpec` 字段） | 契约声明，执行器只读这一处；目前已声明 `send_dm` / `send_group_message` / `trigger_build` |
-| 挂起 | `agent_core.pending_action.park`（`StateDict("pending_write")`） | 落库而非内存：重启不丢、多 worker 共享 |
-| 「确认/取消」是什么 | `agent_core.pending_action.ack_kind` | **整句锚定**的应答词；有挂起项才接受「好的/可以」这类宽松同意 |
+| 挂起 | `app.agent_core.pending_action.park`（`StateDict("pending_write")`） | 落库而非内存：重启不丢、多 worker 共享 |
+| 「确认/取消」是什么 | `app.agent_core.pending_action.ack_kind` | **整句锚定**的应答词；有挂起项才接受「好的/可以」这类宽松同意 |
 | 入口放行 | `InboundGateway(accepts_reply=...)` / `_handle_direct_stream_event` | 刚被问过「确认吗」的那个人，回纯应答句可免 @、免 `/` |
 | 执行 | `reply_bot.maybe_handle_pending_action` | 用 `confirmed=True` 重放**同一次**工具调用（校验/审计/去重照旧生效），先收尾再执行，双击「确认」不会重复发送 |
 | 无挂起项 | 同一入口 | 严格应答句 → 「现在没有待确认的操作（可能已经执行过，或超过 10 分钟失效）」；闲聊的「好的」不拦截 |
@@ -1806,7 +1806,7 @@ with patch.dict("os.environ", {"ZENTAO_FIX_APPLY": "", "ZENTAO_FIX_REPO": ""}):
 
 ### 现象
 
-`agent_core.replay audit` 上线后拿 2026-12-16 艾特全群事故的两条 trace 试跑，
+`app.agent_core.replay audit` 上线后拿 2026-12-16 艾特全群事故的两条 trace 试跑，
 `tb4ae9122`（问了确认句）没有报出任何问题，只有 `t1c758925`（「现在没有待确认的操作」）
 被报出。事故原话是：
 
@@ -1846,7 +1846,7 @@ def is_confirm_ask(answer: str) -> bool:
 - `如果你确认要发送，我会先挂起…`（不是问句）→ 不误报；
 - 「现在没有待确认的操作」→ `ack_without_pending`。
 
-实跑复核：`python -X utf8 -m agent_core.replay audit --traces tb4ae9122,t1c758925`
+实跑复核：`python -X utf8 -m app.agent_core.replay audit --traces tb4ae9122,t1c758925`
 → 两条都报出，退出码 1。
 
 ### 教训
@@ -1887,7 +1887,7 @@ def is_confirm_ask(answer: str) -> bool:
 
 ### 根因（三层，主因只有一处）
 
-1. `agent_core/intent_layer.py:362` 用整句 `scope=external`（来自「深圳天气」一个子句）
+1. `app/agent_core/intent_layer.py:362` 用整句 `scope=external`（来自「深圳天气」一个子句）
    做改写：`multi_task` 不在 `_EXTERNAL_CAPABLE_INTENTS` 里，被压成 `web_search`。
 2. `maybe_answer_multi_task` 只接受 `intent == "multi_task"`，进不去；工具白名单只剩
    `search_web`，`search_drive` / `send_dm` 全部消失。
@@ -1933,7 +1933,7 @@ def is_confirm_ask(answer: str) -> bool:
 | 6 | 因为"可能破坏行为"而透传未知工具参数 | 契约声明缺失不是透传的理由 | 补齐声明 + 唯一校验点剔除 + aliases 元数据 |
 | 7 | 把 `group_members` 加进 `ENFORCEABLE_INTENTS` 来补答创作类诉求 | handler 只会重复列成员，答不了「猜性别和用途」 | 尊重模型 sub_questions，升级 multi_task 逐条走完整路由 |
 | 8 | 遇到 golden 失败就改业务代码"适配" | 可能是环境缺模型导致的假失败 | 先做对照实验排除自身改动，再动代码 |
-| 9 | 用 `asyncio.sleep(间隔)` 在内存里拼每日定时提醒 | 重启即丢、无「今天发过没有」记录，补发/去重都无从谈起 | 配置时刻 + 轮询 + 落盘 ledger（`agent_core/clock_reminder.py`） |
+| 9 | 用 `asyncio.sleep(间隔)` 在内存里拼每日定时提醒 | 重启即丢、无「今天发过没有」记录，补发/去重都无从谈起 | 配置时刻 + 轮询 + 落盘 ledger（`app/agent_core/clock_reminder.py`） |
 | 10 | 在 `_is_log_question` 里加"问题太短就 return"或给「确认/执行」建关键词黑名单 | 字数与词表都不是语义，换「确定/继续/收到」照样漏 | 澄清决策一律 deny 快路径 + 收紧 embedding 兜底阈值（`fast_path.py` / `pipeline_service.py`） |
 | 11 | 让模型自己说「确认要发送吗？」，系统不存待执行动作 | 话术与状态脱节：用户回「确认」时无处落地（或更糟：被别的 fast path 抢答） | 写操作先挂起（`pending_action.park`）+ 下一轮「确认」重放同一次调用 |
 | 12 | 把待确认动作存在进程内 dict / 只在本轮上下文里 | 重启即丢（机器人说自己没问过）、多 worker 不共享（另一个 worker 收不到「确认」） | `StateDict("pending_write")`（sqlite + TTL），与澄清挂起/请假草稿同源 |
@@ -2043,7 +2043,7 @@ P1 发送收敛的黄金录音，**同一份代码**回放却报出一片 `reque
 
 ### 修法（三层各归各位）
 
-1. **抓取层给形态信号**：`agent_core/web_fetch.py::content_shape` 统计「成段正文」（整行 ≥40 字）的
+1. **抓取层给形态信号**：`app/agent_core/web_fetch.py::content_shape` 统计「成段正文」（整行 ≥40 字）的
    字数与占比，`fetch_url` 返回 `thin` / `prose_chars` / `prose_ratio`。它只描述抓取结果本身，
    不判断平台、不判断意图。
 2. **平台归属只问 agent-reach**：`agent_reach_tools.read_url_info` 用 `read` 拿 `channel`，
@@ -2101,5 +2101,5 @@ python -X utf8 -c "import sqlite3; c=sqlite3.connect('agent_logs.sqlite'); ..."
 
 # embedding 环境恢复（如缺模型）
 $env:HF_ENDPOINT='https://hf-mirror.com'
-python -c "from agent_core import embeddings; print(embeddings.available())"
+python -c "from app.agent_core import embeddings; print(embeddings.available())"
 ```

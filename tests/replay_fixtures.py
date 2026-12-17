@@ -34,7 +34,7 @@ os.environ.setdefault("AGENT_STATE_DIR", tempfile.mkdtemp(prefix="replay_record_
 
 import model_gateway  # noqa: E402
 import reply_bot  # noqa: E402
-from agent_core.replay import cassette, recorder  # noqa: E402
+from app.agent_core.replay import cassette, recorder  # noqa: E402
 
 CHAT = "cid-p1-replay"
 SENDER = "回放夹具"

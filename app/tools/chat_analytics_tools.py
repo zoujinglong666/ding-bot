@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from agent_core.semantic_labels import SemanticPattern
-from agent_core.tool_result import ToolResult
+from app.agent_core.semantic_labels import SemanticPattern
+from app.agent_core.tool_result import ToolResult
 
 _NAME_STOPWORDS = {
     "花名", "昵称", "名字", "叫什么", "什么", "查询", "查一下", "查下", "群消息",

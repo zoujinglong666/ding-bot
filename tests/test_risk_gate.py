@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from agent_core import speak_gate as sg
+from app.agent_core import speak_gate as sg
 
 
 class RiskGateBase(unittest.TestCase):
@@ -178,7 +178,7 @@ class RiskModelTest(RiskGateBase):
     def test_learned_multipliers_raise_cost(self):
         """隔离 feedback DB，灌入误报样本，验证决策 FP 成本上移。"""
         import time
-        from agent_core import feedback as fb
+        from app.agent_core import feedback as fb
         orig_fb = os.environ.get("FEEDBACK_DB")
         fh = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False)
         fh.close()

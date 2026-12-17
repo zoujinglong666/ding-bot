@@ -19,9 +19,9 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from agent_core import memory_retrieval as mr
-from agent_core.memory_guard import MemoryGuardResult, check_memory_write
-from agent_core.state_paths import state_path
+from app.agent_core import memory_retrieval as mr
+from app.agent_core.memory_guard import MemoryGuardResult, check_memory_write
+from app.agent_core.state_paths import state_path
 
 JsonDict = dict[str, object]
 
@@ -603,7 +603,7 @@ class MemoryStore:
             # 路线 2：可选语义相似（MEMORY_EMBEDDING=1）；失败静默降级，不影响主链路。
             if os.getenv("MEMORY_EMBEDDING", "0") == "1":
                 try:
-                    from agent_core import embeddings
+                    from app.agent_core import embeddings
                     texts = [query] + [
                         str(a.get("topic") or "") + " " + str(a.get("content") or "")
                         for a in atoms

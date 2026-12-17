@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from agent_core import speak_gate as sg
+from app.agent_core import speak_gate as sg
 
 
 class DedupRegressionTest(unittest.TestCase):

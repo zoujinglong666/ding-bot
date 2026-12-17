@@ -20,7 +20,7 @@
    （`setup` / `add` / `remove` / `login` / `update` / `uninstall`…）不在目录里，
    所以模型传 `channel="add"` 会被参数校验挡下，不会误改本机环境。
 2. 不拼命令行：`create_subprocess_exec` 收列表参数，`shell=False`，关键词不做字符串拼接。
-3. 链接先过 `agent_core.web_fetch.assert_public_url`：私网/本机地址一律拒绝，
+3. 链接先过 `app.agent_core.web_fetch.assert_public_url`：私网/本机地址一律拒绝，
    与 `fetch_url` 用同一条安全口径。
 4. 失败如实上报（I3）：错误码翻成中文说明 + 下一步，绝不返回半个结果冒充答案。
 """
@@ -34,7 +34,7 @@ import shutil
 import time
 from pathlib import Path
 
-from agent_core.web_fetch import assert_public_url
+from app.agent_core.web_fetch import assert_public_url
 from app.integrations.dws_client import NO_WINDOW_FLAGS, _decode, _kill_proc
 
 # 失败结果统一前缀：tool_evidence._tool_failed 靠它判定「不可作为证据」。

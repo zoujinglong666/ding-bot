@@ -50,12 +50,12 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 
 import agent_intent
 import reply_bot
-from agent_core import casual_chat
-from agent_core.intent_contract import (
+from app.agent_core import casual_chat
+from app.agent_core.intent_contract import (
     INTENT_DEFINITIONS, MODES, ROUTE_ALIASES, apply_intent_contract, decide_gate,
     infer_missing_slots, normalize_mode, route_intent,
 )
-from agent_core.intent_exemplars import INTENT_EXEMPLARS, INTENT_HINTS
+from app.agent_core.intent_exemplars import INTENT_EXEMPLARS, INTENT_HINTS
 
 ALLOWED = sorted(agent_intent.ALLOWED_INTENTS)
 
@@ -358,7 +358,7 @@ def test_role_count_query_forces_role_members(role, gender, counter):
     assert guard, q
     # 修复已上移到 intent_layer.role_count_repair 这个唯一裁决点，
     # 不再由意图归一化层就地改写模型结论。
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
     decision = resolve_intent_decision(
         q, {"intent": "whole_org", "confidence": 0.99, "source": "llm"})
     assert decision.intent == "role_members", (q, decision.intent)
@@ -371,7 +371,7 @@ def test_role_guard_fills_slot(role):
     q = f"公司有几个{role}"
     guard, _ = agent_intent._extract_role_count_query(q)
     assert guard
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
     decision = resolve_intent_decision(
         q, {"intent": "general", "confidence": 0.9, "source": "rule-fallback"})
     assert decision.repaired_slots.get("role") == guard

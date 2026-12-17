@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core.confidence import calibrate  # noqa: E402
+from app.agent_core.confidence import calibrate  # noqa: E402
 
 COMPETING = [
     {"intent": "general", "why_rejected": "弱证据"},

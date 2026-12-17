@@ -594,7 +594,7 @@ def detect_cancel(text: str) -> bool:
 # ==================== 草稿（预览 ↔ 确认 复用） ====================
 
 DRAFT_TTL = 900  # 15 分钟：和澄清挂起保持一致
-from agent_core.turn_state import StateDict
+from app.agent_core.turn_state import StateDict
 
 # 跨轮状态唯一入口：sqlite + TTL + 锁；重启/多 worker 共享
 _DRAFTS = StateDict("leave_draft")
@@ -646,7 +646,7 @@ def drop_draft(key: str) -> None:
 
 # ==================== 用户默认值（入职日期 / 代理人） ====================
 
-from agent_core.state_paths import state_path
+from app.agent_core.state_paths import state_path
 
 # 状态文件唯一路径来源：测试进程自动落临时目录，避免读写生产根目录
 _DEFAULTS_FILE = state_path("leave_defaults.json", "LEAVE_DEFAULTS_FILE")

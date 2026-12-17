@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core.intent_exemplars import (  # noqa: E402
+from app.agent_core.intent_exemplars import (  # noqa: E402
     INTENT_EXEMPLARS, INTENT_HINTS, ambiguous_intents, format_exemplars,
     retrieve_examples,
 )
@@ -69,7 +69,7 @@ class TestIntentExemplars(unittest.TestCase):
         """分差很小说明两可，应把两者的区别点摆给模型看。"""
         # 判据测行为，不绑死当前标注集里恰好有哪一对接近的示例。
         from unittest.mock import patch
-        import agent_core.intent_exemplars as mod
+        import app.agent_core.intent_exemplars as mod
         near = [(0.80, "speaker_stats", "谁发言最多"),
                 (0.78, "unspoken", "谁没发言")]
         with patch.object(mod, "_best_per_intent", return_value=near):

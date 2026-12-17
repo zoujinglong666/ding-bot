@@ -9,10 +9,10 @@ from app.intent.agent_intent import (
     MENTION, MENTION_RE, ROBOT_NAME, _asks_about_self, _name_query, _parse_json_obj,
     _search_tokens,
 )
-from agent_core.bot_identity import (
+from app.agent_core.bot_identity import (
     bot_names_from_roster, is_bot_message, is_bot_sender,
 )
-from agent_core.rag_lite import (
+from app.agent_core.rag_lite import (
     LLM_TOP_N, RankedMessage, llm_rerank, score_messages,
 )
 from app.integrations.dws_client import (
@@ -130,7 +130,7 @@ async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
 
 
 # 计数口径唯一来源在 tool_evidence.chat_evidence_need。
-# 机器人识别统一走 agent_core.bot_identity：从 DWS 群成员分桶 + 消息元数据
+# 机器人识别统一走 app.agent_core.bot_identity：从 DWS 群成员分桶 + 消息元数据
 # 自动识别，不再在代码里写死 bot 名字。
 
 # 统计类问题的日期偏移：slot/原文里出现「昨天」等措辞时必须按该日统计，

@@ -6,9 +6,9 @@
 """
 import unittest
 
-from agent_core import relevance
-from agent_core import speak_gate as sg
-from agent_core.json_extract import extract_json_obj
+from app.agent_core import relevance
+from app.agent_core import speak_gate as sg
+from app.agent_core.json_extract import extract_json_obj
 
 PAYLOAD = '{"probability": 0.82, "uncertainty": 0.1, "reason": "在问我"}'
 

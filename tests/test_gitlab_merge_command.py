@@ -2,7 +2,7 @@
 """合并请求命令识别的单元测试：标准库 unittest，无第三方依赖。"""
 import unittest
 
-from agent_core.content_semantics import analyze_content
+from app.agent_core.content_semantics import analyze_content
 
 
 class GitLabMergeCommandTest(unittest.TestCase):

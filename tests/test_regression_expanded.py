@@ -13,9 +13,9 @@ import chat_tools
 import gitlab_merge_cli
 import gitlab_tools
 import reply_bot
-from agent_core import code_sandbox
-from agent_core.content_semantics import analyze_content
-from agent_core.gateway.inbound import InboundGateway
+from app.agent_core import code_sandbox
+from app.agent_core.content_semantics import analyze_content
+from app.agent_core.gateway.inbound import InboundGateway
 
 MR_URL = "https://gitlab.example.com/owner/repository/-/merge_requests/1"
 

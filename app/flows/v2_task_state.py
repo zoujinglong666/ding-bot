@@ -11,8 +11,8 @@ import os
 import time
 from dataclasses import asdict, dataclass, field
 
-from agent_core.semantic_labels import SemanticPattern
-from agent_core.turn_state import StateDict
+from app.agent_core.semantic_labels import SemanticPattern
+from app.agent_core.turn_state import StateDict
 
 FOLLOWUP_RE = SemanticPattern("task_followup", ("yes",), min_score=0.55)
 NEW_TASK_RE = SemanticPattern("task_new", ("yes",), min_score=0.55)

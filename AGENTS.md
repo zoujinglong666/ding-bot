@@ -28,7 +28,7 @@
 | **I3 故障必告** | 模型链路失败（超时/连接/限流）必须向用户说明原因，禁止用降级结果冒充答案 | `model_error` 策略 | 模型超时却回"本群今天没有红包" |
 | **I4 事实必有据** | 人员/文档/构建等事实，只能来自工具结构化结果；无证据则如实说查不到 | 证据门禁 | 编造人名、链接、构建状态 |
 | **I5 快路径不越权** | 确定性快路径只能处理自己意图白名单内的问题；不可信来源（rule-fallback / rate-limit）默认 **deny** | `fast_path` 注册表 | 「谁发言最多」被红包路径抢答 |
-| **I6 写操作必确认** | 契约声明了 `requires_confirmation` 的写工具，模型调用时只能挂起，必须用户本人回「确认」才执行；没有挂起项时如实说没有 | `agent_core/pending_action.py` + `TOOL_REGISTRY` 契约 | 模型嘴上问「确认要发送吗」却不落状态；未确认就发出/触发 |
+| **I6 写操作必确认** | 契约声明了 `requires_confirmation` 的写工具，模型调用时只能挂起，必须用户本人回「确认」才执行；没有挂起项时如实说没有 | `app/agent_core/pending_action.py` + `TOOL_REGISTRY` 契约 | 模型嘴上问「确认要发送吗」却不落状态；未确认就发出/触发 |
 
 **推论**：任何"某个 handler 自己判断要不要执行"的设计都是反模式——它把 I5 复制 N 份，必然漏。
 
@@ -132,36 +132,37 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 ## 5. 代码地图（省探索成本）
 
-> **目录分层（2026-12-17）**：业务实现统一迁入 `app/{runtime,intent,memory,tools,flows,integrations,config}/`；
+> **目录分层（2026-12-17）**：业务实现统一迁入 `app/{runtime,intent,memory,tools,flows,integrations,config,agent_core,langchain_bridge}/`；
 > 根目录同名 `.py` 只是启动入口 / 旧导入 shim（`import reply_bot` 与 `app.runtime.reply_bot`
-> 是同一个模块对象，monkeypatch 仍然作用于实现）。运行时 JSON/SQLite 等数据文件仍落项目根目录；
+> 是同一个模块对象，monkeypatch 仍然作用于实现）。核心包也位于 `app/agent_core/` 与
+> `app/langchain_bridge/`，根目录不再保留对应目录。运行时 JSON/SQLite 等数据文件仍落项目根目录；
 > 下文裸文件名对应 `app/` 下的同名实现（如 `reply_bot.py` → `app/runtime/reply_bot.py`）。
 
 | 关注点 | 位置 |
 |---|---|
 | 主链编排（**只做**取事件→走阶段→发结果） | `reply_bot.py` `_handle_event_impl`（约 31 行 / ≤5 个 if） |
-| 六阶段裁决（准入/意图/计划/覆盖/发送/降级） | `reply_bot._stage_admission` / `_stage_intent` / `_stage_plan` / `_stage_coverage` / `_stage_compose`；纯裁决见 `agent_core/pipeline/`（`decision.py` / `admission.py` / `plan.py` / `degrade.py`），说明见 `docs/PIPELINE.md` |
+| 六阶段裁决（准入/意图/计划/覆盖/发送/降级） | `reply_bot._stage_admission` / `_stage_intent` / `_stage_plan` / `_stage_coverage` / `_stage_compose`；纯裁决见 `app/agent_core/pipeline/`（`decision.py` / `admission.py` / `plan.py` / `degrade.py`），说明见 `docs/PIPELINE.md` |
 | 请求包装/trace | `reply_bot.handle_event` |
-| 快路径门禁 | `agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny） |
-| 向量准入（唯一裁决点） | `agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
+| 快路径门禁 | `app/agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny） |
+| 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
-| 宿槽归一 | `agent_core/query_fragments.py` |
-| 策略分发 | `agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
-| 覆盖校验（I2 唯一入口） | `agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
-| 覆盖兜底补答 | `agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
-| 模型异常策略 | 分类与话术：`agent_core/pipeline/degrade.py`（`decide_failure` / `error_text` / `failure_text`）；本轮状态：`reply_bot._note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
-| 文本发送（I1 唯一出口） | `agent_core/turn.py` `compose_turn`（polish/notice/send/record 编排）+ `say`；`reply_bot._send_turn_answer`（回合答复）/ `_say`（回合外通知，不写历史）只是注入包装；传输实现 `message_delivery.send_reply` |
+| 宿槽归一 | `app/agent_core/query_fragments.py` |
+| 策略分发 | `app/agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
+| 覆盖校验（I2 唯一入口） | `app/agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
+| 覆盖兜底补答 | `app/agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
+| 模型异常策略 | 分类与话术：`app/agent_core/pipeline/degrade.py`（`decide_failure` / `error_text` / `failure_text`）；本轮状态：`reply_bot._note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
+| 文本发送（I1 唯一出口） | `app/agent_core/turn.py` `compose_turn`（polish/notice/send/record 编排）+ `say`；`reply_bot._send_turn_answer`（回合答复）/ `_say`（回合外通知，不写历史）只是注入包装；传输实现 `message_delivery.send_reply` |
 | 图片视觉理解（唯一入口） | `vision_tools.py`（SenseNova OpenAI 兼容；`SENSENOVA_API_KEY`，默认 `sensenova-6.9-flash`）：入站图片与禅道 bug 截图/附件共用 |
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
-| 打卡入口与定时提醒 | `content_semantics.fixed_group_command`（群聊免@固定命令）+ `agent_core/clock_reminder.py`（时刻/宽限/ledger）+ `reply_bot.maybe_handle_clock_command` / `clock_reminder_tick` |
+| 打卡入口与定时提醒 | `content_semantics.fixed_group_command`（群聊免@固定命令）+ `app/agent_core/clock_reminder.py`（时刻/宽限/ledger）+ `reply_bot.maybe_handle_clock_command` / `clock_reminder_tick` |
 | 引用上下文（群聊/私聊唯一入口） | `chat_tools.with_quoted_context`（拼进问题）+ `agent_intent.strip_quoted`（切子问题/指令匹配前剥掉）；引用块只占首行 |
-| 写操作待确认（挂起→确认→执行） | `agent_core/pending_action.py`（`ack_kind` / `park` / `close` / `accepts_bare_reply`，`StateDict("pending_write")`）+ 契约 `requires_confirmation` + `reply_bot.maybe_handle_pending_action`（唯一执行点，`confirmed=True` 重放） |
+| 写操作待确认（挂起→确认→执行） | `app/agent_core/pending_action.py`（`ack_kind` / `park` / `close` / `accepts_bare_reply`，`StateDict("pending_write")`）+ 契约 `requires_confirmation` + `reply_bot.maybe_handle_pending_action`（唯一执行点，`confirmed=True` 重放） |
 | 观测 | `agent_logs.sqlite`：`request_traces` / `journal_events` / `console_logs` |
-| 回合回放/差分（P0） | `agent_core/replay/`：`seams.py`（不确定性边界唯一登记表）→ `recorder`/`player` → `runner.replay_turn`（同一 `handle_event`）→ `diff`；`audit` 直接查历史 journal。用法见 `docs/REPLAY.md` |
-| 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
+| 回合回放/差分（P0） | `app/agent_core/replay/`：`seams.py`（不确定性边界唯一登记表）→ `recorder`/`player` → `runner.replay_turn`（同一 `handle_event`）→ `diff`；`audit` 直接查历史 journal。用法见 `docs/REPLAY.md` |
+| 对话消息落库（2026-12-10） | `app/agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
 | 外部平台只读（Agent Reach） | `agent_reach_tools.py`（CLI 定位 `find_agent_reach` / 目录缓存 `read_catalog` / argv 组装 `_build_args` / 错误码 `_format_error`）+ `TOOL_REGISTRY["agent_reach"]`；渠道表只信 `agent-reach channels`；安装/登录/排障见 `docs/AGENT_REACH.md` |
-| 长期记忆召回（P0） | `agent_core/memory_retrieval.py`（`tokenize` / `bm25_scores` / `rrf_fuse` / `temporal_rank` 纯函数唯一归属）+ `memory_store.recall`（FTS5 trigram 索引 `atoms_fts`、`MEMORY_EMBEDDING=1` 语义路、RRF 融合、`stats`/`last_recall_stats` 延迟观测；缺 FTS5 自动回退 Python BM25）；黄金用例 `memory_hybrid_recall_p0` / `memory_temporal_recency_p0` |
+| 长期记忆召回（P0） | `app/agent_core/memory_retrieval.py`（`tokenize` / `bm25_scores` / `rrf_fuse` / `temporal_rank` 纯函数唯一归属）+ `memory_store.recall`（FTS5 trigram 索引 `atoms_fts`、`MEMORY_EMBEDDING=1` 语义路、RRF 融合、`stats`/`last_recall_stats` 延迟观测；缺 FTS5 自动回退 Python BM25）；黄金用例 `memory_hybrid_recall_p0` / `memory_temporal_recency_p0` |
 
 ### 已知陷阱
 
@@ -174,7 +175,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 - `_model_allows_fast_path` 曾对不可信来源 fail-open，是 2026-12-08 事故根因；现已改为按 `FastPathSpec.untrusted`（deny / allow / pattern）裁决，改动必须同步 `tests/run_verified.py::_fast_path_matrix`。
 - `PROJECT_GUIDE.md` 为 GBK 编码。
 - 单文件 `reply_bot.py` 仍很大，**禁止整体重写**；判断一律下沉到六阶段（`_stage_*`）或
-  `agent_core/pipeline/`。新增判断时先问「属于准入/意图/计划/覆盖/发送/降级哪一类」，
+  `app/agent_core/pipeline/`。新增判断时先问「属于准入/意图/计划/覆盖/发送/降级哪一类」，
   不要在 `_handle_event_impl` 里加 if（守卫：`tests/test_pipeline_phases.py` 要求主链 ≤5 个 if）。
 - 回放同一个问题两次会被 `_route_question_hits`（同一问题反复路由防抖）和 FAQ `CACHE` 拦住，
   表现为第二轮「试了几次还是拿不准」或「（来自缓存）」。`runner._reset_runtime_state` 每回合清零，
@@ -204,7 +205,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 当前状态：P0 已完成（黄金用例见 `tests/run_verified.py` 中带 `P0 黄金` 标注的用例）。
 
-2026-12-16 补上 P0 的最后一环——**回合回放器**（`agent_core/replay/` + `docs/REPLAY.md`）：
+2026-12-16 补上 P0 的最后一环——**回合回放器**（`app/agent_core/replay/` + `docs/REPLAY.md`）：
 录下真实回合的模型/工具/发送/路由，用同一个 `reply_bot.handle_event` 重放，
 `diff` 逐项比对发送/工具/异常，`audit` 直接查历史 journal。
 黄金用例 `replay_harness_contract`（同一录音重放一致；未录音调用必须上报）。
@@ -214,10 +215,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 
 ```text
 已清理（禁止重新引入）：
-  reply_bot._redpacket_worth_answer      → agent_core/fast_path.py FastPathSpec(untrusted="pattern")
-  reply_bot._product_link_worth_answer   → agent_core/fast_path.py FastPathSpec(untrusted="pattern")
-  reply_bot._rest_clauses                → agent_core/delivery/coverage.py remaining_clauses
-  reply_bot._policy_rest_questions       → agent_core/delivery/coverage.py resolve_gaps
+  reply_bot._redpacket_worth_answer      → app/agent_core/fast_path.py FastPathSpec(untrusted="pattern")
+  reply_bot._product_link_worth_answer   → app/agent_core/fast_path.py FastPathSpec(untrusted="pattern")
+  reply_bot._rest_clauses                → app/agent_core/delivery/coverage.py remaining_clauses
+  reply_bot._policy_rest_questions       → app/agent_core/delivery/coverage.py resolve_gaps
   reply_bot._run_plan 静默 break         → 未执行步骤写入 observations（不许「没查」冒充「没有」）
   意图→handler 映射写两遍（dispatch_intent 内联 + ensure_answer_complete 子集）
                                         → INTENT_ROUTES 唯一注册表 + ANSWER_COMPLETE_INTENTS
@@ -230,13 +231,13 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   leave_flow 自拼 leave_defaults.json 路径
                                         → state_paths.state_path
   tool_evidence._CONTENT_SUMMARY_RE / _CHAT_EVIDENCE_Q_RE / _CREATIVE_RE / _SOURCE_RE
-                                        → 模型 slots.content_need → agent_core.semantic_labels
+                                        → 模型 slots.content_need → app.agent_core.semantic_labels
   casual_chat.PERSONA_RE / BANTER_RE 等词表 → 模型 casual_mode + semantic_labels 示例相似度
   group_persona 靠枚举「所有人/每个人」    → 模型 target_type=group + persona_target_is_group
   agent_intent 岗位词表 / query_fragments ROLE_COMPOUND/ROLE_WORDS
                                         → 模型 slots.role + 残余名词片段（不枚举岗位）
   intent_layer._DEPT_CUES 部门词表       → 组织后缀 + question_explicit_scope 唯一口径
-  agent_core/rules.py 语义启发式登记表    → 删除；规则先验不再参与业务判断
+  app/agent_core/rules.py 语义启发式登记表    → 删除；规则先验不再参与业务判断
   reply_bot.maybe_handle_compound 独立执行器 → 模型 multi_task/plan，统一 coverage/compose
   agent_intent._infer_answer_type 按措辞猜题型 → 模型 answer_type，缺失按 text（不猜）
   引用块在各层各自解释（切子问题/匹配指令/拼问题）
@@ -252,12 +253,12 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   trace.intent 只记模型原始意图（与 [INTENT-GATE] 不一致）
                                         → reply_bot._trace_intent 回写最终意图 + intent_raw
   reply_bot / pipeline_service 直调 send_reply（42 处）
-                                        → agent_core.turn.compose_turn / say 单出口；
+                                        → app.agent_core.turn.compose_turn / say 单出口；
                                           回合外文本走 reply_bot._say（不写历史）
 
 待清理（只减不增）：
   已收敛：`_handle_event_impl` 594 行 / 105 if → 六阶段（准入/意图/计划/覆盖/发送）+ 32 行编排 / 2 if
-            （2026-12-16：阶段只返回 Decision；纯裁决在 agent_core/pipeline/，见 docs/PIPELINE.md；
+            （2026-12-16：阶段只返回 Decision；纯裁决在 app/agent_core/pipeline/，见 docs/PIPELINE.md；
               守卫 tests/test_pipeline_phases.py：主链 ≤5 if、pipeline 模块不得 send_reply/导入 reply_bot）
   已收敛：模型失败话术只在 `pipeline.degrade`（`decide_failure` / `error_text` / `failure_text`）；
            `answer_with_tools` / 多任务子题 / 群体画像 / 按发言创作不再自拼 `MODEL_ERROR_ANSWER`，
@@ -270,15 +271,15 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已收敛：回合外文本（定时提醒/卡片回调/工作记录导出/撤回兜底/构建与日报通知）→ `_say`
   待收敛：卡片本身（send_action_card / send_clarify_card）与媒体发送（图片/视频）仍是显式旁路，
           其伴随文本已走 `_say`；改动时需在注释标注「为什么不是文本答复」
-  已收敛：异常说明/发送/成功后写历史 → agent_core.turn.compose_turn（主链 _send_turn_answer）
+  已收敛：异常说明/发送/成功后写历史 → app.agent_core.turn.compose_turn（主链 _send_turn_answer）
   已实跑：typed contract 门禁从 GATED_INTENTS 影子扩展为全意图 clarify/reject（INTENT_GATE_ENFORCE_ALL）
-  已迁移：澄清挂起/请假草稿/禅道待确认 → agent_core.turn_state.StateDict（sqlite+TTL+锁）
+  已迁移：澄清挂起/请假草稿/禅道待确认 → app.agent_core.turn_state.StateDict（sqlite+TTL+锁）
   已迁移：v2_task_state.TaskStore → StateDict（公开 API 零改动，复合操作复用 locked()；跨实例可见）
   已统一：memory_store.recall 全量打分再截断；check_memory_write 下移到 save_candidate/approve 内部
           （含 memory_router 等所有写入路径；候选表带 anchor/evidence_json 溯源列）；
           embedding 语义相似可选（MEMORY_EMBEDDING=1）
   已升级（2026-12-17）：memory_store.recall → FTS5/BM25 + embedding + 时间近因 + RRF 融合
-          （纯函数收敛到 agent_core/memory_retrieval.py；atoms 表结构不变，atoms_fts 仅作可重建索引；
+          （纯函数收敛到 app/agent_core/memory_retrieval.py；atoms 表结构不变，atoms_fts 仅作可重建索引；
            stats/last_recall_stats 与 MemoryRouter 的 memory.recall 事件记录 latency_ms；缺 FTS5 回退 Python BM25；
            embedding 低于 MEMORY_SEMANTIC_MIN 不召回；黄金用例 memory_hybrid_recall_p0 / memory_temporal_recency_p0）
   已收敛：证据块 → compose 前由 tool_evidence 唯一裁决（compose_turn.polish），出站层不再正则截断
@@ -291,7 +292,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           「字幕 > 平台正文 > 网页正文」取材，视频无字幕时必须说「没有视频正文」
           （B 站视频答成播放量，见 PITFALLS 坑 27）
   已修：工具参数契约 registry.validate_params 剔除未声明参数 + aliases 元数据（required 认别名）
-  已迁移：写操作待确认状态机 → agent_core/pending_action.py（StateDict("pending_write")）；
+  已迁移：写操作待确认状态机 → app/agent_core/pending_action.py（StateDict("pending_write")）；
           待迁移：leave_flow 草稿确认 / zentao_flow 两步确认收敛到同一 pending 语义
 ```
 
@@ -301,15 +302,15 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 |---|---|---|
 | **P0** ✅ | 历史事故写成黄金用例（红包抢答、只答一半、模型中断、编号多问、空格分隔复合句） | 已落地：`redpacket_worth_matrix` / `rest_clause_matrix` / `model_error_notice` / `golden_multi_task_split` / `golden_model_error_answer` / `fast_path_matrix_consistent` |
 | **P1** ✅ | 抽取 `Turn` + `compose`，全部发送收敛到一处，行为保持不变 | `p1_single_send_exit`（AST 守卫）+ `p1_replay_equivalence`（黄金录音 diff 零阻断） |
-| **P2** ✅ | 六阶段裁决（`_stage_*` + `agent_core/pipeline/`，主链 32 行 / 2 个 if）；覆盖判定与补答有效性统一到 `coverage`（`resolve_gap_items` / `gap_count`）；模型失败话术统一到 `pipeline.degrade` | `tests/test_pipeline_phases.py` + `tests/test_ownership_guards.py` 架构守卫 + P0 全绿，且换行/顿号/「然后」变体也绿 |
+| **P2** ✅ | 六阶段裁决（`_stage_*` + `app/agent_core/pipeline/`，主链 32 行 / 2 个 if）；覆盖判定与补答有效性统一到 `coverage`（`resolve_gap_items` / `gap_count`）；模型失败话术统一到 `pipeline.degrade` | `tests/test_pipeline_phases.py` + `tests/test_ownership_guards.py` 架构守卫 + P0 全绿，且换行/顿号/「然后」变体也绿 |
 | **P3** ✅ | 快路径注册表 `FAST_PATHS` + 不可信来源默认 deny（`untrusted=deny/allow/pattern`） | `fast_path_matrix_consistent` 覆盖 deny/allow/pattern 三类 |
 | **P4** | 分阶段预算 + 故障策略集中到单点 | 高延迟回合可解释、可截断 |
 
 **没有 P0 的黄金用例，禁止动 P1 的抽取**，否则无法证明等价。
 
-2026-12-16 P1 完成：文本发送只剩 `agent_core/turn.compose_turn` 一个出口。
+2026-12-16 P1 完成：文本发送只剩 `app/agent_core/turn.compose_turn` 一个出口。
 `reply_bot._send_turn_answer`（回合答复）与 `_say`（回合外通知）都只是它的注入包装，
-`pipeline_service` 经 `agent_core.turn.say`；`send_reply` 只作为可调用对象注入。
+`pipeline_service` 经 `app.agent_core.turn.say`；`send_reply` 只作为可调用对象注入。
 `tests/test_single_send_exit.py` 用 AST 断言「谁定义传输谁才能调用它」
 （`message_delivery` / `bot.py` 之外不得出现 `send_reply(`）。
 黄金夹具 `tests/fixtures/replay/p1_turns.jsonl` + `p1_baseline.json` 冻结重构前的对外行为，
@@ -343,9 +344,9 @@ python -X utf8 tests/run_verified.py --kinds unit
 python -X utf8 -m pytest tests --ignore=tests/properties -q
 
 # 回合回放 / 差分 / 历史审计（详见 docs/REPLAY.md）
-python -X utf8 -m agent_core.replay audit --since 2026-12-15      # 不录音也能查 I1/I6 违规
-python -X utf8 -m agent_core.replay replay --cassette x.jsonl --out base.json --strict
-python -X utf8 -m agent_core.replay diff --baseline base.json --candidate after.json
+python -X utf8 -m app.agent_core.replay audit --since 2026-12-15      # 不录音也能查 I1/I6 违规
+python -X utf8 -m app.agent_core.replay replay --cassette x.jsonl --out base.json --strict
+python -X utf8 -m app.agent_core.replay diff --baseline base.json --candidate after.json
 
 # 语法/导入自检
 python -X utf8 -c "import reply_bot"
@@ -357,7 +358,7 @@ python -X utf8 -c "import reply_bot"
 
 排查顺序（不要靠猜）：`request_traces`（意图/工具/错误）→ `journal_events`（`intent.decided`、`turn.completed`）→ `console_logs`（模型异常、命中分支）。
 
-**状态文件路径只有一处**：`agent_core/state_paths.py`（`state_dir()` / `state_path()`）。它负责
+**状态文件路径只有一处**：`app/agent_core/state_paths.py`（`state_dir()` / `state_path()`）。它负责
 `agent_logs` / `memory` / `speak_gate` / `feedback` / `affect` / `outbox` 六库与 `histories.json`。
 
 - 测试进程（入口在 `tests/` 下、`test_*.py`，或 `python -m unittest/pytest`）**自动**落到临时目录，

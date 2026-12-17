@@ -2,7 +2,7 @@
   "version": 1,
   "algorithm": "sha256",
   "items": {
-    "agent_core/casual_chat.py:<module>:CASUAL_SYSTEM_PROMPT": {
+    "app/agent_core/casual_chat.py:<module>:CASUAL_SYSTEM_PROMPT": {
       "sha256": "14c6ed47cac68bd870a522ed19fde6baee2b12edc5bb123baab2eb7a146c8b44",
       "chars": 188
     },

@@ -11,8 +11,8 @@ import urllib.parse
 from app.intent.agent_intent import (
     _ask_text,
 )
-from agent_core.semantic_labels import classify
-from agent_core.turn import say
+from app.agent_core.semantic_labels import classify
+from app.agent_core.turn import say
 from app.runtime import message_delivery
 from app.flows.commit_review import review_commit
 from app.config.ci_config import (
@@ -24,7 +24,7 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
 
 
 async def _say(text: str, chat_id: str = "") -> bool:
-    """通知类文本的唯一出口：与回合答复同经 `agent_core.turn.compose_turn`。
+    """通知类文本的唯一出口：与回合答复同经 `app.agent_core.turn.compose_turn`。
 
     构建播报 / 提交播报 / 日报都在回合之外触发，没有本轮历史可写，所以只投递。
     `send_reply` 在调用时从 `message_delivery` 取，回放边界（seam）才能在录制/放音

@@ -9,7 +9,7 @@
 import json
 import sys
 
-from agent_core import health_report
+from app.agent_core import health_report
 
 
 def main() -> None:

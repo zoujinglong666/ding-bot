@@ -4,7 +4,7 @@ import asyncio
 import unittest
 
 import reply_bot as rb
-from agent_core import relevance
+from app.agent_core import relevance
 
 
 class ProactiveRelevanceTest(unittest.TestCase):

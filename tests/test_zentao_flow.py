@@ -68,8 +68,8 @@ class TestDmEvidenceGate(unittest.TestCase):
 
     def test_send_dm_requires_confirmation_gate(self) -> None:
         """send_dm 是写操作：契约要求确认，且 action 意图白名单含它（判对即可走确认网关）。"""
-        from agent_core.intent_layer import INTENT_TOOLS
-        from agent_core.tool_spec import spec_from_registry
+        from app.agent_core.intent_layer import INTENT_TOOLS
+        from app.agent_core.tool_spec import spec_from_registry
         spec = spec_from_registry(
             "send_dm", {"send_dm": {"run": object(), "params": {},
                                     "requires_confirmation": True}})

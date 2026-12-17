@@ -2,8 +2,8 @@ import json
 import re
 from dataclasses import dataclass
 
-from agent_core.context import prune_tool_result
-from agent_core.semantic_labels import classify
+from app.agent_core.context import prune_tool_result
+from app.agent_core.semantic_labels import classify
 from app.intent.agent_intent import (
     MENTION_RE, _name_variants, _norm_text,
 )

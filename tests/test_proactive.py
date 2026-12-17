@@ -99,7 +99,7 @@ class ProactiveTest(unittest.TestCase):
 
     def test_relevance_prompt_has_mention_rule(self):
         """relevance 提示词必须明确 @别人 ≠ 呼唤我（双保险）。"""
-        from agent_core import relevance
+        from app.agent_core import relevance
         self.assertIn("@别人", relevance.SYSTEM)
         self.assertIn("在喊那个人", relevance.SYSTEM)
 

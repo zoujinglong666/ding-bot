@@ -4,7 +4,7 @@ import os
 import tempfile
 import unittest
 
-from agent_core import affect
+from app.agent_core import affect
 
 
 class AffectTest(unittest.TestCase):

@@ -32,6 +32,10 @@ class TestRootShims(unittest.TestCase):
         self.assertIn("app/runtime/reply_bot.py", {
             Path(importlib.import_module(target).__file__).resolve()
             .relative_to(ROOT).as_posix() for target in shims.values()})
+        self.assertFalse((ROOT / "agent_core").exists())
+        self.assertFalse((ROOT / "langchain_bridge").exists())
+        self.assertTrue((ROOT / "app/agent_core/state_paths.py").is_file())
+        self.assertTrue((ROOT / "app/langchain_bridge/chains.py").is_file())
 
     def test_patch_on_legacy_name_hits_implementation(self) -> None:
         import app.runtime.reply_bot as impl

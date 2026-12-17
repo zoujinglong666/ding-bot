@@ -12,7 +12,7 @@
 重新录制（仅在**故意**改变对外行为时）::
 
     python -X utf8 tests/replay_fixtures.py
-    python -X utf8 -m agent_core.replay replay --cassette tests/fixtures/replay/p1_turns.jsonl \
+    python -X utf8 -m app.agent_core.replay replay --cassette tests/fixtures/replay/p1_turns.jsonl \
         --out tests/fixtures/replay/p1_baseline.json --strict
 """
 from __future__ import annotations
@@ -21,9 +21,9 @@ import asyncio
 import unittest
 from pathlib import Path
 
-from agent_core.replay import cassette, diff, runner
-from agent_core.replay.cli import _load_outcomes
-from agent_core.replay.findings import BLOCKING
+from app.agent_core.replay import cassette, diff, runner
+from app.agent_core.replay.cli import _load_outcomes
+from app.agent_core.replay.findings import BLOCKING
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "tests" / "fixtures" / "replay" / "p1_turns.jsonl"

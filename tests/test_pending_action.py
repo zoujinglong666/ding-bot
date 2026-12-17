@@ -26,8 +26,8 @@ if str(ROOT) not in sys.path:
 
 import dm_entry  # noqa: E402
 import reply_bot  # noqa: E402
-from agent_core import pending_action  # noqa: E402
-from agent_core.gateway.inbound import InboundGateway  # noqa: E402
+from app.agent_core import pending_action  # noqa: E402
+from app.agent_core.gateway.inbound import InboundGateway  # noqa: E402
 
 _SENT_OK = '{"failedCount":0,"actionCount":1}'
 _DM_CTX = {"chat_id": "cid-pending", "sender": "邹京龙", "sender_id": "u-admin",
@@ -185,7 +185,7 @@ class ParkTest(unittest.TestCase):
 
     def test_confirm_contract_is_declared_in_registry(self):
         """需要确认的工具在契约里声明，执行器只读这一处（不另立白名单）。"""
-        from agent_core.tool_spec import spec_from_registry
+        from app.agent_core.tool_spec import spec_from_registry
 
         for name in ("send_dm", "send_group_message", "mention_all", "trigger_build"):
             self.assertTrue(spec_from_registry(name, reply_bot.TOOL_REGISTRY)

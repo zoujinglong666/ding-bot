@@ -450,13 +450,13 @@ class TestEvidenceWiring(unittest.TestCase):
         self.assertGreater(ttl, 0)
 
     def test_intent_whitelist_includes_reach(self) -> None:
-        from agent_core.intent_layer import INTENT_TOOLS
+        from app.agent_core.intent_layer import INTENT_TOOLS
         self.assertIn("agent_reach", INTENT_TOOLS["web_search"])
         self.assertIn("agent_reach", INTENT_TOOLS["knowledge"])
 
     def test_intent_tools_subset_of_registry(self) -> None:
         import reply_bot
-        from agent_core.intent_layer import INTENT_TOOLS
+        from app.agent_core.intent_layer import INTENT_TOOLS
         for intent, tools in INTENT_TOOLS.items():
             unknown = set(tools) - set(reply_bot.TOOL_REGISTRY)
             self.assertFalse(unknown, f"{intent} 白名单里有未注册工具：{unknown}")

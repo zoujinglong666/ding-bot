@@ -5,9 +5,9 @@ import tempfile
 import time
 import unittest
 
-from agent_core import feedback as fb
-from agent_core import health_report as hr
-from agent_core import speak_gate as sg
+from app.agent_core import feedback as fb
+from app.agent_core import health_report as hr
+from app.agent_core import speak_gate as sg
 
 
 class HealthReportTest(unittest.TestCase):

@@ -19,8 +19,8 @@ import sys
 from dotenv import load_dotenv
 
 from app.memory.memory_store import KINDS, STATUS_CN, MemoryGuardError, MemoryStore
-from agent_core.dreaming import dream
-from agent_core.state_paths import state_path
+from app.agent_core.dreaming import dream
+from app.agent_core.state_paths import state_path
 
 load_dotenv()
 

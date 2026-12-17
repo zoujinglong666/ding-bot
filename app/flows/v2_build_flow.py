@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from agent_core.semantic_labels import SemanticPattern
+from app.agent_core.semantic_labels import SemanticPattern
 from app.tools.tool_evidence import validate_write_action
 from app.flows.v2_task_state import TaskStore
 

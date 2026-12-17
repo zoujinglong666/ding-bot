@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""I1 单出口守卫：文本发送只能从 `agent_core.turn.compose_turn` 编排出去。
+"""I1 单出口守卫：文本发送只能从 `app.agent_core.turn.compose_turn` 编排出去。
 
 规则只有一条：**谁定义传输、谁才能调用它**。
 - `message_delivery.send_reply` 是唯一传输实现，可以自己调用自己；
@@ -29,7 +29,7 @@ class SingleSendExitTest(unittest.TestCase):
             + "\n  ".join(found))
 
     def test_single_exit_is_compose_turn(self):
-        from agent_core import turn
+        from app.agent_core import turn
 
         self.assertTrue(callable(turn.compose_turn))
         self.assertTrue(callable(turn.say))

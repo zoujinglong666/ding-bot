@@ -33,23 +33,23 @@ load_dotenv(override=True)
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.config.group_config import CONFIG_SOURCE, GROUP_CONFIGS
-from agent_core import log_store
-from agent_core.state_paths import state_path
-from agent_core.constraints import RUNTIME_CONSTRAINTS
-from agent_core.common.text import clean_sender
-from agent_core import affect as affect_store
-from agent_core import feedback as feedback_mod
-from agent_core import relevance as relevance_mod
-from agent_core import session as session_mod
-from agent_core import speak_gate as speak_gate_mod
-from agent_core.code_sandbox import CalculationError, run as run_calculation
-from agent_core.clock_reminder import (
+from app.agent_core import log_store
+from app.agent_core.state_paths import state_path
+from app.agent_core.constraints import RUNTIME_CONSTRAINTS
+from app.agent_core.common.text import clean_sender
+from app.agent_core import affect as affect_store
+from app.agent_core import feedback as feedback_mod
+from app.agent_core import relevance as relevance_mod
+from app.agent_core import session as session_mod
+from app.agent_core import speak_gate as speak_gate_mod
+from app.agent_core.code_sandbox import CalculationError, run as run_calculation
+from app.agent_core.clock_reminder import (
     ReminderLedger, due_slots, is_reminder_day, parse_slots, slot_is_morning,
 )
-from agent_core.content_semantics import ContentSemantics, analyze_content, fixed_group_command
-from agent_core.context import compact_history
-from agent_core.delivery.coverage import resolve_gaps as resolve_coverage_gaps
-from agent_core.delivery.render import (
+from app.agent_core.content_semantics import ContentSemantics, analyze_content, fixed_group_command
+from app.agent_core.context import compact_history
+from app.agent_core.delivery.coverage import resolve_gaps as resolve_coverage_gaps
+from app.agent_core.delivery.render import (
     clean_image_prompts as render_clean_image_prompts,
     ensure_answer_complete as render_ensure_answer_complete,
     format_recall_notice as render_format_recall_notice,
@@ -57,58 +57,58 @@ from agent_core.delivery.render import (
     render_profile_answer as render_render_profile_answer,
     split_image_answer as render_split_image_answer,
 )
-from agent_core.context_builder import project as project_context
-from agent_core.event_bus import BUS
-from agent_core.execution.tool_executor import execute_tool
-from agent_core.fast_path import model_allows_fast_path as _model_allows_fast_path
-from agent_core.gateway.inbound import InboundGateway
-from agent_core.journal import emit as journal_emit, new_id as journal_new_id
-from agent_core.journal import reset_context as journal_reset_context
-from agent_core.journal import set_context as journal_set_context
-from agent_core.memory_guard import detect_memory_conflicts
-from agent_core.memory_router import MemoryRouter
-from agent_core.outbox import OUTBOX, make_key
-from agent_core import pending_action
-from agent_core.policy_gate import POLICY_GATE
-from agent_core.routing.dispatch import IntentDispatcher
-from agent_core.tool_spec import spec_from_registry
-from agent_core.tools.registry import (
+from app.agent_core.context_builder import project as project_context
+from app.agent_core.event_bus import BUS
+from app.agent_core.execution.tool_executor import execute_tool
+from app.agent_core.fast_path import model_allows_fast_path as _model_allows_fast_path
+from app.agent_core.gateway.inbound import InboundGateway
+from app.agent_core.journal import emit as journal_emit, new_id as journal_new_id
+from app.agent_core.journal import reset_context as journal_reset_context
+from app.agent_core.journal import set_context as journal_set_context
+from app.agent_core.memory_guard import detect_memory_conflicts
+from app.agent_core.memory_router import MemoryRouter
+from app.agent_core.outbox import OUTBOX, make_key
+from app.agent_core import pending_action
+from app.agent_core.policy_gate import POLICY_GATE
+from app.agent_core.routing.dispatch import IntentDispatcher
+from app.agent_core.tool_spec import spec_from_registry
+from app.agent_core.tools.registry import (
     HandlerRegistry, IntentRouteRegistry, ToolRegistry, WriteToolRegistry,
 )
-from agent_core.skills import SKILLS
-from agent_core.policies import (
+from app.agent_core.skills import SKILLS
+from app.agent_core.policies import (
     BatchAvatarPolicy, ChatRankPolicy, OtherBotModelPolicy,
     RoleplayComparePolicy, V2BuildPolicy,
 )
-from agent_core.router import PolicyRouter
-from agent_core.semantic import resolve_semantic
-from agent_core.semantic_labels import SemanticPattern, classify as classify_semantic
-from agent_core.tool_result import ToolResult
-from agent_core.triggers import (
+from app.agent_core.router import PolicyRouter
+from app.agent_core.semantic import resolve_semantic
+from app.agent_core.semantic_labels import SemanticPattern, classify as classify_semantic
+from app.agent_core.tool_result import ToolResult
+from app.agent_core.triggers import (
     TRIGGER_MESSAGE, TRIGGER_REMINDER, TRIGGER_RELEVANCE,
     emit_trigger, recent_triggers,
 )
-from agent_core.web_fetch import fetch_url
-from agent_core.verifier import redact_unsupported, verify_answer_evidence
-from agent_core.confidence import calibrate as calibrate_intent
-from agent_core import intent_admission
+from app.agent_core.web_fetch import fetch_url
+from app.agent_core.verifier import redact_unsupported, verify_answer_evidence
+from app.agent_core.confidence import calibrate as calibrate_intent
+from app.agent_core import intent_admission
 # 六阶段裁决层：阶段只返回 Decision，发送仍只有 compose_turn 一个出口。
-from agent_core.pipeline.decision import (
+from app.agent_core.pipeline.decision import (
     CONTINUE, DEGRADE, REPLY, STOP, Decision,
     proceed as _proceed, stop as _stop, reply as _reply,
 )
-from agent_core.pipeline.admission import IMPL_REFUSAL, decide_inbound
-from agent_core.pipeline.plan import eligible_fast_paths
-from agent_core.pipeline.degrade import (
+from app.agent_core.pipeline.admission import IMPL_REFUSAL, decide_inbound
+from app.agent_core.pipeline.plan import eligible_fast_paths
+from app.agent_core.pipeline.degrade import (
     GENERIC_ANSWER, MODEL_ERROR_ANSWER, RATE_LIMIT_ANSWER, decide_failure,
     error_text, failure_reason, failure_text,
     is_rate_limit as _is_rate_limit,
 )
-from agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
-from agent_core.semantic_router import route as semantic_route
-from agent_core.semantic_router import warmup as semantic_router_warmup
-from agent_core.jev import jev_choice
-from agent_core.preprocess import (
+from app.agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
+from app.agent_core.semantic_router import route as semantic_route
+from app.agent_core.semantic_router import warmup as semantic_router_warmup
+from app.agent_core.jev import jev_choice
+from app.agent_core.preprocess import (
     PERMISSION_HINT, normalize_slots, permission_denied, strip_mentions)
 
 # P3：处理器注册表。22 个 reply_bot 处理器在定义处自注册，注册表只放注入占位符。
@@ -270,9 +270,9 @@ def route_question_exhausted(chat_id: str, sender: str, question: str) -> bool:
     if time.time() - ts > ROUTE_QUESTION_WINDOW:
         return False
     return hits > ROUTE_MAX_HANDOFF
-from langchain_bridge.chains import invoke_named
-from langchain_bridge.config import flow_enabled, prompt_version, tracing_enabled
-from langchain_bridge.graphs import run_v2_build_graph
+from app.langchain_bridge.chains import invoke_named
+from app.langchain_bridge.config import flow_enabled, prompt_version, tracing_enabled
+from app.langchain_bridge.graphs import run_v2_build_graph
 from app.intent.agent_intent import (
     ABSTAIN_CLARIFY, ABSTAIN_INTENT, mark_abstain,
     EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE,
@@ -294,16 +294,16 @@ from app.intent.agent_planning import (
 )
 from app.tools.agent_reach_tools import _tool_agent_reach, read_url_info
 from app.tools.mcp_tools import _tool_mcp
-from agent_core.casual_chat import (
+from app.agent_core.casual_chat import (
     CASUAL_MODE_PERSONA, PERSONA_RE, PERSONA_SOURCE_RE,
     detect_casual_mode, persona_target, persona_target_is_group,
 )
-from agent_core.query_fragments import format_for_llm
-from agent_core.intent_contract import (
+from app.agent_core.query_fragments import format_for_llm
+from app.agent_core.intent_contract import (
     GATED_INTENTS, ROUTE_ALIASES, apply_intent_contract, decide_gate, route_intent,
 )
-from agent_core.intent_exemplars import format_exemplars
-from agent_core.planning.plan import (
+from app.agent_core.intent_exemplars import format_exemplars
+from app.agent_core.planning.plan import (
     _is_self_dept_hint, artifact_from, from_intent as _plan_from_intent_spec,
     needs_self_resolution, to_dict as _plan_to_dict, waves_of as _plan_waves,
 )
@@ -349,7 +349,7 @@ from app.runtime.message_delivery import (
 from app.runtime import dm_entry
 from app.tools import vision_tools
 from app.tools import zentao_tools
-from agent_core.turn import Turn, compose_turn, say
+from app.agent_core.turn import Turn, compose_turn, say
 from app.integrations.model_gateway import (
     DualModelClient, intent_model, intent_models, intent_thinking_enabled,
     primary_model, set_failover_hook,
@@ -390,7 +390,7 @@ from app.flows.v2_build_flow import (
 )
 from app.flows.v2_task_state import TaskStore
 
-from agent_core.sqlite_stdout import install_sqlite_stdout
+from app.agent_core.sqlite_stdout import install_sqlite_stdout
 import contextlib
 
 _SQLITE_STDOUT_ENABLED = os.getenv("AGENT_SQLITE_STDOUT", "1") != "0"
@@ -533,11 +533,11 @@ _DECISION_MEMO: dict[tuple[str, str, str, bool], tuple[float, set[str] | None]] 
 MODEL_COOLDOWN = int(os.getenv("MODEL_COOLDOWN_SECONDS", "60"))
 _model_block_until = 0.0  # 无群上下文时的全局冷却
 _model_block_by_chat: dict[str, float] = {}  # 按群冷却：一群限流不再拖垮所有群
-# 429 降级话术的唯一实现已移到 agent_core.pipeline.degrade（导入见上方）。
+# 429 降级话术的唯一实现已移到 app.agent_core.pipeline.degrade（导入见上方）。
 # typed contract 门禁从影子切到实跑：所有意图的 clarify/reject 都必须在同一处裁决。
 INTENT_GATE_ENFORCE_ALL = os.getenv("INTENT_GATE_ENFORCE_ALL", "1") != "0"
 
-# 回答模型硬故障话术与异常分类的唯一实现：agent_core.pipeline.degrade。
+# 回答模型硬故障话术与异常分类的唯一实现：app.agent_core.pipeline.degrade。
 # 回答模型故障后的按群短冷却：模型已不可达时继续干等 60s 只会更糟，先直接说明。
 MODEL_ERROR_COOLDOWN = int(os.getenv("MODEL_ERROR_COOLDOWN_SECONDS", "20"))
 _model_answer_fail_until: dict[str, float] = {}
@@ -911,7 +911,7 @@ INTENT_TIMEOUT = float(os.getenv("INTENT_TIMEOUT", "15.0"))
 INTENT_CHAIN_TIMEOUT = min(60.0, INTENT_TIMEOUT * max(1, len(INTENT_MODELS)))
 
 # 实现细节一律不外泄：识别已迁至 ContentSemantics.risk_flags。
-_IMPL_REFUSAL = IMPL_REFUSAL  # 兼容旧引用；唯一实现见 agent_core.pipeline.admission
+_IMPL_REFUSAL = IMPL_REFUSAL  # 兼容旧引用；唯一实现见 app.agent_core.pipeline.admission
 
 
 histories: dict[tuple[str, str], deque] = {}
@@ -2100,7 +2100,7 @@ TOOL_REGISTRY = ToolRegistry({
                    "dry_run": {"required": False, "type": "int"}},
         "run": TOOL_HANDLERS.inject("send_dm"),
         "cache": None,
-        # 消息一旦发出无法收回：先挂起，等用户本人确认再发（agent_core/pending_action.py）。
+        # 消息一旦发出无法收回：先挂起，等用户本人确认再发（app/agent_core/pending_action.py）。
         "requires_confirmation": True,
     },
     "create_calendar_event": {
@@ -2417,7 +2417,7 @@ def _mark_write(name: str, args: dict, ctx: dict) -> None:
 
 # ==================== 待确认写操作：挂起 → 下一轮「确认」→ 执行 ====================
 # 挂起由 `_run_tool_impl` 完成（契约里 requires_confirmation），这里只负责第二半：
-# 把用户那句「确认/取消」落到那个具体动作上。判断与状态全在 agent_core.pending_action。
+# 把用户那句「确认/取消」落到那个具体动作上。判断与状态全在 app.agent_core.pending_action。
 
 async def maybe_handle_pending_action(chat_id: str, sender: str, sender_id: str,
                                       question: str) -> str | None:
@@ -2799,7 +2799,7 @@ TOOL_REGISTRY.register("clear_reminders", {
 # 安全：仅原提问者点选有效；event_id 去重防重放；挂起 5 分钟超时；已澄清 1 次仍模糊则如实回答。
 
 # 跨轮状态统一到 sqlite：重启/多 worker 共享，带 TTL
-from agent_core.turn_state import StateDict
+from app.agent_core.turn_state import StateDict
 
 # conversation_id -> 挂起澄清状态
 pending_clarifies = StateDict("clarify")
@@ -3034,7 +3034,7 @@ async def _send_turn_answer(chat_id: str, answer: str, question: str,
                             sender: str, sender_id: str, tag: str) -> bool:
     """一轮对话的唯一文本出口：异常说明 → 发送 → 成功后才写历史。
 
-    编排逻辑在 agent_core.turn.compose_turn；这里只注入本项目的脱敏、展示名与日志。
+    编排逻辑在 app.agent_core.turn.compose_turn；这里只注入本项目的脱敏、展示名与日志。
     澄清卡片是有意的显式旁路（卡片不是文本答复，见 route_clarify_flow）。
     """
     sent = await say(
@@ -4038,7 +4038,7 @@ def _plan_from_intent(intent_decision: dict | None,
                       allowed_tools: set[str] | None = None) -> dict | None:
     """把意图阶段自主计划交给统一归一化层。
 
-    工具名、写操作、白名单、参数契约、依赖环都在 `agent_core.planning.plan` 一处裁决；
+    工具名、写操作、白名单、参数契约、依赖环都在 `app.agent_core.planning.plan` 一处裁决；
     任一步非法就整体放弃，交回规划器，不让坏参数进入执行阶段。
     """
     def validator(tool: str, args: dict):
@@ -4865,7 +4865,7 @@ def _intent_prompt_tools(fallback: dict | None, question: str) -> set[str]:
     开放/外部问题必须保留 search_web 等只读工具，否则「浏览器组件怎么调试」
     被规则误判成 web_search 后，模型连 gitlab_search_code 都看不到。
     """
-    from agent_core.intent_layer import has_external_scope, resolve_intent_decision
+    from app.agent_core.intent_layer import has_external_scope, resolve_intent_decision
 
     label = str((fallback or {}).get("intent") or "")
     tools = set(INTENT_TOOLS.get(label) or ()) or (
@@ -5318,7 +5318,7 @@ async def _ensure_full_itinerary(question: str, answer: str,
         return answer
 
 
-# 「我们部门」这类自指的统一判定已上移到 agent_core.planning.plan：
+# 「我们部门」这类自指的统一判定已上移到 app.agent_core.planning.plan：
 # 计划归一化、执行前解析、role/profile 三条路径共用同一实现，不再各写一份。
 def _dept_ancestor_paths(dept: str) -> list[str]:
     """「创通易购-数据信息中心-开发组-前端组」→ 从末级到顶级的逐级路径。
@@ -6354,7 +6354,7 @@ _UNSPOKEN_SPLIT_RE = re.compile(
     r"|(没|未)(发过言|说过话|发过消息|发过信息|冒过泡)|潜水|沉默")
 
 # 确定性「查人」类路由标签：这些标签的答复只覆盖问人那一句，其余诉求要补答。
-# 漏答判定本身归 agent_core.delivery.coverage，这里只声明「哪些标签需要过覆盖阶段」。
+# 漏答判定本身归 app.agent_core.delivery.coverage，这里只声明「哪些标签需要过覆盖阶段」。
 _PERSON_POLICY_TAGS = frozenset({
     "ROLE", "DEPT", "EXEC", "CONTACT", "PROFILE", "LEADER", "RELATION"})
 
@@ -6718,7 +6718,7 @@ INTENT_ROUTES = IntentRouteRegistry({
 })
 
 # 覆盖补答只对「槽位驱动的事实型意图」重新取数；白名单唯一归属在 coverage.py。
-from agent_core.delivery.coverage import ENFORCEABLE_INTENTS as ANSWER_COMPLETE_INTENTS
+from app.agent_core.delivery.coverage import ENFORCEABLE_INTENTS as ANSWER_COMPLETE_INTENTS
 
 
 def validate_registries() -> None:
@@ -6989,7 +6989,7 @@ async def maybe_handle_clock_command(chat_id: str, sender: str, sender_id: str,
 
 # ---------------------------------------------------------------- 打卡定时提醒
 # 08:55 / 18:30 到点在白名单群里自动弹一条打卡入口。
-# 时刻、宽限、轮询间隔都是配置；「该不该发」由 agent_core.clock_reminder 回答，
+# 时刻、宽限、轮询间隔都是配置；「该不该发」由 app.agent_core.clock_reminder 回答，
 # 文案与发送仍只有 compose_turn 一个出口（I1）。
 def _env_int(name: str, default: int, minimum: int = 0) -> int:
     try:
@@ -7167,7 +7167,7 @@ def _should_cache_answer(answer: str, intent: dict | None) -> bool:
     return action in ("", "commit")
 
 
-# 快路径门禁已迁至 agent_core/fast_path.py，仅消费结构化语义。
+# 快路径门禁已迁至 app/agent_core/fast_path.py，仅消费结构化语义。
 _ROLEPLAY_COMPARE_RE = SemanticPattern("roleplay", ("yes",), min_score=0.55)
 
 _ROLEPLAY_ANSWER_SYSTEM = (
@@ -8486,7 +8486,7 @@ async def _stage_compose(ctx: _TurnState) -> Decision:
         CACHE.set(ctx.faq_key, answer, int(os.getenv("FAQ_TTL", "1800")))
     if (CACHE.hits + CACHE.misses) % 50 == 0:
         print(CACHE.stats())
-    # 唯一文本出口交给编排点（内部经 agent_core.turn.compose_turn）。
+    # 唯一文本出口交给编排点（内部经 app.agent_core.turn.compose_turn）。
     return _reply(answer, "REPLY")
 
 
@@ -8494,7 +8494,7 @@ async def _handle_event_impl(evt: dict, question: str):
     """取事件 → 六阶段裁决 → 发结果。
 
     阶段顺序固定：准入 → 意图 → 计划 → 覆盖 → 发送；降级由计划阶段调用
-    `agent_core.pipeline.degrade.classify_failure` 裁决话术。阶段只返回 Decision，
+    `app.agent_core.pipeline.degrade.classify_failure` 裁决话术。阶段只返回 Decision，
     真正发送只发生在下面这一处（旁路 `_say`/卡片在阶段内，均标注了理由）。
     """
     chat_id = str(evt.get("conversation_id") or "")
@@ -9991,10 +9991,10 @@ def main():
     from app.runtime.message_delivery import set_at_member_provider
     set_at_member_provider(_at_members_provider)
     # 回合录音（可选）：REPLAY_RECORD=<jsonl> 时把模型/工具/发送/路由录下来，
-    # 供 `python -m agent_core.replay` 离线重放做等价性验证；未设置时零行为变化。
+    # 供 `python -m app.agent_core.replay` 离线重放做等价性验证；未设置时零行为变化。
     _replay_record = os.getenv("REPLAY_RECORD", "").strip()
     if _replay_record:
-        from agent_core.replay.recorder import install_file_recorder
+        from app.agent_core.replay.recorder import install_file_recorder
         install_file_recorder(_replay_record)
     if not os.getenv("AGNES_API_KEY"):
         raise SystemExit("请先在 .env 中填写 AGNES_API_KEY")

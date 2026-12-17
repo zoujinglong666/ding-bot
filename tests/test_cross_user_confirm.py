@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import reply_bot
-import agent_core.pending_action as pending_action
+import app.agent_core.pending_action as pending_action
 
 
 class CrossUserConfirmTest(unittest.TestCase):

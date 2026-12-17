@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from aiohttp import web  # noqa: E402
 
-from agent_core.state_paths import state_path  # noqa: E402
+from app.agent_core.state_paths import state_path  # noqa: E402
 from evals.answer_eval import check_case, load_cases, normalize  # noqa: E402
 
 HERE = Path(__file__).resolve().parent

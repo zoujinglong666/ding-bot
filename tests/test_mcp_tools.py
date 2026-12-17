@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
 import mcp_tools  # noqa: E402
 import reply_bot as rb  # noqa: E402
 import tool_evidence  # noqa: E402
-from agent_core.intent_layer import INTENT_TOOLS  # noqa: E402
+from app.agent_core.intent_layer import INTENT_TOOLS  # noqa: E402
 
 AMAP_KEY_TEST = "https://mcp.amap.com/mcp?key=k"
 
@@ -147,7 +147,7 @@ class TestPoiGeoRouting(unittest.TestCase):
         self.assertIn("poi_query", agent_intent.INTENT_SYSTEM_PROMPT)
 
     def test_semantic_labels_have_poi_geo(self) -> None:
-        from agent_core.semantic_labels import LABEL_SETS
+        from app.agent_core.semantic_labels import LABEL_SETS
         self.assertIn("poi_geo", LABEL_SETS)
         self.assertIn("yes", LABEL_SETS["poi_geo"])
         self.assertIn("no", LABEL_SETS["poi_geo"])

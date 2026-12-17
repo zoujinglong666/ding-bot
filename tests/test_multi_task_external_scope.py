@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import reply_bot  # noqa: E402
-from agent_core.intent_layer import resolve_intent_decision  # noqa: E402
+from app.agent_core.intent_layer import resolve_intent_decision  # noqa: E402
 
 QUESTION = "先去搜索采购文档然后搜索深圳天气然后再私聊梁家存说下来吃饭快点"
 SUBTASKS = ["搜索采购文档", "搜索深圳天气", "私聊梁家存说下来吃饭快点"]

@@ -32,9 +32,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import agent_core.replay as replay  # noqa: E402
-from agent_core.replay import audit, cassette, diff, player, recorder, runner  # noqa: E402
-from agent_core.replay.findings import Finding  # noqa: E402
+import app.agent_core.replay as replay  # noqa: E402
+from app.agent_core.replay import audit, cassette, diff, player, recorder, runner  # noqa: E402
+from app.agent_core.replay.findings import Finding  # noqa: E402
 
 
 # ---------------------------------------------------------------- 录音/放音夹具

@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 import directory_tools as dt  # noqa: E402
 import message_delivery as md  # noqa: E402
 import reply_bot as rb  # noqa: E402
-from agent_core import web_fetch as wf  # noqa: E402
+from app.agent_core import web_fetch as wf  # noqa: E402
 
 
 class TestWorkerQueueDrain(unittest.TestCase):

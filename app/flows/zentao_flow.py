@@ -22,7 +22,7 @@ from app.tools import zentao_tools
 from app.tools import codebuddy_tools
 
 # 跨轮状态统一到 sqlite，重启不丢、多 worker 共享
-from agent_core.turn_state import StateDict
+from app.agent_core.turn_state import StateDict
 
 _PENDING = StateDict("zentao")
 TTL = 900

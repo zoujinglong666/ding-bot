@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import reply_bot  # noqa: E402
-from agent_core import embeddings  # noqa: E402
+from app.agent_core import embeddings  # noqa: E402
 from tests import run_verified as rv  # noqa: E402
 
 

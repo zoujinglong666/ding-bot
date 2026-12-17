@@ -3,8 +3,8 @@
 import asyncio
 import unittest
 
-from agent_core import relevance
-from agent_core import speak_gate as sg
+from app.agent_core import relevance
+from app.agent_core import speak_gate as sg
 
 
 class RelevanceTest(unittest.TestCase):

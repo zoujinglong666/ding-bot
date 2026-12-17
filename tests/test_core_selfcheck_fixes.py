@@ -24,10 +24,10 @@ import dm_entry  # noqa: E402
 import leave_flow  # noqa: E402
 import message_delivery as md  # noqa: E402
 import reply_bot as rb  # noqa: E402
-from agent_core import log_store  # noqa: E402
-from agent_core.confidence import calibrate  # noqa: E402
-from agent_core.memory_guard import check_memory_write  # noqa: E402
-from agent_core.outbox import Outbox, make_key  # noqa: E402
+from app.agent_core import log_store  # noqa: E402
+from app.agent_core.confidence import calibrate  # noqa: E402
+from app.agent_core.memory_guard import check_memory_write  # noqa: E402
+from app.agent_core.outbox import Outbox, make_key  # noqa: E402
 
 OWNER_A = "owner-a"
 OWNER_B = "owner-b"
@@ -122,11 +122,11 @@ class TestReliabilityFixes(unittest.TestCase):
     def test_outbox_key_uses_time_window(self) -> None:
         """P1-6：同正文隔一个时间桶允许再次投递。"""
         args = ("cid", "send_dm", "张三", "commits", "正文")
-        with patch("agent_core.outbox.time.time", return_value=100):
+        with patch("app.agent_core.outbox.time.time", return_value=100):
             k1 = make_key(*args, window_seconds=30)
-        with patch("agent_core.outbox.time.time", return_value=110):
+        with patch("app.agent_core.outbox.time.time", return_value=110):
             k2 = make_key(*args, window_seconds=30)
-        with patch("agent_core.outbox.time.time", return_value=200):
+        with patch("app.agent_core.outbox.time.time", return_value=200):
             k3 = make_key(*args, window_seconds=30)
         self.assertEqual(k1, k2)
         self.assertNotEqual(k1, k3)
@@ -134,7 +134,7 @@ class TestReliabilityFixes(unittest.TestCase):
     def test_stale_pending_can_be_reclaimed(self) -> None:
         """P1-6：崩溃遗留的 pending 允许恢复重试。"""
         with tempfile.TemporaryDirectory() as tmp, \
-             patch("agent_core.outbox.RECOVERY_SECONDS", 1):
+             patch("app.agent_core.outbox.RECOVERY_SECONDS", 1):
             box = Outbox(str(Path(tmp) / "outbox.sqlite"))
             self.assertTrue(box.claim("k", "send_dm", "cid", "张三", "commits", "h"))
             self.assertFalse(box.claim("k", "send_dm", "cid", "张三", "commits", "h"))

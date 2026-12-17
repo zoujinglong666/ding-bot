@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 import chat_analytics_tools  # noqa: E402
 import pipeline_service  # noqa: E402
 import reply_bot  # noqa: E402
-from agent_core.content_semantics import analyze_content  # noqa: E402
+from app.agent_core.content_semantics import analyze_content  # noqa: E402
 
 
 class BuildLogSemanticsTest(unittest.TestCase):

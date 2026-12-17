@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core.intent_layer import _infer_scope, resolve_intent_decision  # noqa: E402
+from app.agent_core.intent_layer import _infer_scope, resolve_intent_decision  # noqa: E402
 from evals.dataset import SCOPE_CASES  # noqa: E402
 
 

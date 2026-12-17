@@ -7,7 +7,7 @@
 - non_vector：规则层（及 LLM 层暂用的同一把尺子）自报置信度 → 实测正确率
 - vector：向量路由相似度（只统计真正放行的样本）→ 实测正确率
 
-生成物 agent_core/confidence_buckets.json 由 confidence.py 在运行时读取，
+生成物 app/agent_core/confidence_buckets.json 由 confidence.py 在运行时读取，
 并由 evals/check_calibration.py 在 CI 对账，防止改了标注却忘更新校准表。
 
 用法：
@@ -30,7 +30,7 @@ from evals.dataset import PARAPHRASE_ABSTAIN_CASES, PARAPHRASE_CASES  # noqa: E4
 from evals.run_evals import evaluate  # noqa: E402
 
 BOUNDS: tuple[float, ...] = (0.0, 0.5, 0.7, 0.85, 0.9, 0.95, 1.0)
-OUT = ROOT / "agent_core" / "confidence_buckets.json"
+OUT = ROOT / "app/agent_core" / "confidence_buckets.json"
 
 
 def _index(score: float) -> int:
@@ -102,7 +102,7 @@ def build_all() -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--write", action="store_true", help="写回 agent_core/confidence_buckets.json")
+    ap.add_argument("--write", action="store_true", help="写回 app/agent_core/confidence_buckets.json")
     args = ap.parse_args()
     table = build_all()
     text = json.dumps(table, ensure_ascii=False, indent=2) + "\n"

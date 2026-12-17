@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core import embeddings  # noqa: E402
-from agent_core import memory_retrieval as mr  # noqa: E402
-from agent_core.memory_router import MemoryRouter  # noqa: E402
+from app.agent_core import embeddings  # noqa: E402
+from app.agent_core import memory_retrieval as mr  # noqa: E402
+from app.agent_core.memory_router import MemoryRouter  # noqa: E402
 from memory_store import MemoryStore  # noqa: E402
 
 
@@ -230,7 +230,7 @@ class TestHybridRecall(unittest.TestCase):
             self.assertTrue(store.last_recall_stats().get("latency_ms") is not None)
 
             router = MemoryRouter(store)
-            with patch("agent_core.memory_router.emit") as emit:
+            with patch("app.agent_core.memory_router.emit") as emit:
                 router.recall_layers("ns", "负责人")
             emit.assert_called_once()
             payload = emit.call_args.kwargs

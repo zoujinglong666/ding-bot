@@ -14,8 +14,8 @@ from unittest.mock import patch
 import agent_intent
 import dm_entry
 import reply_bot
-from agent_core.fast_path import model_allows_fast_path
-from agent_core.intent_layer import resolve_intent_decision
+from app.agent_core.fast_path import model_allows_fast_path
+from app.agent_core.intent_layer import resolve_intent_decision
 
 
 class DmQuoteCarryTest(unittest.TestCase):

@@ -22,7 +22,7 @@
 
 **不录**确定性函数：意图契约、覆盖判定、文案拼接、去重。它们的等价性正是回放要证明的对象。
 
-边界的唯一定义在 `agent_core/replay/seams.py`。新增一类外部依赖时，只在那里登记一次，
+边界的唯一定义在 `app/agent_core/replay/seams.py`。新增一类外部依赖时，只在那里登记一次，
 `recorder` 与 `player` 都会自动覆盖——不允许在两边各写一份。
 
 ---
@@ -30,7 +30,7 @@
 ## 2. 三个部分
 
 ```
-agent_core/replay/
+app/agent_core/replay/
   cassette.py   录音文件（JSONL，一行一条，可追加、可 diff、可进 git）
   seams.py      不确定性边界的唯一登记表
   wire.py       边界的线上格式：请求怎么落成 JSON、响应怎么还原成对象（录/放共用）
@@ -39,7 +39,7 @@ agent_core/replay/
   runner.py     用同一个 handle_event 重放（另写执行链 = 第二个执行器，禁止）
   diff.py       基线 vs 现状：发送/工具/异常/未录音调用逐项比
   audit.py      历史日志审计：不录音也能查「确认了却没有动作」
-  cli.py        python -m agent_core.replay replay|diff|audit|record
+  cli.py        python -m app.agent_core.replay replay|diff|audit|record
 ```
 
 ### 三条硬规则
@@ -66,7 +66,7 @@ python -X utf8 -u reply_bot.py
 ### 3.2 回放
 
 ```powershell
-python -X utf8 -m agent_core.replay replay --cassette evals/replay/2026-12-16.jsonl `
+python -X utf8 -m app.agent_core.replay replay --cassette evals/replay/2026-12-16.jsonl `
                                             --out evals/replay/baseline.json --strict
 ```
 
@@ -78,10 +78,10 @@ python -X utf8 -m agent_core.replay replay --cassette evals/replay/2026-12-16.js
 
 ```powershell
 # 重构前
-python -X utf8 -m agent_core.replay replay --cassette x.jsonl --out baseline.json
+python -X utf8 -m app.agent_core.replay replay --cassette x.jsonl --out baseline.json
 # 重构后
-python -X utf8 -m agent_core.replay replay --cassette x.jsonl --out candidate.json
-python -X utf8 -m agent_core.replay diff --baseline baseline.json --candidate candidate.json
+python -X utf8 -m app.agent_core.replay replay --cassette x.jsonl --out candidate.json
+python -X utf8 -m app.agent_core.replay diff --baseline baseline.json --candidate candidate.json
 ```
 
 阻断项（退出码 1）：`answer_changed` / `send_count_changed` / `chat_target_changed` /
@@ -91,8 +91,8 @@ python -X utf8 -m agent_core.replay diff --baseline baseline.json --candidate ca
 ### 3.4 历史审计（不需要录音）
 
 ```powershell
-python -X utf8 -m agent_core.replay audit --since 2026-12-15
-python -X utf8 -m agent_core.replay audit --traces tb4ae9122,t1c758925 --json
+python -X utf8 -m app.agent_core.replay audit --since 2026-12-15
+python -X utf8 -m app.agent_core.replay audit --traces tb4ae9122,t1c758925 --json
 ```
 
 审计三条不变量（都只读事件序列，不猜语义）：
@@ -109,7 +109,7 @@ python -X utf8 -m agent_core.replay audit --traces tb4ae9122,t1c758925 --json
 就是 I6 违规；实跑复核：
 
 ```powershell
-python -X utf8 -m agent_core.replay audit --traces tb4ae9122,t1c758925
+python -X utf8 -m app.agent_core.replay audit --traces tb4ae9122,t1c758925
 # tb4ae9122 -> confirmation_without_pending (blocking)
 # t1c758925 -> ack_without_pending (warn)
 ```
@@ -144,7 +144,7 @@ python -X utf8 -m agent_core.replay audit --traces tb4ae9122,t1c758925
 | replay 时私聊路径没生效 | 私聊会话要在 `dm_entry` 里登记 | `runner._register_dm` 按录音的 `dm` 标记登记 |
 | 群白名单把回放挡掉 | 生产只监听白名单群 | `runner._groups_open` 临时放开并在退出时还原 |
 | audit 漏掉事故原话 | 判据用「回复「确认」执行」，而模型自问的确认句没有这句提示 | 改用 `pending_action.CONFIRM_PREFIX`（与 `confirm_question` 同源）+ 结果侧 `NO_PENDING_ANSWER` |
-| CLI 回放读写了生产挂起项 | `agent_core.replay` 包初始化就导入 audit → 构造 `pending_action` 的 StateDict，状态路径被钉死在导入那一刻 | `__init__` 里 `audit` 改为惰性导出；CLI 先 `_isolate_state` 再 import |
+| CLI 回放读写了生产挂起项 | `app.agent_core.replay` 包初始化就导入 audit → 构造 `pending_action` 的 StateDict，状态路径被钉死在导入那一刻 | `__init__` 里 `audit` 改为惰性导出；CLI 先 `_isolate_state` 再 import |
 | 同一份代码回放却每个回合都 `request_drift` | `_recorded_sends` 窗口取反（turn 记录在回合结束后才写） | 窗口改为 `(上一个 turn, 本 turn)` |
 | 模型故障回合的后续提示词漂移 | player 把录制的异常改写成 `RuntimeError`，`_model_error_brief` 于是换了话术并写进 history | `_recorded_error` 还原内建异常类型 |
 
@@ -168,9 +168,9 @@ tests/test_p1_replay_equivalence.py     # 回归：重放结果必须与基线�
 复核命令：
 
 ```powershell
-python -X utf8 -m agent_core.replay replay --cassette tests/fixtures/replay/p1_turns.jsonl `
+python -X utf8 -m app.agent_core.replay replay --cassette tests/fixtures/replay/p1_turns.jsonl `
     --out $env:TEMP\after.json --strict
-python -X utf8 -m agent_core.replay diff --baseline tests/fixtures/replay/p1_baseline.json `
+python -X utf8 -m app.agent_core.replay diff --baseline tests/fixtures/replay/p1_baseline.json `
     --candidate $env:TEMP\after.json
 ```
 

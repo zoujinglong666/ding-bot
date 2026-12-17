@@ -19,8 +19,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import reply_bot  # noqa: E402
-import agent_core.pipeline.degrade as degrade  # noqa: E402
-from agent_core.pipeline import admission, decision, plan  # noqa: E402
+import app.agent_core.pipeline.degrade as degrade  # noqa: E402
+from app.agent_core.pipeline import admission, decision, plan  # noqa: E402
 
 
 class TestDecisionContract(unittest.TestCase):

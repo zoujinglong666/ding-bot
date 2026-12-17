@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core import confidence  # noqa: E402
+from app.agent_core import confidence  # noqa: E402
 from evals.check_calibration import check as calibration_check  # noqa: E402
 
 

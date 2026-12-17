@@ -20,11 +20,11 @@ if str(ROOT) not in sys.path:
 
 import directory_tools as dt  # noqa: E402
 import reply_bot as rb  # noqa: E402
-from agent_core import confidence, web_fetch as wf  # noqa: E402
-from agent_core.intent_exemplars import (  # noqa: E402
+from app.agent_core import confidence, web_fetch as wf  # noqa: E402
+from app.agent_core.intent_exemplars import (  # noqa: E402
     ALLOWED_INTENTS, INTENT_EXEMPLARS, INTENT_HINTS,
 )
-from agent_core.intent_layer import _infer_scope  # noqa: E402
+from app.agent_core.intent_layer import _infer_scope  # noqa: E402
 from agent_intent import ABSTAIN_INTENT, INTENT_TOOLS, mark_abstain  # noqa: E402
 
 MAX = 25

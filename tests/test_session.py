@@ -3,7 +3,7 @@
 import time
 import unittest
 
-from agent_core import session as sm
+from app.agent_core import session as sm
 
 
 class SessionStateTest(unittest.TestCase):

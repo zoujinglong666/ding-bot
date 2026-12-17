@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import reply_bot  # noqa: E402
-from agent_core.confidence import calibrate  # noqa: E402
+from app.agent_core.confidence import calibrate  # noqa: E402
 from agent_intent import (  # noqa: E402
     INTENT_SYSTEM_PROMPT, SOCIAL_EXPRESSION_RE,
 )

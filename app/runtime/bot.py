@@ -138,7 +138,7 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
     """单聊问答：优先复用 reply_bot 的规划+工具链（能查通讯录/文档/日程等），失败回退普通问答"""
     try:
         from app.runtime import reply_bot as rb
-        from agent_core.intent_layer import resolve_intent_decision
+        from app.agent_core.intent_layer import resolve_intent_decision
         if rb.requested_build_branches(question):
             if not rb.is_admin(sender_id, sender):
                 return "构建需要管理员权限。"

@@ -330,7 +330,7 @@ async def _llm_judge(batch: list[WorkMessage]) -> tuple[dict[int, dict], str]:
     except Exception as exc:
         return {}, f"模型判定异常：{type(exc).__name__}"
     try:
-        from agent_core.json_extract import extract_json_obj
+        from app.agent_core.json_extract import extract_json_obj
         obj = extract_json_obj(raw) or {}
         results = obj.get("results") if isinstance(obj, dict) else None
     except Exception:

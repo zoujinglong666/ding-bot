@@ -139,7 +139,7 @@ IntentDecision {
 }
 ```
 
-**置信度校准**（`agent_core/confidence.py`）：
+**置信度校准**（`app/agent_core/confidence.py`）：
 
 - 模型输出与向量语义路由不一致时降档（`route_disagree`）；
 - `competing_intents` 只要写了明确的 `why_rejected` 就不扣分，理由空泛才惩罚；
@@ -151,7 +151,7 @@ IntentDecision {
 
 | 来源 | 做法 | 本系统落地 |
 |---|---|---|
-| `aurelio-labs/semantic-router` 的 route utterances | 用「问法示例」表达意图，而不是把每条说法写成正则 | `agent_core/intent_exemplars.py`：按字符 bigram 检索 top-k 示例注入 LLM prompt，覆盖长尾说法 |
+| `aurelio-labs/semantic-router` 的 route utterances | 用「问法示例」表达意图，而不是把每条说法写成正则 | `app/agent_core/intent_exemplars.py`：按字符 bigram 检索 top-k 示例注入 LLM prompt，覆盖长尾说法 |
 | 同一项目的 margin 思想 | 两个候选分差过小说明"两可"，此时给对比信息最有效 | `ambiguous_intents()`：分差 ≤0.06 时追加「易混淆对比」块，明确 unspoken/speaker_stats、person_profile/self_attribute 等边界 |
 | Rasa / Outlines 的 schema 容错 | 模型输出未注册标签不应直接丢弃 | `_coerce_intent_name()`：别名表 + 词元覆盖率 + 字符相似度受控归一，太泛的名字（members/person）一律拒绝并退回规则 |
 
@@ -180,7 +180,7 @@ TaskSpec {
 - 多任务按 `Plan-and-Solve` 逐个子问题求解再汇总；
 - 写操作不进初始 DAG，单独经写网关提交。
 
-意图阶段的自主计划由 `agent_core/planning/plan.py` 统一归一化（参考 OpenAI tool_use / Claude tool_use
+意图阶段的自主计划由 `app/agent_core/planning/plan.py` 统一归一化（参考 OpenAI tool_use / Claude tool_use
 的做法），`_plan_from_intent` 只做委托：
 
 1. **先校验再执行**：用 `ToolRegistry.validate_params` 校验每个步骤的参数，
@@ -330,7 +330,7 @@ TaskSpec {
 
 **原则**：保留现有业务逻辑与对外接口；增量替换、不重写；功能对等、性能不降级。
 
-- 模型调用、提示词、输出解析、工具封装、检索接口统一收敛到 `langchain_bridge/`；
+- 模型调用、提示词、输出解析、工具封装、检索接口统一收敛到 `app/langchain_bridge/`；
 - 默认关闭、按链/按图灰度；
 - **不交给 LangChain 的部分**（安全底线）：写操作网关、Outbox 幂等、V2 任务状态机、策略路由、隐私与证据门禁；
 - LangGraph 只用于有状态、有条件分支、可能循环的流程（构建排障、ReAct 循环），不用于普通线性链。
@@ -550,12 +550,12 @@ python -X utf8 evals/run_answer_evals.py score \
 | `model_gateway.py` | 模型网关、限流降级 |
 | `dws_client.py` | 所有钉钉 CLI 调用的封装、缓存、去重 |
 | `chat_tools.py` / `directory_tools.py` / `document_tools.py` / `office_tools.py` / `gitlab_tools.py` | 各类业务工具 |
-| `memory_store.py` / `agent_core/memory_router.py` / `agent_core/dreaming.py` | 分层记忆与离线巩固 |
-| `message_delivery.py` / `agent_core/delivery/` | 出站清理、渲染、完成度补丁 |
-| `tool_evidence.py` / `agent_core/outbox.py` | 写操作网关、幂等与回执对账 |
+| `memory_store.py` / `app/agent_core/memory_router.py` / `app/agent_core/dreaming.py` | 分层记忆与离线巩固 |
+| `message_delivery.py` / `app/agent_core/delivery/` | 出站清理、渲染、完成度补丁 |
+| `tool_evidence.py` / `app/agent_core/outbox.py` | 写操作网关、幂等与回执对账 |
 | `v2_task_state.py` / `v2_build_flow.py` | 任务状态机与构建排障流程 |
-| `agent_core/`（路由/策略/置信度/质检/日志等） | Agent 平台骨架 |
-| `langchain_bridge/` | 增量桥接（默认关闭、按链灰度） |
+| `app/agent_core/`（路由/策略/置信度/质检/日志等） | Agent 平台骨架 |
+| `app/langchain_bridge/` | 增量桥接（默认关闭、按链灰度） |
 | `evals/` / `tests/` | 评测基线、任务集、回归测试 |
 
 ---
@@ -604,7 +604,7 @@ SELECT ts, tool, ok, reason FROM write_audits ORDER BY id DESC LIMIT 100;       
 
 ### Jev 决策模型（System One）
 
-`agent_core/jev.py` 是轻量结构化判定模型（Choice/Noul/Score，70–500ms），已接入 `route_intent` 的 answer/tool/clarify 三分类预判：置信度 ≥ `JEV_ROUTE_MIN_CONF`（默认 0.85）时直接采纳，失败/低置信/无密钥回落原 LLM，不阻塞主链。默认走 OpenRouter（`typesafe/jev-1.13`），`JEV_PROVIDER=typesafe` 走官方（大陆不可用）；`JEV_ENABLED=auto|1|0`。鉴权类错误自动冷却 600 秒，其余 60 秒。
+`app/agent_core/jev.py` 是轻量结构化判定模型（Choice/Noul/Score，70–500ms），已接入 `route_intent` 的 answer/tool/clarify 三分类预判：置信度 ≥ `JEV_ROUTE_MIN_CONF`（默认 0.85）时直接采纳，失败/低置信/无密钥回落原 LLM，不阻塞主链。默认走 OpenRouter（`typesafe/jev-1.13`），`JEV_PROVIDER=typesafe` 走官方（大陆不可用）；`JEV_ENABLED=auto|1|0`。鉴权类错误自动冷却 600 秒，其余 60 秒。
 
 ### 多群配置
 
@@ -622,5 +622,5 @@ SELECT ts, tool, ok, reason FROM write_audits ORDER BY id DESC LIMIT 100;       
 - 缓存隔离：route 缓存键含上下文摘要，工具决策缓存按 `chat_id/sender` 隔离；
 - 限流按群：429 冷却按群隔离；
 - 后端固定：embedding 启动阶段预热，消除首条与后续阈值跳变；
-- 统一前置：`agent_core/preprocess.py` 集中做 mention 剥离与「我们部门/我的组」解析；
+- 统一前置：`app/agent_core/preprocess.py` 集中做 mention 剥离与「我们部门/我的组」解析；
 - 权限拒绝统一：`permission_denied()` 识别工具层拒绝文案，不再把「无权限」误报成「字段不完整」。

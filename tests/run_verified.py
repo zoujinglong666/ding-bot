@@ -31,10 +31,10 @@ import chat_tools  # noqa: E402
 import gitlab_merge_cli  # noqa: E402
 import gitlab_tools  # noqa: E402
 import reply_bot  # noqa: E402
-from agent_core import code_sandbox, confidence, embeddings, log_store, semantic_router  # noqa: E402
-from agent_core.content_semantics import analyze_content  # noqa: E402
-from agent_core.delivery import render as agent_core_render  # noqa: E402
-from agent_core.state_paths import state_dir  # noqa: E402
+from app.agent_core import code_sandbox, confidence, embeddings, log_store, semantic_router  # noqa: E402
+from app.agent_core.content_semantics import analyze_content  # noqa: E402
+from app.agent_core.delivery import render as agent_core_render  # noqa: E402
+from app.agent_core.state_paths import state_dir  # noqa: E402
 
 # state_paths 会把「测试进程」的落盘文件自动放到临时目录；这里显式打出来，
 # 免得以后有人以为自检写的是生产库（2026-12-08：一次自检把 agent_logs 写了 7MB）。
@@ -130,8 +130,8 @@ def _clock_reply_actual() -> str:
 
 
 def _clock_group_bare_actual() -> str:
-    from agent_core.content_semantics import fixed_group_command
-    from agent_core.gateway.inbound import InboundGateway
+    from app.agent_core.content_semantics import fixed_group_command
+    from app.agent_core.gateway.inbound import InboundGateway
 
     gw = InboundGateway(
         ["cid-1"], "智能小助手", lambda a, b: a == b, lambda eid: True,
@@ -204,8 +204,8 @@ def _quote_not_request_actual() -> str:
 
 def _clarify_before_fast_path_actual() -> str:
     """要澄清的决策必须带问句，且任何快路径不得抢答（「确认」不能贴构建日志）。"""
-    from agent_core.fast_path import model_allows_fast_path
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.fast_path import model_allows_fast_path
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     decision = resolve_intent_decision("确认", {
         "intent": "general", "raw_intent": "general", "confidence": 0.3,
@@ -225,7 +225,7 @@ def _clarify_before_fast_path_actual() -> str:
 
 def _pending_write_flow_actual() -> str:
     """写操作确认闭环：先挂起 → 回「确认」执行 / 回「取消」不执行 / 无挂起项如实说没有。"""
-    from agent_core import pending_action
+    from app.agent_core import pending_action
 
     ctx = {"chat_id": "cid-golden-pending", "sender": "测试用户",
            "sender_id": "u-golden", "question": "私聊陈潘告诉他今天晚上打球"}
@@ -282,7 +282,7 @@ def _pending_write_cancel_actual() -> str:
     """取消：不执行、不残留挂起项。"""
     import asyncio
 
-    from agent_core import pending_action
+    from app.agent_core import pending_action
 
     pending_action.clear_all()
     pending_action.park("cid-golden-cancel", "测试用户", "u-golden", "send_dm",
@@ -303,7 +303,7 @@ def _pending_write_cancel_actual() -> str:
 
 def _pending_write_mention_all_actual() -> str:
     """艾特全群是写操作：先挂起，回「确认」后才真的 @ 全员并带上正文。"""
-    from agent_core import pending_action
+    from app.agent_core import pending_action
 
     sent: list[str] = []
 
@@ -347,7 +347,7 @@ def _pending_write_mention_all_actual() -> str:
 
 
 def _clock_slots_actual() -> str:
-    from agent_core.clock_reminder import due_slots
+    from app.agent_core.clock_reminder import due_slots
     got = {
         "08:54": due_slots(datetime(2026, 12, 15, 8, 54), ("08:55", "18:30"), 10),
         "08:55": due_slots(datetime(2026, 12, 15, 8, 55), ("08:55", "18:30"), 10),
@@ -362,7 +362,7 @@ def _clock_slots_actual() -> str:
 
 def _clock_reminder_actual() -> str:
     from tempfile import TemporaryDirectory
-    from agent_core.clock_reminder import ReminderLedger
+    from app.agent_core.clock_reminder import ReminderLedger
 
     old = getattr(reply_bot, "_CLOCK_LEDGER", None)
     sent: list[tuple[str, str]] = []
@@ -401,7 +401,7 @@ def _clock_reminder_actual() -> str:
 
 def _clock_reminder_evening_actual() -> str:
     from tempfile import TemporaryDirectory
-    from agent_core.clock_reminder import ReminderLedger
+    from app.agent_core.clock_reminder import ReminderLedger
 
     old = getattr(reply_bot, "_CLOCK_LEDGER", None)
     sent: list[str] = []
@@ -1031,7 +1031,7 @@ def _route_clarify_registers() -> str:
 
 def _admission_gate_matrix() -> str:
     """P0 黄金：准入层保留高置信正常命中，拦下动作模式冲突/范围冲突。"""
-    from agent_core.intent_admission import AdmissionVerdict, check
+    from app.agent_core.intent_admission import AdmissionVerdict, check
     cases = (
         # (问题, 向量结果, 期望 action)
         ("谁发言最多", {"intent": "speaker_stats", "score": 1.0, "margin": 0.3,
@@ -1057,7 +1057,7 @@ def _admission_gate_matrix() -> str:
 def _golden_multi_subquestions_upgrade() -> str:
     """P2 黄金：模型拆出多条 sub_questions 时升级 multi_task，不漏答第二问。"""
     import agent_intent
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     question = "群里有几个机器人？根据他们的名字猜一下他们的性别和用途"
     raw = {"intent": "group_members", "source": "llm", "confidence": 0.8,
@@ -1075,7 +1075,7 @@ def _golden_multi_subquestions_upgrade() -> str:
 
 def _golden_multi_task_external_scope() -> str:
     """2026-12-16 黄金：多任务里含外部话题，不得把整条消息压成一次 web_search。"""
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     question = "先去搜索采购文档然后搜索深圳天气然后再私聊梁家存说下来吃饭快点"
     raw = {"intent": "multi_task", "source": "llm", "confidence": 0.9,
@@ -1088,7 +1088,7 @@ def _golden_multi_task_external_scope() -> str:
 
 def _golden_low_margin_vector_not_calibrating() -> str:
     """P2 黄金：top1/top2 咬得太近而弃权的向量，不得参与模型置信度校准。"""
-    from agent_core import intent_admission, semantic_router
+    from app.agent_core import intent_admission, semantic_router
 
     vr = {"intent": "group_members", "score": 0.7, "margin": 0.008,
           "neg_margin": 0.1, "matched_example": "群里几个人",
@@ -1102,7 +1102,7 @@ def _golden_low_margin_vector_not_calibrating() -> str:
 
 def _golden_deferred_vector_not_calibrating() -> str:
     """P2 黄金：被准入层 defer 的向量不得再压低模型置信度。"""
-    from agent_core import confidence, intent_admission
+    from app.agent_core import confidence, intent_admission
 
     def vr(intent, score, margin, accepted, reason):
         return {"intent": intent, "score": score, "margin": margin,
@@ -1129,7 +1129,7 @@ def _golden_deferred_vector_not_calibrating() -> str:
 
 def _golden_low_confidence_vector_defers() -> str:
     """P2 黄金：向量低置信/歧义命中必须交回意图大模型，高置信仍保留快路径。"""
-    from agent_core.intent_admission import check
+    from app.agent_core.intent_admission import check
 
     def vr(intent: str, score: float, margin: float, example: str) -> dict:
         return {"intent": intent, "score": score, "margin": margin,
@@ -1148,7 +1148,7 @@ def _golden_low_confidence_vector_defers() -> str:
 
 def _vector_defers_content_questions() -> str:
     """D 类黄金：需要群发言内容的问句不得被向量层跳过意图模型。"""
-    from agent_core.intent_admission import check
+    from app.agent_core.intent_admission import check
 
     def vr(intent: str, score: float, example: str) -> dict:
         return {"intent": intent, "score": score, "margin": 0.07,
@@ -1173,7 +1173,7 @@ def _vector_defers_content_questions() -> str:
 
 def _notify_all_not_routed_to_group_members() -> str:
     """P0 黄金：动作句「通知每个人艾特一遍」不得被向量路由当成查成员快路径。"""
-    from agent_core import semantic_router
+    from app.agent_core import semantic_router
     q = "上班了，快通知几位牛马上班 群里每个人艾特一遍"
     r = semantic_router.route(q)
     wrong = bool(r.get("accepted")) and r.get("intent") == "group_members"
@@ -1182,7 +1182,7 @@ def _notify_all_not_routed_to_group_members() -> str:
 
 def _vector_low_sample_not_certain() -> str:
     """P0 黄金：样本不足的向量分桶不能把 0.657 相似度校准成 1.0。"""
-    from agent_core import confidence
+    from app.agent_core import confidence
     out = confidence.calibrate({
         "source": "vector", "confidence": 0.6574, "route_margin": 0.1053,
         "intent": "group_members", "evidence": [], "competing_intents": [],
@@ -1238,7 +1238,7 @@ def _intent_from_route_shape() -> str:
 
 
 def _embed_backend() -> str:
-    from agent_core import embeddings
+    from app.agent_core import embeddings
     return f"backend={embeddings.backend_name()} available={embeddings.available()}"
 
 
@@ -1272,7 +1272,7 @@ def _route_dept_guard() -> str:
 
 def _embed_fallback_safe() -> str:
     """把 embedding 后端强制关掉，验证降级路径仍然安全。"""
-    from agent_core import embeddings
+    from app.agent_core import embeddings
     from evals.dataset import GOLD_CASES
     from evals.run_evals import _abstain_applies
     saved = embeddings.BACKEND
@@ -1559,8 +1559,8 @@ def _replay_harness_contract() -> str:
     import json
 
     import dm_entry
-    from agent_core.replay import cassette as cassette_mod
-    from agent_core.replay import runner
+    from app.agent_core.replay import cassette as cassette_mod
+    from app.agent_core.replay import runner
 
     chat = "cid-golden-replay"
     dm_entry.register(chat, "u-golden")
@@ -1611,10 +1611,10 @@ def _p1_replay_equivalence() -> str:
     import asyncio
     import pathlib
 
-    from agent_core.replay import cassette as cassette_mod
-    from agent_core.replay import diff as diff_mod
-    from agent_core.replay import runner
-    from agent_core.replay.cli import _load_outcomes
+    from app.agent_core.replay import cassette as cassette_mod
+    from app.agent_core.replay import diff as diff_mod
+    from app.agent_core.replay import runner
+    from app.agent_core.replay.cli import _load_outcomes
 
     root = pathlib.Path(__file__).resolve().parent.parent
     fixture = root / "tests" / "fixtures" / "replay" / "p1_turns.jsonl"
@@ -1680,7 +1680,7 @@ def _gateway_thinking_body() -> str:
 
 def _scope_self_cue_fixed() -> str:
     """回归：含「我们/帮我」的 org 提问不得被判成 scope=self。"""
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     bad = []
     for q, want in (("我们公司有多少人", "org"),
@@ -1711,7 +1711,7 @@ def _route_external_topic_reason() -> str:
 
 def _intent_external_topic_decision() -> str:
     """回归：外部范围必须落到 web_search，且绝不能用人数澄清卡挡住。"""
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     cases = (
         ("想看今天的新闻", {"intent": "speaker_stats", "scope": "group",
@@ -1730,7 +1730,7 @@ def _intent_external_topic_decision() -> str:
 
 def _intent_headcount_clarify_kept() -> str:
     """人数意图的真实范围冲突仍应保留人数澄清问句。"""
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     d = resolve_intent_decision(
         "研发中心有多少人", {"intent": "dept_members", "scope": "group",
@@ -1741,7 +1741,7 @@ def _intent_headcount_clarify_kept() -> str:
 # ---- 10 处意图不精准：先写失败用例，再改代码 ----
 
 def _ip01_external_cue_single_source() -> str:
-    from agent_core.intent_layer import has_external_scope
+    from app.agent_core.intent_layer import has_external_scope
 
     return (f"browser={agent_intent._looks_like_web_search('浏览器组件怎么调试')} "
             f"negated={has_external_scope('别在网上查，告诉我报销流程')} "
@@ -1773,7 +1773,7 @@ def _ip05_open_question_keeps_confidence() -> str:
 
 
 def _ip06_explicit_scope_no_false_clarify() -> str:
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     d = resolve_intent_decision("全公司有多少人",
                                 {"intent": "whole_org", "scope": "group",
@@ -1782,7 +1782,7 @@ def _ip06_explicit_scope_no_false_clarify() -> str:
 
 
 def _ip07_scope_mismatch_keeps_people_count() -> str:
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     d = resolve_intent_decision("全公司有多少人",
                                 {"intent": "group_members", "scope": "org",
@@ -1791,7 +1791,7 @@ def _ip07_scope_mismatch_keeps_people_count() -> str:
 
 
 def _ip08_role_count_guard_single_owner() -> str:
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     raw = {"intent": "whole_org", "scope": "org", "confidence": 0.9, "slots": {}}
     d = resolve_intent_decision("我们公司有几个女运维", raw)
@@ -1842,7 +1842,7 @@ def _ip11_query_alias_keeps_read_tools() -> str:
 
 
 def _ip12_link_pattern_not_definition() -> str:
-    from agent_core.fast_path import model_allows_fast_path
+    from app.agent_core.fast_path import model_allows_fast_path
 
     allowed = model_allows_fast_path(
         "product_link", {"intent": "general", "source": "rule-fallback"},
@@ -1915,7 +1915,7 @@ def _jenkins_log_owner_only() -> str:
 
 def _sandbox_format_blocked() -> str:
     """回归：format 字段里的属性/下标访问必须被拦（绕过 AST 属性校验）。"""
-    from agent_core import code_sandbox
+    from app.agent_core import code_sandbox
 
     bad = []
     for code, should_block in (
@@ -1936,7 +1936,7 @@ def _sandbox_format_blocked() -> str:
 
 def _guard_normalization() -> str:
     """回归：门禁不得被零宽字符/空格/全角绕过。"""
-    from agent_core.semantic_router import guard_reason
+    from app.agent_core.semantic_router import guard_reason
 
     bad = []
     for q in ("全集团谁发言最多", "全\u200b集团谁发言最多",
@@ -1948,7 +1948,7 @@ def _guard_normalization() -> str:
 
 def _embedding_recovers() -> str:
     """回归：embedding 标记不可用后必须能在重试间隔后恢复。"""
-    from agent_core import embeddings
+    from app.agent_core import embeddings
 
     saved = embeddings.BACKEND
     try:
@@ -1987,7 +1987,7 @@ def _log_store_async() -> str:
     """回归：日志写入必须入队，不能在事件循环里同步落库。"""
     import time as _t
 
-    from agent_core import log_store
+    from app.agent_core import log_store
 
     t0 = _t.perf_counter()
     for i in range(200):
@@ -2014,7 +2014,7 @@ def _timeout_no_duplicate() -> str:
 
 def _bot_identity_auto() -> str:
     """回归：机器人必须自动识别（DWS 分桶 + 元数据 + 别名），不得硬编码名字。"""
-    from agent_core.bot_identity import (
+    from app.agent_core.bot_identity import (
         bot_names_from_roster, is_bot_message, is_bot_sender,
     )
 
@@ -2077,7 +2077,7 @@ def _redpacket_worth_matrix() -> str:
 
 def _rest_clause_matrix() -> str:
     """P0 黄金：2026-12-08 只答一半事故——覆盖校验必须识别剩余诉求。"""
-    from agent_core.delivery.coverage import remaining_clauses, resolve_gaps
+    from app.agent_core.delivery.coverage import remaining_clauses, resolve_gaps
 
     cases = [
         ("我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
@@ -2199,7 +2199,7 @@ def _d_chat_evidence_need_matrix() -> str:
 
 def _d_search_chat_returns_transcript() -> str:
     """D 类黄金：speaker_stats 的目标/总结问题不得被计数快路径吞掉原文。"""
-    from agent_core.rag_lite import RankedMessage
+    from app.agent_core.rag_lite import RankedMessage
 
     ranked = [RankedMessage(mid="m1", ts="2026-12-09 10:00:00",
                             sender="陈潘", text="我今天在联调搜索接口")]
@@ -2401,7 +2401,7 @@ def _golden_multi_task_grouping() -> str:
 def _golden_leave_draft_persisted() -> str:
     """P2 黄金：请假草稿落跨轮状态库，另一实例可见（重启不丢）。"""
     import leave_flow
-    from agent_core.turn_state import StateDict
+    from app.agent_core.turn_state import StateDict
 
     key = "cid-golden|oid-golden"
     leave_flow.save_draft(key, {"leave_type": "病假"})
@@ -2413,7 +2413,7 @@ def _golden_leave_draft_persisted() -> str:
 
 def _golden_mention_all_message() -> str:
     """P2 黄金：艾特全群构造的文本含所有群成员@名，且经出站转真at覆盖全员。"""
-    from agent_core.bot_identity import resolve_at_mentions
+    from app.agent_core.bot_identity import resolve_at_mentions
     from reply_bot import _mention_all_text
 
     members = [
@@ -2429,7 +2429,7 @@ def _golden_mention_all_message() -> str:
 
 def _golden_outbound_real_at() -> str:
     """P2 黄金：出站把文本 @群成员名 转成真 at 占位符 + 标识，不误伤机器人名/无关@。"""
-    from agent_core.bot_identity import resolve_at_mentions
+    from app.agent_core.bot_identity import resolve_at_mentions
 
     members = [
         {"name": "Carter（邹京龙）", "nick": "邹京龙", "openDingtalkId": "OID-ZOU"},
@@ -2447,7 +2447,7 @@ def _golden_outbound_real_at() -> str:
 def _golden_evidence_stripped_before_compose() -> str:
     """P2 黄金：证据块在 compose 前由 tool_evidence 唯一裁决，不是出站正则截断。"""
     import message_delivery
-    from agent_core.turn import Turn, compose_turn
+    from app.agent_core.turn import Turn, compose_turn
     from tool_evidence import _enforce_chat_evidence
 
     raw = ("邹哥，两场会都记着呢 📅\n\n【消息原文】\n"
@@ -2533,8 +2533,8 @@ def _golden_v2_task_store_unified() -> str:
 
 def _golden_bot_self_reference_grounded() -> str:
     """P2 黄金：第二人称「你」不能被解析成提问人，未在原句出现的人名要丢弃。"""
-    from agent_core.preprocess import normalize_slots
-    from agent_core.intent_exemplars import retrieve_examples
+    from app.agent_core.preprocess import normalize_slots
+    from app.agent_core.intent_exemplars import retrieve_examples
 
     async def no_dept() -> str:
         return ""
@@ -2582,7 +2582,7 @@ def _golden_memory_hybrid_recall_p0() -> str:
     import os
     import tempfile
     from unittest.mock import patch
-    from agent_core import embeddings
+    from app.agent_core import embeddings
     from memory_store import MemoryStore
 
     def approve(store, ns: str, topic: str, content: str) -> None:
@@ -2695,7 +2695,7 @@ def _golden_memory_add_uses_guard() -> str:
     import memory_store
 
     calls: list[tuple] = []
-    from agent_core.memory_guard import MemoryGuardResult
+    from app.agent_core.memory_guard import MemoryGuardResult
 
     def fake_guard(*a, **k):
         calls.append((a, k))
@@ -2756,8 +2756,8 @@ def _golden_grounding_override_rewrites_intent() -> str:
 
 def _golden_group_persona_not_ask_name() -> str:
     """P2 黄金：群体画像靠模型结构化信号/语义判定，不枚举群体词、不追问具体人名。"""
-    from agent_core.casual_chat import persona_target_is_group
-    from agent_core.intent_contract import infer_missing_slots
+    from app.agent_core.casual_chat import persona_target_is_group
+    from app.agent_core.intent_contract import infer_missing_slots
 
     cases = [
         # (问题, 模型槽位, 期望群体)
@@ -2815,7 +2815,7 @@ def _golden_turn_state_store() -> str:
     """P2 黄金：跨轮状态落 sqlite，多实例共享、TTL、clear 都可见。"""
     import os
     import tempfile
-    from agent_core.turn_state import StateDict
+    from app.agent_core.turn_state import StateDict
 
     with tempfile.TemporaryDirectory() as td:
         path = os.path.join(td, "turn_state.sqlite")
@@ -2838,7 +2838,7 @@ def _golden_turn_state_store() -> str:
 
 def _golden_plan_typed_artifact() -> str:
     """P2 黄金：工具结果输出 typed artifact，后续步骤通过字段引用而非文本正则。"""
-    from agent_core.planning.plan import artifact_from
+    from app.agent_core.planning.plan import artifact_from
 
     art = artifact_from(
         1, "姓名：张三\n部门：前端组",
@@ -2849,8 +2849,8 @@ def _golden_plan_typed_artifact() -> str:
 def _golden_unknown_tool_params_dropped() -> str:
     """P2 黄金：参数契约唯一归属点剔除未声明参数，模型幻觉不流进工具。"""
     import reply_bot
-    from agent_core.tools.registry import ToolRegistry
-    from agent_core.planning import plan as plan_mod
+    from app.agent_core.tools.registry import ToolRegistry
+    from app.agent_core.planning import plan as plan_mod
 
     reg = ToolRegistry(reply_bot.TOOL_REGISTRY)
     ok, _msg, args = reg.validate_params("search_chat", {"days": 7, "time": "今天"})
@@ -2956,7 +2956,7 @@ def _golden_proactive_query_uses_raw() -> str:
 
 def _golden_contract_gate_all_intents() -> str:
     """P1 黄金：typed contract 的门禁对所有意图生效，不再只影子观察少数意图。"""
-    from agent_core.intent_contract import decide_gate
+    from app.agent_core.intent_contract import decide_gate
     from agent_intent import ALLOWED_INTENTS
 
     gate = decide_gate({"intent": "action", "mode": "clarify",
@@ -3057,7 +3057,7 @@ def _golden_image_history_only_on_send() -> str:
 
 def _golden_turn_compose_progress_skip_history() -> str:
     """P1 黄金：进度消息走 compose_turn 但不写历史（只有最终答复写）。"""
-    from agent_core.turn import Turn, compose_turn
+    from app.agent_core.turn import Turn, compose_turn
 
     calls: list[tuple] = []
 
@@ -3076,7 +3076,7 @@ def _golden_turn_compose_progress_skip_history() -> str:
 
 def _golden_turn_compose_single_exit() -> str:
     """P1 黄金：一轮答复的异常说明/发送/历史写入收敛到 Turn.compose。"""
-    from agent_core.turn import Turn, compose_turn
+    from app.agent_core.turn import Turn, compose_turn
 
     calls: list[tuple] = []
 
@@ -3099,7 +3099,7 @@ def _golden_turn_compose_single_exit() -> str:
 
 def _golden_typed_intent_contract() -> str:
     """P1 黄金：意图输出必须从结构化契约解析，而不是散落的字段猜测。"""
-    from agent_core.intent_contract import parse_intent_contract
+    from app.agent_core.intent_contract import parse_intent_contract
 
     raw = {"intent": "chitchat", "source": "llm", "confidence": 0.9,
            "slots": {"casual_mode": "social"},
@@ -3115,7 +3115,7 @@ def _golden_typed_intent_contract() -> str:
 
 def _golden_handoff_in_intent_layer() -> str:
     """P1 黄金：自指岗位 handoff 必须归属 intent_layer，不在归一化层打补丁。"""
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     raw = {"intent": "dept_members", "source": "llm", "confidence": 0.9,
            "slots": {"role": "产品经理", "dept": "我们部门"}}
@@ -3128,7 +3128,7 @@ def _golden_handoff_in_intent_layer() -> str:
 
 def _golden_intent_tools_single_source() -> str:
     """P1 黄金：意图→工具映射只有一份，intent_layer 为主，agent_intent 复用。"""
-    from agent_core import intent_layer
+    from app.agent_core import intent_layer
 
     same = agent_intent.INTENT_TOOLS is intent_layer.INTENT_TOOLS
     need = {"whole_org", "unspoken", "redpacket", "group_owner",
@@ -3159,7 +3159,7 @@ def _golden_plan_contract_rejects_bad_args() -> str:
 
 def _golden_plan_self_reference_resolved() -> str:
     """P0 黄金：「我们部门」必须在执行前解析成本人真实部门。"""
-    from agent_core.planning import plan as planmod
+    from app.agent_core.planning import plan as planmod
 
     decision = {"goal": "查产品经理", "slots": {"dept": "我们部门", "role": "产品经理"},
                 "plan": [{"step": 1, "purpose": "按部门查岗位",
@@ -3174,7 +3174,7 @@ def _golden_plan_self_reference_resolved() -> str:
 
 def _golden_plan_run_resolves_self() -> str:
     """P0 黄金：执行阶段必须调用统一指代解析器，而不是把「我们部门」发给工具。"""
-    from agent_core.planning import plan as planmod
+    from app.agent_core.planning import plan as planmod
 
     decision = {"plan": [{"input": {"tool": "search_contact", "dept": "我们部门"}}]}
     p = planmod.from_intent(decision, None)
@@ -3280,7 +3280,7 @@ def _golden_plan_routes_self_role_step() -> str:
 
 def _golden_handoff_self_role_single() -> str:
     """P0 黄金：自指部门 + 岗位由 intent_layer 的 handoff 收敛到 role_members。"""
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     obj = {"intent": "dept_members", "goal": "查本部门产品经理",
            "slots": {"role": "产品经理", "dept": "我们部门"}, "source": "llm"}
@@ -3296,7 +3296,7 @@ def _golden_handoff_self_role_single() -> str:
 
 def _golden_handoff_self_role_multi() -> str:
     """P0 黄金：同一条消息里「查名单 + 按姓氏写歌」必须拆成两子任务并 handoff。"""
-    from agent_core.intent_layer import resolve_intent_decision
+    from app.agent_core.intent_layer import resolve_intent_decision
 
     obj = {"intent": "role_members", "goal": "查名单并写歌",
            "slots": {"role": "产品经理", "dept": "我们部门"}, "source": "llm"}
@@ -3398,7 +3398,7 @@ def _golden_leave_defaults_path() -> str:
     """P0 黄金：请假默认值文件必须走 state_paths，测试不得写生产根目录。"""
     from pathlib import Path as _Path
     import leave_flow
-    from agent_core.state_paths import state_dir
+    from app.agent_core.state_paths import state_dir
 
     ok = _Path(leave_flow._DEFAULTS_FILE).parent == state_dir()
     return f"ok={ok}"
@@ -3406,8 +3406,8 @@ def _golden_leave_defaults_path() -> str:
 
 def _golden_coverage_unified_entry() -> str:
     """P0 黄金：render 的补答判定必须与 coverage.resolve_gaps 同源。"""
-    from agent_core.delivery import render
-    from agent_core.delivery import coverage
+    from app.agent_core.delivery import render
+    from app.agent_core.delivery import coverage
 
     question = "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌"
     intent = {"intent": "role_members", "slots": {"role": "产品经理"},
@@ -3546,8 +3546,8 @@ def _fast_path_matrix() -> str:
 
 def _trusted_source_matrix() -> str:
     """三处来源判定必须统一（fast_path / semantic / agent_intent）。"""
-    from agent_core.intent_source import is_trusted_source
-    from agent_core.semantic import resolve_semantic
+    from app.agent_core.intent_source import is_trusted_source
+    from app.agent_core.semantic import resolve_semantic
     import agent_intent
 
     want = {"llm": True, "llm-fallback": True, "vector": True, "vector-x": True,
@@ -3657,7 +3657,7 @@ def build_cases() -> list[Case]:
         C("mr_cmd_standard", "标准合并命令识别",
           "gitlab:mr:develop:uat",
           lambda: analyze_content("合并 develop 到 uat").command,
-          match="eq", repro="python -c \"from agent_core.content_semantics import analyze_content; print(analyze_content('合并 develop 到 uat').command)\""),
+          match="eq", repro="python -c \"from app.agent_core.content_semantics import analyze_content; print(analyze_content('合并 develop 到 uat').command)\""),
         C("mr_cmd_variants", "7 种说法都识别成同一命令",
           "ALL_OK", _mr_variants_actual, match="eq",
           repro="见 tests/run_verified.py 中 _mr_variants_actual 的 7 条输入"),
@@ -3666,7 +3666,7 @@ def build_cases() -> list[Case]:
           repro="见 _mr_ambiguous_actual 的 4 条输入"),
         C("clock_cmd_variants", "「打卡」7 种说法都识别为打卡入口命令",
           "ALL_OK", _clock_cmd_actual, match="eq",
-          repro="python -c \"from agent_core.content_semantics import analyze_content; print(analyze_content('帮我打卡').command)\""),
+          repro="python -c \"from app.agent_core.content_semantics import analyze_content; print(analyze_content('帮我打卡').command)\""),
         C("clock_cmd_reject_question", "提问/否定句不能被打卡命令抢答",
           "ALL_EMPTY", _clock_non_cmd_actual, match="eq",
           repro="见 _clock_non_cmd_actual 的 5 条输入"),

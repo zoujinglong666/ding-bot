@@ -1,7 +1,7 @@
 # 六阶段裁决（P2 阶段抽取）
 
 **一句话**：一轮对话只经过六个阶段，每个阶段返回一个 `Decision`；`reply_bot` 的主链只剩
-「取事件 → 走阶段 → 发结果」，发送仍然只有 `agent_core.turn.compose_turn` 一个出口。
+「取事件 → 走阶段 → 发结果」，发送仍然只有 `app.agent_core.turn.compose_turn` 一个出口。
 
 对应 `AGENTS.md` 的 I1（单出口）、I2（覆盖必达）、I3（故障必告）、I5（快路径不越权）。
 
@@ -11,12 +11,12 @@
 
 | # | 阶段 | 入口 | 只回答的问题 | 纯裁决位置 |
 |---|---|---|---|---|
-| 1 | 准入 | `reply_bot._stage_admission` | 这条消息要不要进管线？是不是固定命令？ | `agent_core/pipeline/admission.py` |
-| 2 | 意图 | `reply_bot._stage_intent` | 用户到底要什么？置信度够不够？ | `agent_core/intent_admission.py` + `intent_layer` |
-| 3 | 计划 | `reply_bot._stage_plan` | 走哪条确定性路径 / 工具计划？ | `agent_core/pipeline/plan.py` + `fast_path.py` |
-| 4 | 覆盖 | `reply_bot._stage_coverage` | 每个子诉求都答了吗？ | `agent_core/delivery/coverage.py` |
-| 5 | 发送 | `reply_bot._stage_compose` | 图片/视频/缓存之后，正文发什么？ | `agent_core/turn.compose_turn` |
-| 6 | 降级 | `agent_core/pipeline/degrade.py` | 模型挂了该说什么？ | `decide_failure()` |
+| 1 | 准入 | `reply_bot._stage_admission` | 这条消息要不要进管线？是不是固定命令？ | `app/agent_core/pipeline/admission.py` |
+| 2 | 意图 | `reply_bot._stage_intent` | 用户到底要什么？置信度够不够？ | `app/agent_core/intent_admission.py` + `intent_layer` |
+| 3 | 计划 | `reply_bot._stage_plan` | 走哪条确定性路径 / 工具计划？ | `app/agent_core/pipeline/plan.py` + `fast_path.py` |
+| 4 | 覆盖 | `reply_bot._stage_coverage` | 每个子诉求都答了吗？ | `app/agent_core/delivery/coverage.py` |
+| 5 | 发送 | `reply_bot._stage_compose` | 图片/视频/缓存之后，正文发什么？ | `app/agent_core/turn.compose_turn` |
+| 6 | 降级 | `app/agent_core/pipeline/degrade.py` | 模型挂了该说什么？ | `decide_failure()` |
 
 主链 `_handle_event_impl` 只做三件事：
 
@@ -32,7 +32,7 @@ for stage in (_stage_admission, _stage_intent, _stage_plan,
         return
 ```
 
-`Decision` 的四种动作（`agent_core/pipeline/decision.py`）：
+`Decision` 的四种动作（`app/agent_core/pipeline/decision.py`）：
 
 | action | 含义 | 谁执行 |
 |---|---|---|
@@ -43,7 +43,7 @@ for stage in (_stage_admission, _stage_intent, _stage_plan,
 
 > 阶段里仍会有 I/O（查人、查构建、调模型），因为 handler 本身既判断又执行。
 > 这里的「纯」指**裁决纯**：阶段只产出 `Decision`，不自己发消息；可纯化的判断
-> （准入分类、快路径顺序与准入、异常话术）已经全部下沉到 `agent_core/pipeline/`，
+> （准入分类、快路径顺序与准入、异常话术）已经全部下沉到 `app/agent_core/pipeline/`，
 > 并且有用例禁止它们导入 `reply_bot` 或调用 `send_reply`。
 
 ---
@@ -74,7 +74,7 @@ for stage in (_stage_admission, _stage_intent, _stage_plan,
 
 - `_handle_event_impl` ≤ 5 个 `if`、≤ 45 行；
 - 五个阶段函数存在且是协程，主链引用全部阶段；
-- `agent_core/pipeline/*` 不得导入 `reply_bot`、不得调用 `send_reply` / `compose_turn`；
+- `app/agent_core/pipeline/*` 不得导入 `reply_bot`、不得调用 `send_reply` / `compose_turn`；
 - `Decision` 构造契约、准入矩阵、快路径准入、降级话术矩阵。
 
 `tests/test_ownership_guards.py` 守住两条唯一归属：

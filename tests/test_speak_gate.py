@@ -8,8 +8,8 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from agent_core import log_store
-from agent_core import speak_gate as sg
+from app.agent_core import log_store
+from app.agent_core import speak_gate as sg
 
 
 def _local_ts(hour: int, minute: int = 0) -> float:
@@ -173,7 +173,7 @@ class SpeakGateTest(unittest.TestCase):
         # 基线：test_relevance / test_risk_gate 等文件也会把 speak_gate.decision
         # 排进同一个全局日志队列，flush 时一起落库。断言只看「本用例新增的那条」，
         # 不再要求整张表为空（否则结果依赖测试执行顺序）。
-        from agent_core import log_store
+        from app.agent_core import log_store
         # 队列为空时 flush 会直接返回，不会建表；先同步建好 schema，
         # 避免本用例单独运行时读到 "no such table: journal_events"。
         log_store._ensure_schema()

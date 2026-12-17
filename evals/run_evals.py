@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from agent_core.semantic_router import (  # noqa: E402
+from app.agent_core.semantic_router import (  # noqa: E402
     EXPANDED_ROUTE_INTENTS, SAFE_ROUTE_INTENTS, route,
 )
 from evals.dataset import (GOLD_CASES, LLM_ABSTAIN_Q,  # noqa: E402

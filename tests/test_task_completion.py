@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core.delivery.render import ensure_answer_complete  # noqa: E402
+from app.agent_core.delivery.render import ensure_answer_complete  # noqa: E402
 from agent_intent import _fallback_sub_questions, verify_task_completion  # noqa: E402
 
 DONE_ANSWER = (

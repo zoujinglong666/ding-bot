@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core.delivery import coverage, render  # noqa: E402
-import agent_core.pipeline.degrade as degrade  # noqa: E402
+from app.agent_core.delivery import coverage, render  # noqa: E402
+import app.agent_core.pipeline.degrade as degrade  # noqa: E402
 
 
 class TestCoverageSingleEntry(unittest.TestCase):
@@ -77,8 +77,7 @@ class TestFailureTextSingleEntry(unittest.TestCase):
 
     def test_only_degrade_formats_the_model_error_template(self) -> None:
         offenders = []
-        for path in [*sorted((ROOT / "app").rglob("*.py")),
-                     *sorted((ROOT / "agent_core").rglob("*.py"))]:
+        for path in sorted((ROOT / "app").rglob("*.py")):
             src = path.read_text(encoding="utf-8")
             if "MODEL_ERROR_ANSWER.format(" in src and path.name != "degrade.py":
                 offenders.append(str(path.relative_to(ROOT)))

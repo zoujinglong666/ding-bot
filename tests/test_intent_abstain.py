@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import reply_bot as rb  # noqa: E402
-from agent_core.intent_layer import resolve_intent_decision  # noqa: E402
+from app.agent_core.intent_layer import resolve_intent_decision  # noqa: E402
 from agent_intent import ABSTAIN_CLARIFY, ABSTAIN_INTENT, mark_abstain  # noqa: E402
 
 

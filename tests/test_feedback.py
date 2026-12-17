@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 
-from agent_core import feedback as fb
+from app.agent_core import feedback as fb
 
 
 class FeedbackTest(unittest.TestCase):

@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import agent_intent  # noqa: E402
-from agent_core.query_fragments import (  # noqa: E402
+from app.agent_core.query_fragments import (  # noqa: E402
     extract_fragments, format_for_llm, merge_into_slots,
 )
 

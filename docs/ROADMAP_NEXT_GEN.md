@@ -40,7 +40,7 @@
 ```
 
 **关键现状数据**
-- 代码形态：`reply_bot.py` 单文件约 8000 行（明确的重构靶点），`agent_core/` 模块化已起步（turn/pending_action/state_paths/routing/coverage/delivery）
+- 代码形态：`reply_bot.py` 单文件约 8000 行（明确的重构靶点），`app/agent_core/` 模块化已起步（turn/pending_action/state_paths/routing/coverage/delivery）
 - 测试资产：`run_verified.py` 230 个用例（含端到端真实数据验收约定）
 - 并发模型：跨群并行、同群 FIFO 串行，4 worker / 队列 64
 - 可观测：request_traces / journal_events / console_logs 三表 + health.json 心跳
@@ -79,10 +79,10 @@
 #### A1【P0】reply_bot.py 巨石拆解完成
 - **核心目标**：reply_bot.py 从 8000 行降至 <1500 行纯编排壳；工具、快路径、意图、投递全部模块化
 - **里程碑**：
-  - M1（短）：抽离工具 spec 注册表 → `agent_core/tools/`（每工具一文件，spec+run+cache_key 同置）
-  - M2（短）：抽离快路径与 INTENT_ROUTES → `agent_core/fastpath/`
+  - M1（短）：抽离工具 spec 注册表 → `app/agent_core/tools/`（每工具一文件，spec+run+cache_key 同置）
+  - M2（短）：抽离快路径与 INTENT_ROUTES → `app/agent_core/fastpath/`
   - M3（中）：抽离主链 `_handle_event_impl` 为阶段管线（接入→意图→编排→投递）
-- **技术选型**：延续现有 agent_core 分层，不引入新框架；用「先抽 Turn 再抽阶段」的既定策略，禁止整体重写
+- **技术选型**：延续现有 app.agent_core 分层，不引入新框架；用「先抽 Turn 再抽阶段」的既定策略，禁止整体重写
 - **投入**：约 18~22 人日（分 6 个迭代，每迭代带回归）
 - **风险**：拆分引入行为漂移 → 应对：每抽离一个模块跑 230 用例 + 真实链路冒烟；冻结期不发版
 - **指标**：单文件 <1500 行；变更影响面（评审文件数）下降 50%；P95 回归时间 <8 分钟
@@ -211,7 +211,7 @@
 
 ### 4.1 选型原则
 1. **标准协议优先**：工具层走 MCP（官方 Python SDK），不发明私有 RPC
-2. **存量渐进**：所有拆分沿用 agent_core 既定分层与「定点抽取」纪律，禁止整体重写
+2. **存量渐进**：所有拆分沿用 app.agent_core 既定分层与「定点抽取」纪律，禁止整体重写
 3. **状态一律落盘**：交互状态走 StateDict（sqlite），内存态只允许缓存
 4. **数据不外流**：MCP Server 部署在组织内网，脱敏口径（mask_sensitive）作为出站统一钩子
 

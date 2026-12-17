@@ -48,5 +48,5 @@
 - 每次 `mcp` 调用都会新建 MCP 会话（HTTP 一次握手 / stdio 起一次子进程），
   延迟约 1–3s；调用频率上来后再做会话复用。
 - 意图挂载：`web_search` / `knowledge` / `document_qa` / `general`
-  四个意图允许使用 `mcp`（`agent_core/intent_layer.py` `INTENT_TOOLS`）。
+  四个意图允许使用 `mcp`（`app/agent_core/intent_layer.py` `INTENT_TOOLS`）。
 - 测试契约见 `tests/test_mcp_tools.py`（注册守卫 / 白名单 / 失败前缀）。

@@ -2,15 +2,15 @@ import difflib
 import os
 import re
 
-from agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
-from agent_core.semantic_labels import SemanticPattern, classify
-from agent_core.intent_layer import INTENT_TOOLS, has_external_scope
-from agent_core.query_fragments import extract_fragments, merge_into_slots
-from agent_core.intent_contract import (
+from app.agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
+from app.agent_core.semantic_labels import SemanticPattern, classify
+from app.agent_core.intent_layer import INTENT_TOOLS, has_external_scope
+from app.agent_core.query_fragments import extract_fragments, merge_into_slots
+from app.agent_core.intent_contract import (
     apply_intent_contract, decide_gate, prompt_version, shadow_line,
 )
-from agent_core.intent_exemplars import ALLOWED_INTENTS
-from agent_core.intent_source import is_trusted_source
+from app.agent_core.intent_exemplars import ALLOWED_INTENTS
+from app.agent_core.intent_source import is_trusted_source
 from app.integrations.dws_client import (
     _strip_highlight,
 )
@@ -104,12 +104,12 @@ def _ngrams(text: str) -> set[str]:
 
 
 def _parse_json_obj(text: str) -> dict | None:
-    """统一走 agent_core.json_extract（与 speak_gate/relevance 同一口径）。"""
-    from agent_core.json_extract import extract_json_obj
+    """统一走 app.agent_core.json_extract（与 speak_gate/relevance 同一口径）。"""
+    from app.agent_core.json_extract import extract_json_obj
     return extract_json_obj(text)
 
 
-# 外部诉求的唯一口径在 agent_core.intent_layer.has_external_scope；
+# 外部诉求的唯一口径在 app.agent_core.intent_layer.has_external_scope；
 # 这里只剩「引用消息取最后一行」这一层输入清洗，不再另维护一份词表。
 def _looks_like_web_search(question: str) -> bool:
     q = (question or "").strip()
@@ -169,7 +169,7 @@ def _plausible_person_name(name: str) -> bool:
     if name.startswith(("部门", "公司", "团队", "这个", "那个", "老板", "领导", "主管", "上级")):
         return False
     return bool(re.fullmatch(r"[\u4e00-\u9fa5A-Za-z·（）()]{2,20}", name))
-# 闲聊相关的三份正则统一由 agent_core.casual_chat 定义，本模块只引用，
+# 闲聊相关的三份正则统一由 app.agent_core.casual_chat 定义，本模块只引用，
 # 避免「寒暄词表」和「吐槽词表」在两处各维护一半后判据漂移。
 CHITCHAT_RE = SOCIAL_GREETING_RE
 CREATIVE_RE = SemanticPattern("image_request", ("yes",), min_score=0.55)
@@ -661,11 +661,11 @@ INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确�
 - commit：意图已确定，交执行器
 - abort：越权、超范围或无意义"""
 
-# 唯一数据源在 agent_core.intent_exemplars（示例表）；这里只做重导出，
+# 唯一数据源在 app.agent_core.intent_exemplars（示例表）；这里只做重导出，
 # 避免「prompt 里有的标签、工具白名单里没有」这类多份清单漂移。
 # leave_query / leave_create / document_send 已登记在示例表中：动作模式不同必须独立命名，
 # 否则「查请假/建请假」「找文档/发文档」会被混成同一意图，只能靠正则补丁拦截。
-# 意图 → 工具白名单唯一来源在 agent_core.intent_layer.INTENT_TOOLS；
+# 意图 → 工具白名单唯一来源在 app.agent_core.intent_layer.INTENT_TOOLS；
 # 这里保留别名供既有调用方与Prompt提示使用，不再维护第二份映射。
 INTENT_TOOL_MIN_CONF = float(os.getenv("INTENT_TOOL_MIN_CONF", "0.6"))
 # action 是最大的桶（私聊/构建/日程/待办/审批…），按问题里的动作词再收一层
@@ -1061,7 +1061,7 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         else:
             print(f"[INTENT] 非法意图名 {intent!r}，降级规则初判 {fallback['intent']!r}")
             intent = fallback["intent"]
-    # 岗位人数修复已上移到 agent_core.intent_layer 的唯一裁决点；
+    # 岗位人数修复已上移到 app.agent_core.intent_layer 的唯一裁决点；
     # 这里不再按局部子串强改模型/向量结论，避免「有几个运维的绩效怎么算」被吞。
     raw_slots = obj.get("slots") if isinstance(obj.get("slots"), dict) else {}
     slots = {}
@@ -1154,7 +1154,7 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         if not clarify_question:
             clarify_question = "能补充一下具体对象或范围吗？"
     sub_intents = _normalize_sub_intents(obj.get("sub_intents"))
-    # 自指岗位 handoff 已上移到 agent_core.intent_layer.self_role_handoff；
+    # 自指岗位 handoff 已上移到 app.agent_core.intent_layer.self_role_handoff；
     # 这里只做意图 JSON 的字段归一，不再按问题文本改写意图。
     shape = str(obj.get("answer_shape") or "").strip()
     if shape not in ("list", "count", "yes_no", "profile", "relationship",

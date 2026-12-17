@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import aiohttp
 
 from app.runtime import dm_entry
-from agent_core.bot_identity import resolve_at_mentions
+from app.agent_core.bot_identity import resolve_at_mentions
 from app.integrations.dws_client import (
     mask_sensitive,
     run_dws,

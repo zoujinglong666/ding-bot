@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core import dreaming  # noqa: E402
-from agent_core.dreaming import dream  # noqa: E402
-from agent_core.memory_router import MemoryRouter  # noqa: E402
+from app.agent_core import dreaming  # noqa: E402
+from app.agent_core.dreaming import dream  # noqa: E402
+from app.agent_core.memory_router import MemoryRouter  # noqa: E402
 from memory_store import MemoryStore  # noqa: E402
 
 
@@ -92,7 +92,7 @@ class TestLayeredMemory(unittest.TestCase):
             store.approve(cid, actor="admin")
             store.save_episode("cid-test", "feedback", "用户纠正统计范围")
             router = MemoryRouter(store)
-            with patch("agent_core.memory_router.emit") as emit:
+            with patch("app.agent_core.memory_router.emit") as emit:
                 layers = router.recall_layers("cid-test", "统计范围")
             self.assertEqual(len(layers["atoms"]), 1)
             self.assertEqual(len(layers["episodes"]), 1)

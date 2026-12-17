@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import reply_bot  # noqa: E402
-from agent_core.clock_reminder import (  # noqa: E402
+from app.agent_core.clock_reminder import (  # noqa: E402
     DEFAULT_SLOTS, ReminderLedger, due_slots, is_reminder_day,
     parse_slots, slot_is_morning,
 )

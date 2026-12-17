@@ -13,14 +13,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent_core.intent_exemplars import (  # noqa: E402
+from app.agent_core.intent_exemplars import (  # noqa: E402
     ALLOWED_INTENTS, INTENT_EXEMPLARS, INTENT_HINTS, all_intents,
 )
-from agent_core.intent_layer import (  # noqa: E402
+from app.agent_core.intent_layer import (  # noqa: E402
     _FAST_PATH_INTENTS, _INTENT_SCOPE,
     _INTENT_TOOLS as LAYER_TOOLS,
 )
-from agent_core.semantic_router import (  # noqa: E402
+from app.agent_core.semantic_router import (  # noqa: E402
     EXPANDED_ROUTE_INTENTS, ROUTE_EXAMPLES, SAFE_ROUTE_INTENTS,
 )
 from agent_intent import INTENT_TOOLS  # noqa: E402

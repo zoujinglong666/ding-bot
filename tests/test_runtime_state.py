@@ -54,12 +54,12 @@ class TestStateDirIsolation(unittest.TestCase):
     旧判定漏了这种入口，测试直接写了生产 agent_logs.sqlite。"""
 
     def test_pytest_process_is_recognized(self) -> None:
-        from agent_core import state_paths
+        from app.agent_core import state_paths
         self.assertTrue(state_paths._is_test_process())
         self.assertNotEqual(state_paths.state_dir().resolve(), state_paths.ROOT.resolve())
 
     def test_module_entry_detected_by_argv(self) -> None:
-        from agent_core import state_paths
+        from app.agent_core import state_paths
         old = sys.argv[:]
         sys.argv[:] = [r"C:\Python311\Lib\site-packages\pytest\__main__.py", "x"]
         try:
@@ -70,7 +70,7 @@ class TestStateDirIsolation(unittest.TestCase):
     def test_unittest_discover_process_is_recognized(self) -> None:
         import tempfile
 
-        from agent_core import state_paths
+        from app.agent_core import state_paths
         old = sys.argv[:]
         discover_entry = Path(tempfile.gettempdir()) / "unittest" / "__main__.py"
         sys.argv[:] = [str(discover_entry), "discover", "-s", "tests"]
@@ -80,7 +80,7 @@ class TestStateDirIsolation(unittest.TestCase):
             sys.argv[:] = old
 
     def test_unittest_dash_m_argv0_is_recognized(self) -> None:
-        from agent_core import state_paths
+        from app.agent_core import state_paths
         old = sys.argv[:]
         sys.argv[:] = ["python.exe -m unittest", "discover", "-s", "tests"]
         try:

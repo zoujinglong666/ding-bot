@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
 BASELINE_PATH = Path(__file__).resolve().with_name("prompt_baseline.json")
 VERSION = 1
 MIN_CHARS = 40
-SOURCE_GLOBS = ("*.py", "app/**/*.py", "agent_core/*.py", "langchain_bridge/*.py")
+SOURCE_GLOBS = ("*.py", "app/**/*.py")
 EXCLUDED_MARKERS = ("TTL", "VERSION", "CACHE", "HASH", "SOURCE", "COUNT", "PROMPT_VERSION")
 
 
