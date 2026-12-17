@@ -19,6 +19,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from agent_core import memory_retrieval as mr
 from agent_core.memory_guard import MemoryGuardResult, check_memory_write
 from agent_core.state_paths import state_path
 
@@ -143,6 +144,29 @@ CREATE TABLE IF NOT EXISTS procedures(
 CREATE INDEX IF NOT EXISTS idx_procedures_ns ON procedures(namespace, status, trigger);
 """
 
+# FTS5 只作为 atoms 的检索索引（不改 atoms 表结构）；trigram 对中文连续文本友好。
+# 若运行环境未编译 FTS5，初始化会捕获异常并自动回退 Python BM25。
+_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS atoms_fts USING fts5(
+    topic, content, scope,
+    content='atoms', content_rowid='rowid', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS atoms_fts_ai AFTER INSERT ON atoms BEGIN
+    INSERT INTO atoms_fts(rowid, topic, content, scope)
+    VALUES (new.rowid, new.topic, new.content, new.scope);
+END;
+CREATE TRIGGER IF NOT EXISTS atoms_fts_ad AFTER DELETE ON atoms BEGIN
+    INSERT INTO atoms_fts(atoms_fts, rowid, topic, content, scope)
+    VALUES ('delete', old.rowid, old.topic, old.content, old.scope);
+END;
+CREATE TRIGGER IF NOT EXISTS atoms_fts_au AFTER UPDATE OF topic, content, scope ON atoms BEGIN
+    INSERT INTO atoms_fts(atoms_fts, rowid, topic, content, scope)
+    VALUES ('delete', old.rowid, old.topic, old.content, old.scope);
+    INSERT INTO atoms_fts(rowid, topic, content, scope)
+    VALUES (new.rowid, new.topic, new.content, new.scope);
+END;
+"""
+
 
 def _now() -> float:
     return time.time()
@@ -171,20 +195,16 @@ def _bigrams(text: str) -> set[str]:
     return grams
 
 
-_CONFIDENCE_WEIGHT = {"grounded": 1.0, "asserted": 0.6, "unverified": 0.2}
+_CONFIDENCE_WEIGHT = mr._CONFIDENCE_WEIGHT
 
 
 def _confidence_weight(confidence: str) -> float:
-    return _CONFIDENCE_WEIGHT.get(str(confidence or "").lower(), 0.4)
+    return mr.confidence_weight(confidence)
 
 
 def _recency_score(ts: float, half_life_days: float = 30.0) -> float:
     """半衰期式近因：30 天前的记忆权重减半，避免旧记忆长期霸榜。"""
-    try:
-        age_days = max(0.0, (_now() - float(ts or 0)) / 86400.0)
-    except (TypeError, ValueError):
-        return 0.0
-    return 0.5 ** (age_days / max(1.0, half_life_days))
+    return mr.recency_score(ts, half_life_days)
 
 
 def _field(row: sqlite3.Row, name: str, default: str) -> str:
@@ -242,13 +262,34 @@ class MemoryStore:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._fts_available = False
+        self._last_recall_stats: JsonDict = {}
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA)
             # 存量库迁移：旧库没有幻觉溯源字段，逐列补齐（SQLite 无 ADD COLUMN IF NOT EXISTS）
             self._migrate_grounding_columns()
+            self._init_fts()
             self._conn.commit()
+
+    def _init_fts(self) -> None:
+        """创建/迁移 FTS5 检索索引；失败时静默降级为 Python BM25。"""
+        try:
+            existed = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='atoms_fts'"
+            ).fetchone() is not None
+            self._conn.executescript(_FTS_SCHEMA)
+            atom_count = self._conn.execute("SELECT COUNT(*) FROM atoms").fetchone()[0]
+            fts_count = self._conn.execute(
+                "SELECT COUNT(*) FROM atoms_fts").fetchone()[0]
+            if not existed or int(atom_count) != int(fts_count):
+                # 存量库首次建索引（或索引漂移）：从 atoms 全量重建（external content 表）
+                self._conn.execute("INSERT INTO atoms_fts(atoms_fts) VALUES('rebuild')")
+            self._fts_available = True
+        except sqlite3.Error as e:
+            print(f"[MEMORY] FTS5 不可用，降级 Python BM25: {e}")
+            self._fts_available = False
 
     def _migrate_grounding_columns(self) -> None:
         common = (
@@ -472,67 +513,162 @@ class MemoryStore:
         return True, f"已拒绝候选 {cid}"
 
     # ---------- 召回 ----------
-    def recall(self, namespace: str, query: str = "", limit: int = 5,
-               kind: str | None = None) -> list[JsonDict]:
-        """召回已生效 Atom。
+    def _fts_keyword_ranking(self, namespace: str, query: str,
+                             kind: str | None, now: float) -> list[str] | None:
+        """FTS5 trigram 关键词召回；无可用三元组或异常时返回 None 触发降级。"""
+        terms = mr.fts_trigrams(query)
+        if not terms:
+            return None
+        match_expr = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+        sql = ("SELECT a.id AS id FROM atoms_fts JOIN atoms a"
+               " ON a.rowid = atoms_fts.rowid"
+               " WHERE atoms_fts MATCH ? AND a.namespace=? AND a.status='active'"
+               " AND (a.valid_until=0 OR a.valid_until>?)")
+        args: list[object] = [match_expr, namespace, now]
+        if kind in KINDS:
+            sql += " AND a.kind=?"
+            args.append(kind)
+        sql += " ORDER BY bm25(atoms_fts), a.updated_at DESC, a.id"
+        try:
+            rows = self._conn.execute(sql, args).fetchall()
+        except sqlite3.Error as e:
+            print(f"[MEMORY] FTS5 查询失败，降级 Python BM25: {e}")
+            self._fts_available = False
+            return None
+        return [str(r["id"]) for r in rows]
 
-        排序融合 2-gram 相关度、显著性、置信度、半衰期近因与使用次数；
-        `dream_state='stale'` 的条目降权但不隐藏，便于模型看到冲突提示。
+    def recall(self, namespace: str, query: str = "", limit: int = 5,
+               kind: str | None = None, stats: dict | None = None) -> list[JsonDict]:
+        """召回已生效 Atom：关键词（FTS5/BM25）+ embedding + 时间/近因，RRF 融合。
+
+        `stats` 可选：回填本次召回的路线命中数、后端与耗时，供观测使用；
+        `last_recall_stats()` 读取最近一次统计。
         """
-        if not namespace:
-            return []
+        started = time.perf_counter()
         now = _now()
+        if not namespace:
+            result_stats: JsonDict = {
+                "latency_ms": 0.0, "returned": 0, "keyword_backend": "none",
+                "embedding_backend": "disabled", "routes": {},
+            }
+            self._record_recall_stats(result_stats, stats)
+            return []
         sql = ("SELECT * FROM atoms WHERE namespace=? AND status='active'"
                " AND (valid_until=0 OR valid_until>?)")
         args: list[object] = [namespace, now]
         if kind in KINDS:
             sql += " AND kind=?"
             args.append(kind)
-        # 旧实现 ORDER BY updated_at DESC LIMIT 200：只给最近的 200 条打分，
-        # 老的高相关条目直接漏召回。现在全量打分，最后才按 limit 截断。
+        # 全量打分，最后才按 limit 截断，避免 LIMIT 200 漏掉老的高相关条目。
         sql += " ORDER BY updated_at DESC"
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
         atoms = [_row_atom(r) for r in rows]
+        by_id = {str(a["id"]): a for a in atoms}
         q = _norm(query)
-        q_grams = _bigrams(q)
-        # 可选语义相似：MEMORY_EMBEDDING=1 且本地 embedding 可用时补一路，
-        # 失败静默降级到 2-gram，不影响主链路。
-        sims: dict[str, float] = {}
-        if q and os.getenv("MEMORY_EMBEDDING", "0") == "1":
-            try:
-                from agent_core import embeddings
-                if embeddings.available():
+        rankings: dict[str, list[str]] = {}
+        keyword_backend = "none"
+        embedding_backend = "disabled"
+
+        if q:
+            # 路线 1：关键词 BM25（长查询/长词走 FTS5 trigram，短查询回退 Python BM25）
+            fts_ids = None
+            if self._fts_available:
+                with self._lock:
+                    fts_ids = self._fts_keyword_ranking(namespace, q, kind, now)
+            if fts_ids:
+                rankings["bm25"] = [i for i in fts_ids if i in by_id]
+                keyword_backend = "fts5"
+            else:
+                docs = {
+                    str(a["id"]): (
+                        f"{a.get('topic') or ''} {a.get('content') or ''}"
+                        f" {a.get('scope') or ''}"
+                    )
+                    for a in atoms
+                }
+                bm_scores = mr.bm25_scores(q, docs)
+                ranked_ids = sorted(
+                    bm_scores,
+                    key=lambda i: (
+                        -bm_scores[i],
+                        -float(by_id[i].get("updated_at_ts") or 0),
+                        i,
+                    ),
+                )
+                if ranked_ids:
+                    rankings["bm25"] = ranked_ids
+                keyword_backend = "python_bm25"
+
+            # 路线 2：可选语义相似（MEMORY_EMBEDDING=1）；失败静默降级，不影响主链路。
+            if os.getenv("MEMORY_EMBEDDING", "0") == "1":
+                try:
+                    from agent_core import embeddings
                     texts = [query] + [
                         str(a.get("topic") or "") + " " + str(a.get("content") or "")
-                        for a in atoms]
-                    vecs = embeddings.embed(texts)
+                        for a in atoms
+                    ]
+                    vecs = embeddings.embed(texts) if atoms else []
                     if vecs and len(vecs) == len(texts):
-                        for a, vec in zip(atoms, vecs[1:]):
-                            sims[str(a.get("id") or "")] = embeddings.cosine(vecs[0], vec)
-            except Exception as e:
-                print(f"[MEMORY] embedding 召回降级: {type(e).__name__}")
+                        try:
+                            min_sim = float(
+                                os.getenv("MEMORY_SEMANTIC_MIN", "0.5") or 0.5)
+                        except (TypeError, ValueError):
+                            min_sim = 0.5
+                        sim_hits: list[tuple[float, str]] = []
+                        for a, vec in zip(atoms, vecs[1:], strict=False):
+                            sim = embeddings.cosine(vecs[0], vec)
+                            if sim >= min_sim:
+                                sim_hits.append((sim, str(a["id"])))
+                        sim_hits.sort(key=lambda x: (-x[0], x[1]))
+                        if sim_hits:
+                            rankings["embedding"] = [i for _, i in sim_hits]
+                        embedding_backend = "active"
+                    else:
+                        embedding_backend = "unavailable"
+                except Exception as e:
+                    print(f"[MEMORY] embedding 召回降级: {type(e).__name__}")
+                    embedding_backend = "failed"
+
+            # 候选集合 = 任一召回路线命中 + 已确认（validated）记忆（保留旧语义）
+            candidate_ids: set[str] = set()
+            for ranked in rankings.values():
+                candidate_ids.update(ranked)
+            for a in atoms:
+                if a.get("dream_state") == "validated":
+                    candidate_ids.add(str(a["id"]))
+        else:
+            # 无查询词时按时间/显著性排序全部生效记忆（与旧行为一致）
+            candidate_ids = set(by_id.keys())
+
+        # 路线 3：时间/近因在候选集合内排序；对 stale 降权但不隐藏
+        cand_atoms = [by_id[i] for i in candidate_ids if i in by_id]
+        temporal_order = mr.temporal_rank(cand_atoms, now=now)
+        if temporal_order:
+            rankings["temporal"] = temporal_order
+
+        # RRF 融合：关键词与语义为主，时间/近因作稳定次序与降权，不再硬拼量纲
+        fused = mr.rrf_fuse(
+            rankings,
+            weights={"bm25": 1.0, "embedding": 0.8, "temporal": 0.35},
+        )
+        temporal_pos = {item_id: idx for idx, item_id in enumerate(temporal_order)}
         scored: list[tuple[float, JsonDict]] = []
-        for a in atoms:
-            overlap = len(q_grams & _bigrams(
-                str(a.get("topic") or "") + " " + str(a.get("content") or "")
-                + " " + str(a.get("scope") or ""))) if q else 0
-            recency = _recency_score(float(str(a.get("updated_at_ts") or 0)))
-            score = (
-                overlap * 1.0
-                + sims.get(str(a.get("id") or ""), 0.0) * 0.8
-                + float(str(a.get("salience") or 0.5)) * 0.5
-                + _confidence_weight(str(a.get("confidence") or "")) * 0.4
-                + recency * 0.3
-                + min(int(float(str(a.get("access_count") or 0))), 10) * 0.02
-            )
-            if a.get("dream_state") == "stale":
-                score *= 0.4
-            if (q and not overlap and sims.get(str(a.get("id") or ""), 0.0) <= 0
-                    and a.get("dream_state") != "validated"):
+        for atom_id in candidate_ids:
+            atom = by_id.get(atom_id)
+            if atom is None:
                 continue
-            scored.append((score, a))
-        scored.sort(key=lambda x: x[0], reverse=True)
+            if q and atom_id not in fused:
+                continue
+            fused_score = fused.get(atom_id, 0.0)
+            if atom.get("dream_state") == "stale":
+                fused_score *= mr.STALE_PENALTY
+            scored.append((fused_score, atom))
+        scored.sort(key=lambda x: (
+            -x[0],
+            temporal_pos.get(str(x[1]["id"]), 10 ** 9),
+            str(x[1]["id"]),
+        ))
         picked = [a for _, a in scored[:max(1, min(int(limit), 20))]]
         if picked:
             with self._lock:
@@ -543,7 +679,31 @@ class MemoryStore:
                         "UPDATE atoms SET access_count=?, last_accessed_at=? WHERE id=?",
                         (a["access_count"], now, a["id"]))
                 self._conn.commit()
+        result_stats = {
+            "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
+            "namespace": namespace,
+            "query_len": len(q),
+            "candidates": len(atoms),
+            "returned": len(picked),
+            "keyword_backend": keyword_backend,
+            "embedding_backend": embedding_backend,
+            "routes": {name: len(ids) for name, ids in rankings.items()},
+        }
+        self._record_recall_stats(result_stats, stats)
         return picked
+
+    def _record_recall_stats(self, result_stats: JsonDict,
+                             stats: dict | None) -> None:
+        with self._lock:
+            self._last_recall_stats = dict(result_stats)
+        if stats is not None:
+            stats.clear()
+            stats.update(result_stats)
+
+    def last_recall_stats(self) -> JsonDict:
+        """最近一次 recall 的观测统计（含 latency_ms / 各路线命中数）。"""
+        with self._lock:
+            return dict(self._last_recall_stats)
 
     def atoms(self, namespace: str | None = None, status: str = "active",
               limit: int = 50) -> list[JsonDict]:

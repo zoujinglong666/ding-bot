@@ -11,6 +11,7 @@ Router 同时负责：召回审计、软删除（遗忘）、顶层 index 编译
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from .journal import emit
@@ -23,15 +24,24 @@ class MemoryRouter:
 
     def recall(self, namespace: str, query: str = "", limit: int = 5) -> list[dict]:
         """兼容旧接口：只返回已审核语义记忆。"""
-        items = self.store.recall(namespace, query=query, limit=limit) or []
+        started = time.perf_counter()
+        stats: dict = {}
+        items = self.store.recall(
+            namespace, query=query, limit=limit, stats=stats) or []
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
         emit("memory.recall", namespace=namespace, query=query[:80],
-             count=len(items), layer="semantic")
+             count=len(items), layer="semantic", latency_ms=latency_ms,
+             keyword_backend=stats.get("keyword_backend", ""),
+             embedding_backend=stats.get("embedding_backend", ""))
         return items
 
     def recall_layers(self, namespace: str, query: str = "",
                       limit: int = 5) -> dict[str, list[dict]]:
         """按层召回；程序性规则最多 3 条，避免顶层注入膨胀。"""
-        atoms = self.store.recall(namespace, query=query, limit=limit) or []
+        started = time.perf_counter()
+        stats: dict = {}
+        atoms = self.store.recall(
+            namespace, query=query, limit=limit, stats=stats) or []
         episodes = []
         procedures = []
         with contextlib.suppress(AttributeError, TypeError):
@@ -40,8 +50,13 @@ class MemoryRouter:
         with contextlib.suppress(AttributeError, TypeError):
             procedures = self.store.recall_procedures(
                 namespace, query=query, limit=3) or []
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
         emit("memory.recall", namespace=namespace, query=query[:80],
-             atoms=len(atoms), episodes=len(episodes), procedures=len(procedures))
+             atoms=len(atoms), episodes=len(episodes), procedures=len(procedures),
+             latency_ms=latency_ms,
+             keyword_backend=stats.get("keyword_backend", ""),
+             embedding_backend=stats.get("embedding_backend", ""),
+             routes=stats.get("routes", {}))
         return {"atoms": atoms, "episodes": episodes, "procedures": procedures}
 
     def write(self, namespace: str, kind: str, topic: str, content: str,

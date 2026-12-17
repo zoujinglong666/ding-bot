@@ -156,6 +156,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 回合回放/差分（P0） | `agent_core/replay/`：`seams.py`（不确定性边界唯一登记表）→ `recorder`/`player` → `runner.replay_turn`（同一 `handle_event`）→ `diff`；`audit` 直接查历史 journal。用法见 `docs/REPLAY.md` |
 | 对话消息落库（2026-12-10） | `agent_core/log_store.py` `chat_messages` 表 + `append_chat_message`（入站群消息与补偿任务唯一写入点）；撤回取原话唯一入口 `recent_chat_message`（message_id 精确 → 发送人+群+时间窗 → console 文本解析兜底） |
 | 外部平台只读（Agent Reach） | `agent_reach_tools.py`（CLI 定位 `find_agent_reach` / 目录缓存 `read_catalog` / argv 组装 `_build_args` / 错误码 `_format_error`）+ `TOOL_REGISTRY["agent_reach"]`；渠道表只信 `agent-reach channels`；安装/登录/排障见 `docs/AGENT_REACH.md` |
+| 长期记忆召回（P0） | `agent_core/memory_retrieval.py`（`tokenize` / `bm25_scores` / `rrf_fuse` / `temporal_rank` 纯函数唯一归属）+ `memory_store.recall`（FTS5 trigram 索引 `atoms_fts`、`MEMORY_EMBEDDING=1` 语义路、RRF 融合、`stats`/`last_recall_stats` 延迟观测；缺 FTS5 自动回退 Python BM25）；黄金用例 `memory_hybrid_recall_p0` / `memory_temporal_recency_p0` |
 
 ### 已知陷阱
 
@@ -271,6 +272,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已统一：memory_store.recall 全量打分再截断；check_memory_write 下移到 save_candidate/approve 内部
           （含 memory_router 等所有写入路径；候选表带 anchor/evidence_json 溯源列）；
           embedding 语义相似可选（MEMORY_EMBEDDING=1）
+  已升级（2026-12-17）：memory_store.recall → FTS5/BM25 + embedding + 时间近因 + RRF 融合
+          （纯函数收敛到 agent_core/memory_retrieval.py；atoms 表结构不变，atoms_fts 仅作可重建索引；
+           stats/last_recall_stats 与 MemoryRouter 的 memory.recall 事件记录 latency_ms；缺 FTS5 回退 Python BM25；
+           embedding 低于 MEMORY_SEMANTIC_MIN 不召回；黄金用例 memory_hybrid_recall_p0 / memory_temporal_recency_p0）
   已收敛：证据块 → compose 前由 tool_evidence 唯一裁决（compose_turn.polish），出站层不再正则截断
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问

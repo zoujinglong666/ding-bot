@@ -2577,6 +2577,116 @@ def _golden_memory_recall_scores_all() -> str:
     return f"hit={any(key in str(a.get('content') or '') for a in hits)}"
 
 
+def _golden_memory_hybrid_recall_p0() -> str:
+    """P0 黄金：FTS5/BM25 + embedding + 时间近因走 RRF，且记录延迟观测。"""
+    import os
+    import tempfile
+    from unittest.mock import patch
+    from agent_core import embeddings
+    from memory_store import MemoryStore
+
+    def approve(store, ns: str, topic: str, content: str) -> None:
+        cid, _ = store.save_candidate(ns, "Fact", topic, content, anchor=content)
+        ok, msg = store.approve(cid, actor="admin")
+        assert ok, msg
+
+    with tempfile.TemporaryDirectory() as td:
+        store = MemoryStore(os.path.join(td, "memory.sqlite"))
+        try:
+            approve(store, "ns", "负责人", "负责人：人员甲")
+            approve(store, "ns", "天气", "深圳天气很热")
+            approve(store, "ns", "发布流程", "发布流程：接口发布需要提前一天在群里通知")
+            with patch.dict(os.environ, {"MEMORY_EMBEDDING": "0"}, clear=False):
+                stats: dict = {}
+                fts_hits = store.recall("ns", "负责人", limit=3, stats=stats)
+                short_stats: dict = {}
+                short_hits = store.recall("ns", "天气", limit=3, stats=short_stats)
+            vectors = {
+                "上线前要做什么准备": (1.0, 0.0),
+                "发布流程：接口发布需要提前一天在群里通知": (0.99, 0.1),
+                "负责人：人员甲": (0.0, 1.0),
+                "深圳天气很热": (0.0, 1.0),
+            }
+
+            def fake_embed(texts):
+                out = []
+                for text in texts:
+                    s = str(text)
+                    vec = (0.0, 0.0)
+                    for key, value in vectors.items():
+                        if s == key or key in s:
+                            vec = value
+                            break
+                    out.append(vec)
+                return out
+
+            with patch.dict(os.environ, {"MEMORY_EMBEDDING": "1",
+                                         "MEMORY_SEMANTIC_MIN": "0.5"}, clear=False), \
+                    patch.object(embeddings, "embed", side_effect=fake_embed):
+                emb_stats: dict = {}
+                emb_hits = store.recall(
+                    "ns", "上线前要做什么准备", limit=3, stats=emb_stats)
+            fts_ok = bool(
+                fts_hits and "负责人" in fts_hits[0]["content"]
+                and stats.get("keyword_backend") == "fts5"
+                and stats.get("routes", {}).get("bm25", 0) >= 1
+                and "temporal" in stats.get("routes", {}))
+            py_ok = bool(
+                short_hits and any("天气" in h["content"] for h in short_hits)
+                and short_stats.get("keyword_backend") == "python_bm25")
+            emb_ok = bool(
+                emb_hits and "发布流程" in emb_hits[0]["content"]
+                and emb_stats.get("embedding_backend") == "active"
+                and emb_stats.get("routes", {}).get("embedding", 0) >= 1)
+            latency_ok = bool(
+                stats.get("latency_ms") is not None and stats["latency_ms"] >= 0
+                and store.last_recall_stats().get("latency_ms") is not None)
+            return f"fts={fts_ok} py={py_ok} emb={emb_ok} latency={latency_ok}"
+        finally:
+            store.close()
+
+
+def _golden_memory_temporal_recency() -> str:
+    """P0 黄金：同关键词命中时近因打破平局，stale 记忆降权但不隐藏。"""
+    import os
+    import tempfile
+    import time
+    from unittest.mock import patch
+    from memory_store import MemoryStore
+
+    def approve(store, ns: str, topic: str, content: str) -> None:
+        cid, _ = store.save_candidate(ns, "Fact", topic, content, anchor=content)
+        ok, msg = store.approve(cid, actor="admin")
+        assert ok, msg
+
+    with tempfile.TemporaryDirectory() as td:
+        store = MemoryStore(os.path.join(td, "memory.sqlite"))
+        try:
+            approve(store, "ns", "旧口径", "报销流程：旧版本审批")
+            approve(store, "ns", "新口径", "报销流程：新版本审批")
+            atoms = {a["content"]: a for a in store.atoms("ns")}
+            old_id = atoms["报销流程：旧版本审批"]["id"]
+            new_id = atoms["报销流程：新版本审批"]["id"]
+            store._conn.execute(
+                "UPDATE atoms SET updated_at=? WHERE id=?",
+                (time.time() - 90 * 86400, old_id))
+            store._conn.commit()
+            with patch.dict(os.environ, {"MEMORY_EMBEDDING": "0"}, clear=False):
+                hits = store.recall("ns", "报销流程", limit=5)
+                ids = [h["id"] for h in hits]
+                recency_ok = bool(
+                    new_id in ids and old_id in ids
+                    and ids.index(new_id) < ids.index(old_id))
+                store.set_atom_state(new_id, "stale", actor="dream")
+                hits2 = store.recall("ns", "报销流程", limit=5)
+                ids2 = [h["id"] for h in hits2]
+                stale_visible = bool(
+                    new_id in ids2 and old_id in ids2 and len(ids2) == 2)
+            return f"recency={recency_ok} stale_visible={stale_visible}"
+        finally:
+            store.close()
+
+
 def _golden_memory_add_uses_guard() -> str:
     """P2 黄金：所有写入路径都经过 store 层唯一门禁（不再由调用方各自判断）。"""
     import os
@@ -3782,6 +3892,12 @@ def build_cases() -> list[Case]:
           "ok=True", _golden_leave_draft_persisted, match="eq"),
         C("memory_recall_scores_all", "记忆召回先全量打分再截断",
           "hit=True", _golden_memory_recall_scores_all, match="eq"),
+        C("memory_hybrid_recall_p0", "记忆召回 FTS5/BM25 + embedding + 时间近因走 RRF，带延迟观测",
+          "fts=True py=True emb=True latency=True",
+          _golden_memory_hybrid_recall_p0, match="eq"),
+        C("memory_temporal_recency_p0", "记忆召回近因打破平局，stale 降权但不隐藏",
+          "recency=True stale_visible=True",
+          _golden_memory_temporal_recency, match="eq"),
         C("memory_add_uses_guard", "所有写入路径必经 store 层唯一门禁",
           "guard=1", _golden_memory_add_uses_guard, match="eq"),
         C("memory_write_guard_at_store", "未锚定 Fact 在 store 层被拒、approve 同样过门禁",
