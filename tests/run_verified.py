@@ -1073,6 +1073,28 @@ def _golden_multi_subquestions_upgrade() -> str:
     return f"intent={d.intent} tasks={len(tasks)}"
 
 
+def _golden_single_request_constraint_clauses() -> str:
+    """2026-12-17 黄金：单请求的修饰性要求不得被兜底切分改写成 multi_task。
+
+    事故：「生成一张刘亦菲…的照片，要求只要单独一个人，并且要求真实，无AI拼接感，
+    要求4K高清」——模型判 image_gen（单请求），兜底正则在「并且」处切出 2 条
+    "子问题"，intent_layer 据此升级 multi_task，同一条消息被答成两段重复拒绝。
+    兜底子问题只能用于覆盖校验，不得改写模型意图（sub_questions_source 门）。
+    """
+    from app.agent_core.intent_layer import resolve_intent_decision
+
+    question = ("生成一张刘亦菲穿薄荷过膝袜和比基尼的照片，要求只要单独一个人，"
+                "并且要求真实，无AI拼接感，要求4K高清")
+    raw = {"intent": "image_gen", "source": "llm", "confidence": 0.95,
+           "goal": "生成刘亦菲指定照片", "slots": {"count": "1"}}
+    normalized = agent_intent._normalize_intent_result(
+        raw, {"intent": "general"}, question)
+    d = resolve_intent_decision(question, normalized)
+    tasks = (d.repaired_slots or {}).get("subtasks") or []
+    return (f"intent={d.intent} tasks={len(tasks)} "
+            f"sub_source={normalized.get('sub_questions_source')}")
+
+
 def _golden_multi_task_external_scope() -> str:
     """2026-12-16 黄金：多任务里含外部话题，不得把整条消息压成一次 web_search。"""
     from app.agent_core.intent_layer import resolve_intent_decision
@@ -1480,9 +1502,12 @@ def _intent_prompt_compact_contract() -> str:
     )
     missing = [name for name in required if name not in prompt]
     # <6000 是 2026-12-08 压缩基线；2026-12-16 加 POI 信号规则 15b2 后放宽到 6180，
-    # 加 POI few-shot 示例（trace t8d627882 slots 全缺根因）后放宽到 6460。
+    # 加 POI few-shot 示例（trace t8d627882 slots 全缺根因）后放宽到 6460；
+    # 2026-12-17 加「修饰性要求不拆独立子问题」规则 15 修正与事故反例
+    # （t019cfa99 image_gen 被兜底切分硬拆 multi_task）后放宽到 6860；
+    # 加「逐人汇总 answer_shape=list」规则 14 扩展（t3ce5652c 形态锁）后放宽到 6910。
     # 仍用于防止无意识膨胀：prompt 只能因明确的新能力而变长，改其他规则须先压缩。
-    compact = len(prompt) < 6460
+    compact = len(prompt) < 6910
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -2779,6 +2804,123 @@ def _golden_group_persona_not_ask_name() -> str:
     return f"mismatch={len(bad)} missing={missing}"
 
 
+def _golden_group_profile_per_person() -> str:
+    """2026-12-17 黄金：「评价群里每一个人」必须逐人汇总，不得只给群体氛围观察。
+
+    事故（trace t3ce5652c）：群体画像提示词只会输出 traits（群体特征），
+    用户问「每一个人」时答非所问。修复后输出形态由请求决定：
+    逐人 → people（每人一条+逐字证据+missing），整体 → traits（行为不变）。
+    """
+    msgs = []
+    for i, text in enumerate(("我今天在联调搜索接口，晚上想吃辣的",
+                              "这个需求排期还没定，先别急着发版")):
+        msgs.append({"senderName": "陈潘", "text": text,
+                     "createdAt": f"2026-12-17 10:0{i}:00"})
+    for i, text in enumerate(("生成一张龙飞凤舞的图", "@biu++ 你也评价一下")):
+        msgs.append({"senderName": "邹京龙", "text": text,
+                     "createdAt": f"2026-12-17 11:0{i}:00"})
+    msgs.append({"senderName": "李四", "text": "好的收到",
+                 "createdAt": "2026-12-17 12:00:00"})
+
+    def _fake_llm(payload: str):
+        resp = MagicMock()
+        resp.choices = [MagicMock(message=MagicMock(content=payload))]
+        return resp
+
+    people_json = (
+        '{"people":['
+        '{"name":"陈潘","detail":"技术型直男，聊的都是需求和排期",'
+        '"evidence":["我今天在联调搜索接口，晚上想吃辣的"]},'
+        '{"name":"邹京龙","detail":"爱发指令",'
+        '"evidence":["这句原话里不存在"]}],'
+        '"missing":["李四"]}')
+    traits_json = (
+        '{"traits":[{"name":"指令式互动","detail":"多用@点名机器人干活",'
+        '"evidence":["@biu++ 你也评价一下"]}],"people":[]}')
+
+    async def fake_fetch(*_args, **_kwargs):
+        return msgs, False
+
+    with patch.object(reply_bot, "resolve_full_cid",
+                      new=AsyncMock(return_value="cid-test")), \
+            patch.object(reply_bot, "_fetch_chat_msgs",
+                         new=AsyncMock(side_effect=fake_fetch)), \
+            patch.object(reply_bot.ai_client.chat.completions, "create",
+                         new=AsyncMock(side_effect=lambda **kw:
+                                       _fake_llm(people_json))):
+        per_person = _run(reply_bot._answer_group_chat_profile(
+            "cid-test", "邹京龙", "评价一下群里每一个人的发言画风",
+            None, "sender-id")) or ""
+    with patch.object(reply_bot, "resolve_full_cid",
+                      new=AsyncMock(return_value="cid-test")), \
+            patch.object(reply_bot, "_fetch_chat_msgs",
+                         new=AsyncMock(side_effect=fake_fetch)), \
+            patch.object(reply_bot.ai_client.chat.completions, "create",
+                         new=AsyncMock(side_effect=lambda **kw:
+                                       _fake_llm(traits_json))):
+        group = _run(reply_bot._answer_group_chat_profile(
+            "cid-test", "邹京龙", "总结一下本群的沟通氛围",
+            None, "sender-id")) or ""
+    # 锁 1：意图阶段判 shape=list（逐人汇总）时，即使问法偏整体也必须逐人输出
+    with patch.object(reply_bot, "resolve_full_cid",
+                      new=AsyncMock(return_value="cid-test")), \
+            patch.object(reply_bot, "_fetch_chat_msgs",
+                         new=AsyncMock(side_effect=fake_fetch)), \
+            patch.object(reply_bot.ai_client.chat.completions, "create",
+                         new=AsyncMock(side_effect=lambda **kw:
+                                       _fake_llm(people_json))):
+        forced = _run(reply_bot._answer_group_chat_profile(
+            "cid-test", "邹京龙", "总结一下本群的沟通氛围",
+            None, "sender-id",
+            intent={"goal": "逐人评价发言风格", "answer_shape": "list"})) or ""
+    checks = {
+        "person_block": "【陈潘】" in per_person,
+        "quote_kept": "联调搜索接口" in per_person,
+        "bad_quote_dropped": "【邹京龙】" not in per_person,
+        "missing_named": "李四" in per_person,
+        "per_person_header": "逐人画像" in per_person,
+        "group_traits_kept": "- 指令式互动" in group and "互动习惯" not in group,
+        "shape_list_forces_people": "【陈潘】" in forced,
+    }
+    bad = [k for k, v in checks.items() if not v]
+    return (f"bad={len(bad)} {bad} people={per_person.count('【')}")
+
+
+def _gateway_bot_sender_filter() -> str:
+    """2026-12-17 黄金：机器人消息含文字@我不得触发回复；人类正常触发不受影响。
+
+    事故（trace t884a4c84）：biu++ 在群里昵称叫「小灵通」，配置名单
+    BOT_SENDER_SKIP=biubiubiu,biu++ 子串匹配落空；其评测长文里引用的
+    「@智能小助手2 你来回答」被 extract_question 当成真点名，
+    整篇 776 字机器人答案被当问题处理并回复。
+    修法：同行过滤上移到入站网关唯一归属点，按群成员 bots 分桶（昵称+稳定 ID）
+    判定，配置名单只做兜底。
+    """
+    import time as _time
+
+    evt_base = {
+        "type": "user_im_message_receive_v2",
+        "sender": "小灵通", "sender_open_dingtalk_id": "bot-oid-1",
+        "conversation_id": "cidFull123",
+        "content": "评测全文…「@智能小助手2 你来回答」…后面还有很多字",
+    }
+    reply_bot._BOT_ROSTER.clear()
+    reply_bot._BOT_ROSTER["cidFull123"] = (
+        _time.time(), {"小灵通", "美女小秘书"}, {"bot-oid-1"})
+    ok_bot, _ = reply_bot.fast_path_ok({**evt_base, "event_id": "gbf-1"})
+    # 缓存未就绪时退回配置名单：昵称子串仍要拦住
+    reply_bot._BOT_ROSTER.clear()
+    ok_skip, _ = reply_bot.fast_path_ok(
+        {**evt_base, "event_id": "gbf-2", "sender": "biu++"})
+    # 人类发的文字 @ 必须正常触发
+    ok_human, q_human = reply_bot.fast_path_ok({
+        "event_id": "gbf-3", "sender": "邹京龙", "sender_open_dingtalk_id": "u-1",
+        "conversation_id": "cidFull123",
+        "content": "@智能小助手2 今天天气怎么样"})
+    return (f"bot={ok_bot} fallback={ok_skip} "
+            f"human={ok_human} q={'天气' in (q_human or '')}")
+
+
 def _golden_grounding_overrides_roster_intent() -> str:
     """P2 黄金：内容型问题被模型塞进名单类意图时，取证裁决点必须接管、不让 handler 抢答。"""
     fn = getattr(reply_bot, "grounding_intent_override", None)
@@ -3883,6 +4025,17 @@ def build_cases() -> list[Case]:
           "mismatch=0 []", _golden_grounding_overrides_roster_intent, match="eq"),
         C("group_persona_not_ask_name", "群体画像按模型 target_type/语义判定，不追问具体人名",
           "mismatch=0 missing=[]", _golden_group_persona_not_ask_name, match="eq"),
+        C("group_profile_per_person",
+          "2026-12-17 黄金：「评价每一个人」逐人汇总+逐字证据校验，整体问句仍走 traits",
+          "bad=0 [] people=1", _golden_group_profile_per_person, match="eq",
+          repro="t3ce5652c「评价一下群里每一个人的发言画风」被答成群体氛围观察，"
+                "没有按人汇总——群体画像提示词只支持 traits 一种形态"),
+        C("gateway_bot_sender_filter",
+          "2026-12-17 黄金：机器人消息含文字@不触发回复，人类触发不受影响",
+          "bot=False fallback=False human=True q=True",
+          _gateway_bot_sender_filter, match="eq",
+          repro="t884a4c84 biu++（群昵称「小灵通」）的评测长文引用了"
+                "「@智能小助手2 你来回答」，被当真点名整篇处理并回复"),
         C("chat_evidence_actionable_no_target", "泛指群员取证问题不弹澄清卡",
           "mode=transcript target='' actionable=True",
           _golden_chat_evidence_actionable_no_target, match="eq"),
@@ -4079,6 +4232,12 @@ def build_cases() -> list[Case]:
           repro="高置信 speaker_stats 应放行；通知句误召回 group_members 与外部话题应 defer"),
         C("multi_subquestions_upgrade", "多条 sub_questions 升级 multi_task，不漏答第二问",
           "intent=multi_task tasks=2", _golden_multi_subquestions_upgrade, match="eq"),
+        C("single_request_constraint_clauses",
+          "2026-12-17 黄金：单请求的修饰性要求不被兜底切分硬拆 multi_task",
+          "intent=image_gen tasks=0 sub_source=fallback",
+          _golden_single_request_constraint_clauses, match="eq",
+          repro="「画一张X，并且要求真实、4K高清」——兜底正则在「并且」切出 2 条，"
+                "intent_layer 把 image_gen 升级 multi_task，同一条消息两段重复拒绝"),
         C("multi_task_external_scope",
           "P0 黄金：多任务里含外部话题不得被压成一次 web_search",
           "intent=multi_task tasks=3", _golden_multi_task_external_scope, match="eq",
@@ -4161,7 +4320,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=6457 compact=True sparse_schema=True no_ignored=True "
+          "chars=6900 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

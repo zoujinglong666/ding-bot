@@ -7,8 +7,8 @@
       "chars": 188
     },
     "app/intent/agent_intent.py:<module>:INTENT_SYSTEM_PROMPT": {
-      "sha256": "30b83fed3209c9238aa17e2c215a916b8adb8b82ad62a0a9b075667ac325ff1a",
-      "chars": 6457
+      "sha256": "300235ed1ae3caf3e4c6f1d35c411e44928f7f99437fb1a054ffff27e4255396",
+      "chars": 6900
     },
     "app/intent/agent_planning.py:<module>:PLANNER_SYSTEM": {
       "sha256": "2ff2473e55b304c93f37aa825bd4576e47d6e8b9138a2af4d08867894b285c98",
@@ -27,8 +27,8 @@
       "chars": 405
     },
     "app/runtime/reply_bot.py:<module>:_GROUP_CHAT_PROFILE_SYSTEM": {
-      "sha256": "c3f9b0d276225fa3d6844bc4772741c6ffb2c0b6b3616acc2ddc54070a71a39d",
-      "chars": 411
+      "sha256": "145c0634e35509b70cdd98ab7d35222e93cd2c790ffe238f2340873f8c958dbd",
+      "chars": 847
     },
     "app/runtime/reply_bot.py:<module>:_INBOUND_IMAGE_PROMPT": {
       "sha256": "8e5d4433ddddef962d90d20a33a80babd5418dad5f9a72cdd169c38be8dabc9f",

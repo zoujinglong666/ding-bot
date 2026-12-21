@@ -275,6 +275,19 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已收敛：回合外文本（定时提醒/卡片回调/工作记录导出/撤回兜底/构建与日报通知）→ `_say`
   待收敛：卡片本身（send_action_card / send_clarify_card）与媒体发送（图片/视频）仍是显式旁路，
           其伴随文本已走 `_say`；改动时需在注释标注「为什么不是文本答复」
+  已收敛：群体画像只支持 traits 单形态（t3ce5652c「评价每一个人」答成群体氛围观察）
+          → 群体画像输出形态由请求决定：逐人 → people（每人一条+逐字证据+missing 如实呈现），
+            整体 → traits；黄金用例 group_profile_per_person + answer_cases 回填
+          → 三把锁最小化修复（2026-12-17）：意图规则 14「逐人/分别汇总→answer_shape=list」；
+            intent 决策经 maybe_answer_casual_chat(intent_decision=) 流入生成 prompt 的
+            <intent> 标注（shape=list 强制 people，无标注按 request 语义）；
+            golden 补 shape_list_forces_people 检查。coverage 对 chitchat 的 list 缺口
+            强制补答仍未接（handler_map 无 chitchat），列为后续债务
+  已收敛：同行过滤只靠 BOT_SENDER_SKIP 昵称子串（t884a4c84 biu++ 群昵称「小灵通」落空，
+          其评测长文引用「@智能小助手2 你来回答」被当真点名整篇处理）
+          → 入站网关唯一归属点注入 is_bot_evt：群成员 bots 分桶（昵称+稳定 ID，10 分钟缓存
+            + 启动预热 + 事件保鲜）+ 元数据 bot 标志，配置名单只做兜底；
+            主动接话链路 _check_relevance_and_trigger 同步复用；黄金用例 gateway_bot_sender_filter
   已收敛：异常说明/发送/成功后写历史 → app.agent_core.turn.compose_turn（主链 _send_turn_answer）
   已实跑：typed contract 门禁从 GATED_INTENTS 影子扩展为全意图 clarify/reject（INTENT_GATE_ENFORCE_ALL）
   已迁移：澄清挂起/请假草稿/禅道待确认 → app.agent_core.turn_state.StateDict（sqlite+TTL+锁）
@@ -289,6 +302,9 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   已收敛：证据块 → compose 前由 tool_evidence 唯一裁决（compose_turn.polish），出站层不再正则截断
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
+          （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于
+           覆盖校验，不得改写模型意图——单请求的修饰性要求「并且要求真实、4K高清」不得被
+           硬拆 multi_task（t019cfa99 两段重复拒绝），黄金用例 single_request_constraint_clauses）
   新增（2026-12-16）：外部平台只读工具 agent_reach → `agent_reach_tools.py`（CLI 子进程 + 渠道表现读 +
           只读白名单 + 失败前缀 `外部平台查询失败` 登记 `_tool_failed`）；安装/登录见 `docs/AGENT_REACH.md`
   已修（2026-12-16）：URL 摘要素材与话术：`web_fetch.content_shape` 给 `thin` 形态信号；

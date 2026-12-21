@@ -22,6 +22,7 @@ class InboundGateway:
         bound_group: str | None = None,
         fixed_command: Callable[[str], str] | None = None,
         accepts_reply: Callable[[dict, str], bool] | None = None,
+        is_bot_evt: Callable[[dict], bool] | None = None,
     ):
         self.group_ids = group_ids or []
         self.robot_name = robot_name
@@ -37,6 +38,9 @@ class InboundGateway:
         self.fixed_command = fixed_command
         # 上一条消息里机器人问过「确认吗」：该用户回一句纯应答即可，不必再 @。
         self.accepts_reply = accepts_reply
+        # 机器人发送者判定（群成员 bots 分桶 + 稳定 ID，昵称改名也拦得住）。
+        # 配置名单 skip_senders 只是兜底；同行过滤的权威判定在这里统一做。
+        self.is_bot_evt = is_bot_evt
 
     def is_group_allowed(self, cid: str) -> bool:
         if self.bound_group is None:
@@ -55,6 +59,14 @@ class InboundGateway:
             return False, None
         sender = str(evt.get("sender") or "")
         if self.robot_name in sender or any(s in sender for s in self.skip_senders):
+            return False, None
+        # 同行过滤（唯一归属点）：机器人发的消息一律不回应——哪怕正文里有
+        # 文字 @ 我（别的机器人的评测/引用里常带「@智能小助手2 你来回答」，
+        # 2026-12-17 t884a4c84 因此把 biu++ 的长文当问题回了「请补充：具体人名」）。
+        # 判定依据群成员 bots 分桶 + 稳定 ID，不依赖昵称子串。
+        if self.is_bot_evt is not None and self.is_bot_evt(evt):
+            if self.robot_name in str(evt.get("content") or ""):
+                print(f"[PEER-SKIP] 机器人消息含文字@已过滤: {sender[:24]}")
             return False, None
         content = str(evt.get("content") or "")
         # 待确认写操作的应答：该用户刚被问过「确认吗」，回一句「确认/取消」就够，

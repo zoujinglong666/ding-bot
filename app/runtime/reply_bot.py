@@ -8,6 +8,7 @@ import asyncio
 import atexit
 import base64 as b64lib
 import contextvars
+import functools
 import glob
 import hashlib
 import json
@@ -352,7 +353,7 @@ from app.tools import zentao_tools
 from app.agent_core.turn import Turn, compose_turn, say
 from app.integrations.model_gateway import (
     DualModelClient, intent_model, intent_models, intent_thinking_enabled,
-    primary_model, set_failover_hook,
+    primary_model, purpose_scope, set_failover_hook,
 )
 from app.tools.office_tools import (
     _tool_approval_detail,
@@ -424,6 +425,92 @@ _skip_logged: dict[str, None] = {}
 _gateway_cache: InboundGateway | None = None
 _gateway_key: tuple | None = None
 
+# 群机器人身份缓存（同行过滤权威来源）：昵称不可靠——biu++ 在群里叫「小灵通」，
+# 配置名单子串匹配落空，2026-12-17 t884a4c84 把它含「文字@我」的评测长文当问题
+# 回了「请补充：具体人名」。权威来源是群成员接口的 bots 分桶（人/机器人是接口
+# 自己区分的），按群缓存 10 分钟；同步触发路径只读缓存，未就绪时退回配置名单。
+_BOT_ROSTER_TTL = 600.0
+_BOT_ROSTER: dict[str, tuple[float, set[str], set[str]]] = {}  # full_cid -> (ts, names, ids)
+_BOT_ROSTER_REFRESHING: set[str] = set()
+
+
+async def _refresh_bot_roster(cid: str) -> None:
+    """拉群成员 bots 分桶，缓存机器人昵称与稳定 ID；失败保留旧缓存。"""
+    from app.tools.chat_tools import _group_roster, resolve_full_cid
+    from app.agent_core.bot_identity import bot_names_from_roster
+    try:
+        full = await resolve_full_cid(cid)
+        _, users, bots, ok = await asyncio.wait_for(
+            _group_roster(full), timeout=30)
+    except Exception as e:
+        print(f"[BOT-ROSTER] {str(cid)[-8:]} 拉取失败: {type(e).__name__}: {e}")
+        return
+    if not ok:
+        return
+    names = bot_names_from_roster(bots, users)
+    ids: set[str] = set()
+    for row in (bots or []):
+        if not isinstance(row, dict):
+            continue
+        for key in ("openDingtalkId", "openDingTalkId", "userId", "staffId"):
+            value = str(row.get(key) or "").strip()
+            if value:
+                ids.add(value)
+                break
+    _BOT_ROSTER[full] = (time.time(), names, ids)
+    print(f"[BOT-ROSTER] {str(full)[-8:]} 机器人 {len(names)} 个：{'、'.join(sorted(names))}")
+
+
+def _maybe_refresh_bot_roster(cid: str) -> None:
+    """同步路径里的缓存保鲜：过期就后台刷新，不阻塞事件循环。"""
+    cid_s = str(cid or "").strip()
+    if not cid_s:
+        return
+    now = time.time()
+    for key, (ts, _, _) in _BOT_ROSTER.items():
+        if same_group(cid_s, key):
+            if now - ts < _BOT_ROSTER_TTL:
+                return
+            break
+    if cid_s in _BOT_ROSTER_REFRESHING:
+        return
+    _BOT_ROSTER_REFRESHING.add(cid_s)
+
+    async def _job() -> None:
+        try:
+            await _refresh_bot_roster(cid_s)
+        finally:
+            _BOT_ROSTER_REFRESHING.discard(cid_s)
+
+    spawn(_job())
+
+
+def _evt_from_bot(evt: dict) -> bool:
+    """入站事件是否来自机器人（同行过滤唯一判定实现）。
+
+    顺序：消息元数据 bot 标志 → 稳定 ID 命中 bots 分桶 → 昵称归一化匹配
+    缓存名单；缓存未就绪时退回配置名单（skip_senders 已在网关兜底）。
+    """
+    from app.agent_core.bot_identity import is_bot_message, is_bot_sender
+    if is_bot_message(evt):
+        return True
+    sender = str(evt.get("sender") or "").strip()
+    if not sender:
+        return False
+    names: set[str] = set()
+    ids: set[str] = set()
+    cid = str(evt.get("conversation_id") or "").strip()
+    if cid:
+        for key, (_, rnames, rids) in _BOT_ROSTER.items():
+            if same_group(cid, key):
+                names |= rnames
+                ids |= rids
+    sender_id = str(evt.get("sender_open_dingtalk_id")
+                    or evt.get("senderId") or "").strip()
+    if sender_id and sender_id in ids:
+        return True
+    return bool(names) and is_bot_sender(sender, names)
+
 
 def _inbound_gateway() -> InboundGateway:
     global _gateway_cache, _gateway_key
@@ -436,7 +523,8 @@ def _inbound_gateway() -> InboundGateway:
         GROUP_IDS, ROBOT_NAME, same_group, mark_seen, with_quoted_context,
         extract_question, clean_text, _is_redpacket_msg,
         skip_senders=skip_senders, proxy_chat=PROXY_CHAT, bound_group=_bound_group,
-        fixed_command=fixed_group_command, accepts_reply=_accepts_pending_reply)
+        fixed_command=fixed_group_command, accepts_reply=_accepts_pending_reply,
+        is_bot_evt=_evt_from_bot)
     _gateway_key = key
     return _gateway_cache
 
@@ -625,6 +713,17 @@ def _model_blocked(chat_id: str = "") -> bool:
     return now < _model_block_until or bool(chat_id) and now < _model_block_by_chat.get(chat_id, 0.0)
 
 
+def _model_purpose(name: str):
+    """??????????????????? purpose??????/??????"""
+    def deco(fn):
+        @functools.wraps(fn)
+        async def wrapper(*args, **kwargs):
+            with purpose_scope(name):
+                return await fn(*args, **kwargs)
+        return wrapper
+    return deco
+
+
 async def _langchain_text(name: str, *, system: str = "", user: str = "",
                           messages: list[dict] | None = None,
                           timeout: float = 30.0, **kwargs) -> str | None:
@@ -633,9 +732,10 @@ async def _langchain_text(name: str, *, system: str = "", user: str = "",
     if trace_fn:
         _trace_set("lc_prompt_version", prompt_version())
     try:
-        text = await invoke_named(name, system=system, user=user,
-                                  messages=messages, timeout=timeout,
-                                  trace_fn=trace_fn, **kwargs)
+        with purpose_scope(name):
+            text = await invoke_named(name, system=system, user=user,
+                                      messages=messages, timeout=timeout,
+                                      trace_fn=trace_fn, **kwargs)
     except Exception as e:
         print(f"[LANGCHAIN] {name} 失败，回落原实现: {type(e).__name__}: {e}")
         return None
@@ -860,6 +960,7 @@ def _write_health() -> None:
 INTENT_WARM_INTERVAL = float(os.getenv("INTENT_WARM_INTERVAL", "240"))
 
 
+@_model_purpose("intent_warm")
 async def _intent_warm_once() -> bool:
     """空跑一次意图 prompt，把静态前缀留在供应商缓存里（max_tokens=8，成本极低）。"""
     if _model_blocked(""):
@@ -1735,6 +1836,7 @@ async def _tool_fetch_url(args: dict, ctx: dict) -> str:
             + text[:24000] + shape_note)
 
 
+@_model_purpose("web_summary")
 async def _summarize_webpage(title: str, url: str, text: str,
                              style: str, timeout: float,
                              is_qa: bool = False,
@@ -2480,6 +2582,19 @@ def _accepts_pending_reply(evt: dict, text: str) -> bool:
         str(evt.get("sender") or ""), text)
 
 
+def _zentao_pending_bare_reply(chat_id: str, sender_id: str, text: str) -> bool:
+    """私聊免 `/` 的禅道分支：该用户有禅道挂起项且回的是确认/取消应答。
+
+    2026-12-21：机器人提示「回复确认修复」，但入口放行只认写操作确认词，
+    裸回「确认修复」被静默丢弃，用户以为引用/回复无效。
+    """
+    try:
+        from app.flows import zentao_flow
+        return zentao_flow.accepts_bare_reply(chat_id, sender_id, text)
+    except Exception:
+        return False
+
+
 # ==================== 临时定时提醒（PRD P2 写操作，管理员门禁） ====================
 # 进程内 asyncio 定时器：每 N 分钟向创建群发一条提醒，发满 M 次自动关闭。
 # 重启进程后未发完的提醒会丢失（轻量定位）。
@@ -2805,6 +2920,7 @@ from app.agent_core.turn_state import StateDict
 pending_clarifies = StateDict("clarify")
 _card_expired_notice: dict[str, float] = {}  # 卡片失效提示的 60 秒节流表
 
+@_model_purpose("intent_route")
 async def route_intent(chat_id: str, question: str, sender: str = "") -> tuple[str, float] | None:
     """三分类意图路由（复用主模型 agnes-3.0-flash）+ 置信度，10min 缓存。
     任何失败/超时返回 None → 走原管线（不阻塞主链路）"""
@@ -2865,6 +2981,7 @@ async def route_intent(chat_id: str, question: str, sender: str = "") -> tuple[s
     return result
 
 
+@_model_purpose("clarify")
 async def _gen_clarify_options(sender: str, question: str) -> dict | None:
     """LLM 生成澄清问题与 2-4 个简短候选项；失败返回 None（走原管线如实回答）"""
     prompt = (
@@ -3632,6 +3749,7 @@ def _lexical_shortlist(question: str, names: list[str], limit: int = 8) -> list[
     return [name for _, name in scored[:limit]]
 
 
+@_model_purpose("tool_choice")
 async def _tool_choice_llm(question: str, names: list[str],
                            chat_id: str = "") -> tuple[dict[str, float], bool]:
     """用主模型按任务步骤选择工具。
@@ -3767,6 +3885,7 @@ def _self_history_plan(question: str) -> dict:
                        "purpose": "召回小助手自己的历史回答"}]}
 
 
+@_model_purpose("planner")
 async def _make_plan(chat_id: str, sender: str, question: str,
                      deadline: float | None = None,
                      is_admin_user: bool = False,
@@ -4255,6 +4374,7 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
         text = await _ensure_full_itinerary(question, text, deadline)
         return text
 
+    @_model_purpose("answer")
     async def _call_answer_model(extra_user: str = "") -> tuple[str | None, str]:
         """调用回答模型：返回 (文本, 异常简述)。文本为空表示模型没答出来。"""
         remaining = _remaining(deadline)
@@ -4419,6 +4539,7 @@ _INBOUND_IMAGE_PROMPT = (
 _IMG_DESC_MAX = 400
 
 
+@_model_purpose("vision_in")
 async def describe_inbound_image(evt: dict) -> str | None:
     """解析 @ 消息附带的图片，返回视觉描述文本；无图/失败返回 None"""
     m = IMG_MEDIA_RE.search(evt.get("content") or "")
@@ -4967,39 +5088,38 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             f"当前日期：{_now_str()}（今年是 {_current_dt().year} 年）\n"
             f"当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
             f"规则初判（仅参考，可推翻）：{hint}\n")
-        content = await _langchain_text(
-            "intent", system=INTENT_SYSTEM_PROMPT, user=user_text, timeout=budget,
-            model=INTENT_MODELS)
-        if content is None:
-            resp = await asyncio.wait_for(
-                ai_client.chat.completions.create(
-                    model=INTENT_MODELS,
-                    messages=[
-                        {"role": "system", "content": INTENT_SYSTEM_PROMPT},
-                        {"role": "user", "content": user_text},
-                    ],
-                    temperature=0.0, max_tokens=1200,
-                    extra_body=INTENT_EXTRA_BODY,
-                ), timeout=budget)
-            content = resp.choices[0].message.content or ""
-        journal_emit("model.called", purpose="intent", timeout=budget,
-                     chars=len(content or ""))
-        obj = _parse_json_obj(content)
-        if not obj:
-            # 新提示词输出字段更多，偶发截断或夹带解释文字；补一次更严格的重试
-            print("[INTENT] 首次返回非 JSON，严格重试一次")
-            retry = await asyncio.wait_for(
-                ai_client.chat.completions.create(
-                    model=INTENT_MODELS,
-                    messages=[
-                        {"role": "system", "content": INTENT_SYSTEM_PROMPT},
-                        {"role": "user", "content": user_text
-                         + "\n\n只输出一个 JSON 对象，不要任何解释文字，不要代码块围栏。"},
-                    ],
-                    temperature=0.0, max_tokens=1200,
-                    extra_body=INTENT_EXTRA_BODY,
-                ), timeout=max(5.0, budget))
-            obj = _parse_json_obj(retry.choices[0].message.content or "")
+        with purpose_scope("intent"):
+            content = await _langchain_text(
+                "intent", system=INTENT_SYSTEM_PROMPT, user=user_text, timeout=budget,
+                model=INTENT_MODELS)
+            if content is None:
+                resp = await asyncio.wait_for(
+                    ai_client.chat.completions.create(
+                        model=INTENT_MODELS,
+                        messages=[
+                            {"role": "system", "content": INTENT_SYSTEM_PROMPT},
+                            {"role": "user", "content": user_text},
+                        ],
+                        temperature=0.0, max_tokens=1200,
+                        extra_body=INTENT_EXTRA_BODY,
+                    ), timeout=budget)
+                content = resp.choices[0].message.content or ""
+            obj = _parse_json_obj(content)
+            if not obj:
+                # 新提示词输出字段更多，偶发截断或夹带解释文字；补一次更严格的重试
+                print("[INTENT] 首次返回非 JSON，严格重试一次")
+                retry = await asyncio.wait_for(
+                    ai_client.chat.completions.create(
+                        model=INTENT_MODELS,
+                        messages=[
+                            {"role": "system", "content": INTENT_SYSTEM_PROMPT},
+                            {"role": "user", "content": user_text
+                             + "\n\n只输出一个 JSON 对象，不要任何解释文字，不要代码块围栏。"},
+                        ],
+                        temperature=0.0, max_tokens=1200,
+                        extra_body=INTENT_EXTRA_BODY,
+                    ), timeout=max(5.0, budget))
+                obj = _parse_json_obj(retry.choices[0].message.content or "")
         if not obj:
             raise ValueError("意图识别未返回 JSON")
         result = mark_abstain(_normalize_intent_result(obj, fallback, q, context))
@@ -5052,6 +5172,7 @@ def _reference_evidence_ok(ref: str, name: str, evidence: str, context: str) -> 
     return bool(core) and (_norm_text(core) in ev or _norm_text(ref) in ev)
 
 
+@_model_purpose("reference")
 async def resolve_reference_llm(chat_id: str, sender: str, ref: str,
                                 question: str, deadline: float | None = None) -> dict:
     """通用指代解析：把用户指代解析为上下文中有证据支撑的具体人，解析不出就返回空。"""
@@ -5199,6 +5320,7 @@ def _grounded_fallback(question: str, observations: list[dict], sender: str) -> 
     })
 
 
+@_model_purpose("rewrite")
 async def _rewrite_grounded(draft: str, observations: list[dict], violations: list[str],
                             deadline: float | None = None) -> str:
     """P0-3：带着证据重写一次，禁止新增证据外的姓名/部门/职位"""
@@ -5274,6 +5396,7 @@ def _missing_days(question: str, answer: str) -> tuple[int, list[int]]:
     return need, [i for i in range(1, need + 1) if i not in covered]
 
 
+@_model_purpose("itinerary")
 async def _ensure_full_itinerary(question: str, answer: str,
                                  deadline: float | None = None) -> str:
     """用户明确要求 N 天行程但回答缺天数时，重写为完整 N 天。"""
@@ -5724,6 +5847,7 @@ async def maybe_answer_relationship(chat_id: str, sender: str, question: str,
 
 
 
+@_model_purpose("taxonomy")
 async def _resolve_title_taxonomy(question: str, category: str,
                                   deadline: float | None = None) -> tuple[list[str], list[str]]:
     """用大模型解析「高管」这类类别的职位口径；失败时退回确定性口径，不瞎猜"""
@@ -6023,6 +6147,7 @@ def _collect_target_chat_rows(msgs, aliases: list[str],
     return rows[-limit:]
 
 
+@_model_purpose("profile")
 async def _answer_chat_profile(chat_id: str, sender: str, question: str,
                                target: str, deadline: float | None,
                                sender_id: str, admin: bool,
@@ -6102,16 +6227,20 @@ async def _answer_chat_profile(chat_id: str, sender: str, question: str,
             + "\n\n（只按群聊文字做行为观察，不是性格测评；样本有限。）")
 
 
-_GROUP_CHAT_PROFILE_SYSTEM = """<role>你是群聊行为观察员：只根据提供的本群消息，描述整个群体可观察到的沟通氛围、互动习惯与角色分工。</role>
+_GROUP_CHAT_PROFILE_SYSTEM = """<role>你是群聊行为观察员：只根据提供的本群消息回答画像类问题。</role>
 <rules>
-- 每条特征必须有 1~2 条逐字引用作为证据；引用必须原样出现在 <messages> 里，禁止改写、拼接或编造。
-- 只描述群聊文字里看得见的互动方式，不给人品定性，不做心理诊断，不使用临床人格标签。
+- 输出形态由 <intent> 与 <request> 共同决定：intent 标注 shape=list（逐人汇总）→ 必须输出 people；shape=text → 输出 traits；没有 <intent> 标注时按 <request> 语义（要求对群里每一个人分别评价/汇总 → people；问整体氛围/互动习惯/角色分工 → traits）。
+- people 必须覆盖 <messages> 里出现过的每个发言人（机器人也算，name 用消息里的原昵称）；某人在样本里不足 2 条有效发言时省略，并把名字写进 missing。
+- 每条必须有 1~2 条逐字引用作为证据；引用必须原样出现在 <messages> 里，禁止改写、拼接或编造。
+- 只描述群聊文字里看得见的言行与措辞，不给人品定性，不做心理诊断，不使用临床人格标签。
 - 不讨论外貌、私生活、健康、宗教、政治、薪酬等敏感维度。
-- 消息不足或没有能支撑的特征时输出 {"traits":[]}，不要用常识补全。
+- 消息不足或没有能支撑的观察时输出 {"traits":[],"people":[],"missing":[]}，不要用常识补全。
 </rules>
 <output_format>只输出一个 JSON 对象，不要解释文字和代码块：
-{"traits":[{"name":"特征名（不超过12字）","detail":"基于证据的简短说明（不超过60字）","evidence":["逐字引用1","逐字引用2"]}]}
-最多 5 条。</output_format>"""
+{"traits":[{"name":"特征名（不超过12字）","detail":"说明（不超过60字）","evidence":["逐字引用1","逐字引用2"]}],
+"people":[{"name":"消息里的原昵称","detail":"此人的发言画风与可观察特点（不超过80字）","evidence":["逐字引用1","逐字引用2"]}],
+"missing":["样本里没有足够有效发言、被略过的人名"]}
+people/traits 只填用户要求的形态，另一个留空数组；逐人时每人一条，条数不限。</output_format>"""
 
 
 def _collect_group_chat_rows(msgs, limit: int = 120) -> list[tuple[str, str, str]]:
@@ -6135,9 +6264,11 @@ def _collect_group_chat_rows(msgs, limit: int = 120) -> list[tuple[str, str, str
     return rows[-limit:]
 
 
+@_model_purpose("group_profile")
 async def _answer_group_chat_profile(chat_id: str, sender: str, question: str,
                                      deadline: float | None,
-                                     sender_id: str) -> str | None:
+                                     sender_id: str,
+                                     intent: dict | None = None) -> str | None:
     """按本群真实发言生成群体画像；证据不足如实说明，不编造。"""
     budget = min(60.0, _remaining(deadline))
     try:
@@ -6151,20 +6282,30 @@ async def _answer_group_chat_profile(chat_id: str, sender: str, question: str,
         return "群消息检索失败（接口异常或权限不足），群体画像暂不可用"
     if all_failed:
         return "群消息检索失败（接口异常或权限不足），群体画像暂不可用"
-    rows = _collect_group_chat_rows(msgs)
+    rows = _collect_group_chat_rows(msgs, limit=200)
     prefix = f"{display_name(sender, sender_id)}，"
     if not rows:
         return prefix + "本群近 30 天没有抽到可引用的发言，没有依据做群体画像，就不编了。"
     flat = re.sub(r"\s+", "", "\n".join(r[2] for r in rows))
     messages = "\n".join(f"[{ts}] {who}: {text}" for ts, who, text in rows)
+    # 锁 1 修复：意图阶段的结构化理解（goal/shape）随 prompt 传入生成阶段，
+    # 不再只靠 request 原文的语义暗示；shape=list（逐人汇总）在 system
+    # prompt 里是硬性形态指令。
+    it = dict(intent or {})
+    intent_note = ""
+    if str(it.get("answer_shape") or "").strip():
+        intent_note = (f"<intent>goal={str(it.get('goal') or '')[:40]};"
+                       f"mode=persona_observation;"
+                       f"shape={str(it.get('answer_shape'))[:10]}</intent>")
     try:
         resp = await asyncio.wait_for(
             ai_client.chat.completions.create(
                 model=AGNES_MODEL,
                 messages=[{"role": "system", "content": _GROUP_CHAT_PROFILE_SYSTEM},
                           {"role": "user",
-                           "content": f"<request>{question}</request>\n<messages>\n{messages}\n</messages>"}],
-                temperature=0.2, max_tokens=800,
+                           "content": (f"<request>{question}</request>{intent_note}"
+                                       f"\n<messages>\n{messages}\n</messages>")}],
+                temperature=0.2, max_tokens=1500,
             ), timeout=min(budget, 45.0))
         obj = _parse_json_obj(str(resp.choices[0].message.content or ""))
     except Exception as e:
@@ -6172,31 +6313,51 @@ async def _answer_group_chat_profile(chat_id: str, sender: str, question: str,
         _note_model_error(e, chat_id)
         return (f"⚠️ 生成群体画像时模型异常（{failure_reason(e)}），"
                 "这次没有生成，稍后再 @ 我一次试试 🙏")
-    traits = []
-    for item in ((obj or {}).get("traits") or [])[:5]:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()[:24]
-        detail = str(item.get("detail") or "").strip()[:120]
-        quotes = []
-        for q in (item.get("evidence") or [])[:2]:
-            q = str(q or "").strip()[:200]
-            if q and re.sub(r"\s+", "", q) in flat:
-                quotes.append(q)
-        if name and detail and quotes:
-            traits.append((name, detail, quotes))
-    if not traits:
-        return (prefix + f"本群近 30 天抽到 {len(rows)} 条可引用发言，"
-                "没有足够证据支撑群体画像，先不编。")
+
+    def _validated_entries(items) -> list[tuple[str, str, list[str]]]:
+        """统一校验 traits/people 条目：名字+说明+逐字引用缺一不可。"""
+        entries = []
+        for item in ((items or [])[:20]):
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()[:24]
+            detail = str(item.get("detail") or "").strip()[:160]
+            quotes = []
+            for q in (item.get("evidence") or [])[:2]:
+                q = str(q or "").strip()[:200]
+                if q and re.sub(r"\s+", "", q) in flat:
+                    quotes.append(q)
+            if name and detail and quotes:
+                entries.append((name, detail, quotes))
+        return entries
+
+    people = _validated_entries((obj or {}).get("people"))
+    missing = [str(m or "").strip()[:24]
+               for m in ((obj or {}).get("missing") or [])[:6] if str(m or "").strip()]
+    if not people:
+        traits = _validated_entries((obj or {}).get("traits"))
+        if not traits:
+            return (prefix + f"本群近 30 天抽到 {len(rows)} 条可引用发言，"
+                    "没有足够证据支撑群体画像，先不编。")
+        blocks = []
+        for name, detail, quotes in traits:
+            evidence = "；".join(f"「{q}」" for q in quotes)
+            blocks.append(f"- {name}：{detail}\n  证据：{evidence}")
+        return (prefix + f"基于本群近 30 天聊天记录（抽样 {len(rows)} 条发言）：\n"
+                + "\n".join(blocks)
+                + "\n\n（只按群聊文字做群体行为观察，不是性格测评；样本有限。）")
+    # 逐人形态：每个有足够样本的发言人一条，覆盖人数必须如实呈现。
     blocks = []
-    for name, detail, quotes in traits:
+    for name, detail, quotes in people:
         evidence = "；".join(f"「{q}」" for q in quotes)
-        blocks.append(f"- {name}：{detail}\n  证据：{evidence}")
-    return (prefix + f"基于本群近 30 天聊天记录（抽样 {len(rows)} 条发言）：\n"
+        blocks.append(f"【{name}】{detail}\n  证据：{evidence}")
+    tail = f"\n\n样本里没有足够有效发言、暂不评价：{'、'.join(missing)}" if missing else ""
+    return (prefix + f"逐人画像（基于近 30 天抽样 {len(rows)} 条发言，覆盖 {len(people)} 人）：\n"
             + "\n".join(blocks)
-            + "\n\n（只按群聊文字做群体行为观察，不是性格测评；样本有限。）")
+            + "\n\n（只按群聊文字做发言画风观察，不是性格测评；样本有限。）" + tail)
 
 
+@_model_purpose("creative")
 async def _answer_chat_grounded_creative(chat_id: str, sender: str, question: str,
                                          target: str, deadline: float | None,
                                          sender_id: str, admin: bool) -> str | None:
@@ -6268,7 +6429,8 @@ async def _answer_chat_grounded_creative(chat_id: str, sender: str, question: st
 async def maybe_answer_casual_chat(chat_id: str, sender: str, question: str,
                                    deadline: float | None,
                                    sender_id: str, admin: bool,
-                                   slots: dict | None = None) -> str | None:
+                                   slots: dict | None = None,
+                                   intent_decision: dict | None = None) -> str | None:
     """独立闲聊域入口：social/banter 交给主对话，persona 走群聊画像。
 
     2026-12-08 新增：把吐槽和人物画像统一收进闲聊域。
@@ -6292,7 +6454,8 @@ async def maybe_answer_casual_chat(chat_id: str, sender: str, question: str,
     if persona_target_is_group(question, data):
         _trace_set("persona_target", "group")
         return await _answer_group_chat_profile(
-            chat_id, sender, question, deadline, sender_id)
+            chat_id, sender, question, deadline, sender_id,
+            intent=intent_decision)
     target = persona_target(question, data)
     if not target:
         return None
@@ -7122,6 +7285,7 @@ async def handle_event(evt: dict, question: str):
     finally:
         journal_emit("turn.completed", intent=data.get("intent") or "",
                      tools=list(data.get("tools") or []), error=error,
+                     stages=dict(data.get("stages") or {}),
                      latency_ms=int((time.monotonic() - started) * 1000))
         # 答案级评测取样：只有「问题原文 + 答复原文」都留存，才能离线回放判分
         turn_answer = TURN_ANSWER.get()
@@ -7194,6 +7358,7 @@ def maybe_answer_roleplay_compare(question: str) -> str | None:
     return _ROLEPLAY_GENERIC_FALLBACK if _ROLEPLAY_COMPARE_RE.search(q) else None
 
 
+@_model_purpose("roleplay")
 async def answer_roleplay_compare(question: str, deadline: float | None = None) -> str | None:
     """用意图分析读出用户设定并生成趣味类比；失败时才用通用兜底。"""
     q = _ask_text(question or "") or ""
@@ -8187,7 +8352,8 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
     if str(intent.get("intent") or "") == "chitchat":
         casual = await maybe_answer_casual_chat(
             ctx.chat_id, ctx.sender, ctx.question, ctx.deadline,
-            ctx.sender_id, ctx.admin, intent.get("slots"))
+            ctx.sender_id, ctx.admin, intent.get("slots"),
+            intent_decision=intent)
         if casual:
             return _reply(casual, "CASUAL")
     return _proceed()
@@ -8490,6 +8656,37 @@ async def _stage_compose(ctx: _TurnState) -> Decision:
     return _reply(answer, "REPLY")
 
 
+async def _run_stage(name: str, stage, ctx: _TurnState) -> Decision:
+    """执行单个阶段并记录耗时（观测只在此处，业务裁决仍由阶段自己返回）。"""
+    started = time.monotonic()
+    decision: Decision | None = None
+    error: BaseException | None = None
+    try:
+        decision = await stage(ctx)
+        return decision
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        latency_ms = max(0, int((time.monotonic() - started) * 1000))
+        try:
+            stages = _trace_ctx().setdefault("stages", {})
+            if isinstance(stages, dict):
+                stages[name] = latency_ms
+        except Exception:
+            pass
+        payload = {"stage": name, "latency_ms": latency_ms,
+                   "action": getattr(decision, "action", None) or "error"}
+        if decision is not None:
+            if getattr(decision, "tag", ""):
+                payload["tag"] = decision.tag
+            if getattr(decision, "reason", ""):
+                payload["reason"] = decision.reason
+        if error is not None:
+            payload["error_type"] = type(error).__name__
+        journal_emit("stage.completed", **payload)
+
+
 async def _handle_event_impl(evt: dict, question: str):
     """取事件 → 六阶段裁决 → 发结果。
 
@@ -8511,9 +8708,11 @@ async def _handle_event_impl(evt: dict, question: str):
         deadline=time.monotonic() + max(30, HANDLE_TIMEOUT - 15),
     )
     ctx.admin = is_admin(ctx.sender_id, ctx.sender)
-    for stage in (_stage_admission, _stage_intent, _stage_plan,
-                  _stage_coverage, _stage_compose):
-        decision = await stage(ctx)
+    for stage_name, stage in (
+            ("admission", _stage_admission), ("intent", _stage_intent),
+            ("plan", _stage_plan), ("coverage", _stage_coverage),
+            ("compose", _stage_compose)):
+        decision = await _run_stage(stage_name, stage, ctx)
         if decision.action in (REPLY, DEGRADE):
             await ctx.reply(decision.answer, decision.tag)
             return
@@ -8717,6 +8916,8 @@ def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
         return
     purge_expired_clarifies()
     cid = str(evt.get("conversation_id") or "")
+    # 群机器人身份缓存保鲜：同行过滤依据 bots 分桶，过期后台刷新不阻塞
+    _maybe_refresh_bot_roster(cid)
     # 群白名单：显式配置的多群只处理名单内事件；自动绑定模式仍只处理绑定群
     if not is_group_allowed(cid):
         if cid not in _skip_logged:
@@ -8823,9 +9024,13 @@ def _handle_direct_stream_event(evt: dict, queue: asyncio.Queue) -> None:
     content = str(evt.get("content") or "")
     command = dm_entry.strip_command(content)
     has_media = bool(IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content))
-    if command is None and not has_media and pending_action.accepts_bare_reply(
-            cid, sender_id, str(evt.get("sender") or ""), content):
-        # 上一轮问过「确认吗」：允许免 `/` 回一句「确认/取消」，否则确认流程在私聊里走不通。
+    if command is None and not has_media and (
+            pending_action.accepts_bare_reply(
+                cid, sender_id, str(evt.get("sender") or ""), content)
+            or _zentao_pending_bare_reply(cid, sender_id, content)):
+        # 上一轮问过「确认吗」（写操作或禅道修复）：允许免 `/` 回一句应答，
+        # 否则确认流程在私聊里走不通。确认词表各自由 pending_action /
+        # zentao_flow 解释，入口只问放行函数，不另判词表。
         command = content.strip()
     question = command
     media_only = False
@@ -8996,6 +9201,7 @@ def _recent_chat_lines(chat_id: str, limit: int = 3) -> list[str]:
     return lines[-limit:]
 
 
+@_model_purpose("relevance")
 async def _relevance_llm(prompt: str) -> str:
     """相关性判断专用模型：小 token、低温、失败静默。"""
     text = await _langchain_text("speak_gate", system=prompt, user="", timeout=6)
@@ -9097,7 +9303,7 @@ async def _check_relevance_and_trigger(evt: dict) -> None:
     chat_id = str(evt.get("conversation_id") or "")
     if not chat_id or chat_id not in GROUP_IDS:
         return
-    if _is_bot_sender(evt.get("sender")):
+    if _evt_from_bot(evt):
         return
     content = clean_text(str(evt.get("content") or ""))
     if not content.strip() or IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content):
@@ -9165,6 +9371,7 @@ async def _check_relevance_and_trigger(evt: dict) -> None:
     )
 
 
+@_model_purpose("proactive")
 async def _proactive_llm(prompt: str) -> str:
     """主动发言决策模型：优先走 langchain 链，失败回落双模型网关。"""
     text = await _langchain_text("speak_gate", system=prompt, user="", timeout=8)
@@ -9854,6 +10061,8 @@ async def app():
     state_lock = asyncio.Lock()
     _write_health()
     spawn(_health_loop())
+    for _gid in GROUP_IDS:
+        spawn(_refresh_bot_roster(_gid))  # 同行过滤预热：机器人昵称/ID 缓存
     spawn(_history_flush_loop())
     spawn(_intent_warm_loop())
     if PROACTIVE_ENABLED:

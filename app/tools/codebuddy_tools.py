@@ -43,6 +43,10 @@ TRAE_ARGV = ["{bin}", "run", "--file", "{prompt_file}",
              "--model", "{model}", "--config-file", "{config_file}",
              "--must-patch", "--patch-path", "{patch_file}"]
 
+# 执行失败标记（唯一归属本模块）：调用方（如 zentao_flow）靠它区分
+# 「补丁生成失败」与「真实 diff」，失败绝不进落盘确认。
+EXEC_FAILED_PREFIX = "未执行："
+
 
 def build_prompt(bug: dict, repo: str, extra: str = "") -> str:
     from app.tools import zentao_tools
@@ -147,7 +151,11 @@ def _git(args: list[str], cwd: str) -> None:
 def prepare_workspace(repo: str) -> tuple[str, str, object]:
     """返回 (隔离工作目录, 补丁路径, 清理函数)，绝不返回原仓库路径作为工作目录。"""
     base = tempfile.mkdtemp(prefix="coding_agent_ws_")
-    workdir = os.path.join(base, "repo")
+    # worktree 目录名必须唯一：固定叫 "repo" 会与 .git/worktrees 里的历史残留/
+    # 并发注册同名（进程被强杀时 cleanup 跑不到，留下孤儿注册），
+    # git worktree add 直接 exit 128（2026-12-21 私聊修复事故）。
+    wt_name = "wt_" + os.path.basename(base).rsplit("_", 1)[-1]
+    workdir = os.path.join(base, wt_name)
     patch_path = os.path.join(base, "patch.diff")
 
     def cleanup() -> None:
@@ -182,12 +190,12 @@ async def _diff_from_workspace(workdir: str) -> str:
 async def generate_patch(bug: dict, repo: str, extra: str = "") -> str:
     repo = str(repo or "").strip()
     if not repo or not os.path.isdir(repo):
-        return ("未执行：仓库路径无效或不存在。请回复「确认 <仓库绝对路径>」，"
+        return (f"{EXEC_FAILED_PREFIX}仓库路径无效或不存在。请回复「确认 <仓库绝对路径>」，"
                 "例如「确认 D:\\workCode\\super-ai\\dingtalk-ai-bot」。")
     try:
         workdir, patch_path, cleanup = prepare_workspace(repo)
     except Exception as e:
-        return f"未执行：隔离工作区创建失败（{type(e).__name__}: {e}）。"
+        return f"{EXEC_FAILED_PREFIX}隔离工作区创建失败（{type(e).__name__}: {e}）。"
 
     cmd_template = (os.getenv("CODING_AGENT_CMD", "").strip()
                     or os.getenv("CODEBUDDY_CMD", "").strip() or DEFAULT_CMD)

@@ -381,16 +381,21 @@ def resolve_intent_decision(
     if final_intent == "group_members" and answer_shape not in ("count", "list"):
         answer_shape = "count" if re.search(r"(几人|几个人|多少人|人数)", question or "") else "list"
 
-    # 模型拆出了多条 sub_questions = 这条消息有多个独立诉求。单点 handler 只会
-    # 答第一个，第二个被吞掉（2026-12-12「群里有几个机器人？根据名字猜性别和
-    # 用途」只回了群成员列表）。sub_questions 是模型已经完成的理解，决策层直接
-    # 采用它升级 multi_task，让每个子问题走一次完整路由，不靠问法关键词补拆。
+    # 子问题是「模型已经完成的理解」才允许改写意图：模型拆出 ≥2 条独立诉求时
+    # 升级 multi_task，让每个子问题走一次完整路由，不靠问法关键词补拆
+    # （2026-12-16「群里有几个机器人？根据名字猜性别和用途」只回了群成员列表）。
+    # 兜底正则（_fallback_sub_questions）切出的子问题不是模型的理解——它会把
+    # 「画一张X，并且要求真实、4K高清」这类单请求的质量约束在「并且」处拆成两条
+    # （2026-12-17 image_gen 被硬拆 multi_task，同一条消息发出两段重复拒绝），
+    # 因此只能用于覆盖校验，不得据此改写模型意图；
+    # 来源由 agent_intent._normalize_intent_result 落 sub_questions_source。
     subs_from_model = [
         str(sq.get("text") or "").strip()
         for sq in (raw.get("sub_questions") or [])
         if isinstance(sq, dict) and str(sq.get("text") or "").strip()
     ]
     if (not need_clarify and final_intent != "multi_task"
+            and raw.get("sub_questions_source") == "model"
             and len(subs_from_model) >= 2):
         conflicts.append(
             f"多条诉求({len(subs_from_model)})升级 multi_task: {final_intent}")

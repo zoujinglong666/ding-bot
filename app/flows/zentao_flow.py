@@ -94,6 +94,17 @@ async def start(chat_id: str, sender_id: str, url: str) -> str:
 
 
 async def continue_flow(chat_id: str, sender_id: str, text: str) -> str | None:
+    # 引用块剥离唯一口径（agent_intent.strip_quoted）：私聊入口会把被引用原文
+    # 压成问题首行（with_quoted_context），确认/取消/路径必须按本轮真实诉求匹配。
+    # 2026-12-21 事故：引用机器人消息后回「确认修复」，行首锚定正则被引用块
+    # 挡住，确认永远落不下来，机器人反复重问「待确认」。
+    # 注意：剥完为空时不回落原文——机器人自己的消息里就含「确认修复」字样，
+    # 回落会把纯引用误当成授权。
+    try:
+        from app.intent.agent_intent import strip_quoted
+        text = strip_quoted(text)
+    except Exception:
+        text = str(text or "").strip()
     key = _key(chat_id, sender_id)
     pending = _PENDING.get(key)
     if not pending:
@@ -128,6 +139,10 @@ async def continue_flow(chat_id: str, sender_id: str, text: str) -> str | None:
     extra = extra.replace(repo, " ").strip(" ，,。:")
     _PENDING.pop(key, None)
     patch = await codebuddy_tools.generate_patch(pending["bug"], repo, extra)
+    if str(patch).startswith(codebuddy_tools.EXEC_FAILED_PREFIX):
+        # I3 故障必告：补丁生成失败如实返回，不包 diff 围栏冒充补丁，
+        # 也不挂 apply_patch 待确认（2026-12-21：worktree 创建失败仍问「确认落盘」）。
+        return str(patch)
     diff_text = f"CodeBuddy 生成的补丁：\n{put_patch_fence(patch)}"
     if _apply_enabled():
         # I6：写原仓库必须用户本人再确认一次。确认修复只出 diff，落盘另需授权。
@@ -137,6 +152,35 @@ async def continue_flow(chat_id: str, sender_id: str, text: str) -> str | None:
         return (diff_text + f"\n\n（仓库 {repo}，尚未落盘）请确认落盘：回复「确认落盘」"
                 "应用到当前工作区；回复「取消」放弃。不提交、不推送。")
     return diff_text + "\n\n（未落盘、未提交、未推送）"
+
+
+def accepts_bare_reply(chat_id: str, sender_id: str, text: str) -> bool:
+    """私聊入口放行规则：这个人有禅道挂起项、且这句话是确认/取消应答 → 允许免 `/`。
+
+    与 pending_action.accepts_bare_reply 同构：入口层只问放行函数，不另判词表；
+    确认词表（确认修复/确认落盘/确认 <路径>）仍只在本模块解释。
+    """
+    key = _key(chat_id, sender_id)
+    pending = _PENDING.get(key)
+    if not pending:
+        return False
+    if time.time() > float(pending.get("expires") or 0):
+        return False
+    try:
+        from app.intent.agent_intent import strip_quoted
+        ask = strip_quoted(text)
+    except Exception:
+        ask = str(text or "")
+    if not ask:
+        return False
+    # 应答词与挂起阶段一一对应：fix 阶段不认「确认落盘」，apply 阶段不认「确认修复」，
+    # 避免「确认落盘」在 fix 挂起上被放行后又被 continue_flow 拒掉，来回打转。
+    if _CANCEL_RE.search(ask):
+        return True
+    if str(pending.get("kind") or "fix") == "apply_patch":
+        return bool(_APPLY_CONFIRM_RE.search(ask))
+    return bool(_FIX_CONFIRM_RE.search(ask)
+                or (_CONFIRM_RE.search(ask) and _path_from(ask)))
 
 
 def put_patch_fence(text: str) -> str:

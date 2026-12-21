@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -198,6 +199,122 @@ class TestZentaoFlow(unittest.TestCase):
             self.assertIsNone(asyncio.run(
                 zentao_flow.continue_flow("cid", "oid", "确认 D:\\x")))
             self.assertEqual(mock.await_count, 1)
+
+    def test_quoted_confirm_still_matches(self) -> None:
+        """2026-12-21 私聊事故回归：引用机器人消息后回「确认修复」必须落得下来。
+
+        私聊入口会把被引用原文压成问题首行（[引用@...] …），
+        行首锚定的确认正则不得被引用块挡住而反复重问「待确认」。
+        """
+        with patch.dict("os.environ", {"ZENTAO_FIX_REPO": "D:\\default-repo",
+                                       "ZENTAO_FIX_APPLY": ""}):
+            with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+                with patch.object(codebuddy_tools, "generate_patch",
+                                  AsyncMock(return_value="--- a/x.py\n+++ b/x.py")) as mock:
+                    asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+                    out = asyncio.run(zentao_flow.continue_flow(
+                        "cid", "oid",
+                        "[引用@智能小助手] 已读取禅道 bug，如需修复请回复「确认修复」，"
+                        "回复「取消」放弃。确认后才调用 CodeBuddy 生成 diff。\n确认修复"))
+        self.assertIn("```diff", out)
+        self.assertEqual(mock.await_args.args[1], "D:\\default-repo")
+
+    def test_quoted_pending_prompt_confirm_proceeds(self) -> None:
+        """引用「待确认」提示再回「确认修复」（第二轮事故现场）同样要出 diff。"""
+        with patch.dict("os.environ", {"ZENTAO_FIX_REPO": "D:\\default-repo",
+                                       "ZENTAO_FIX_APPLY": ""}):
+            with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+                with patch.object(codebuddy_tools, "generate_patch",
+                                  AsyncMock(return_value="--- a/x.py\n+++ b/x.py")) as mock:
+                    asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+                    asyncio.run(zentao_flow.continue_flow("cid", "oid", "看一下再说"))
+                    out = asyncio.run(zentao_flow.continue_flow(
+                        "cid", "oid",
+                        "[引用@智能小助手] 待确认：请回复「确认修复」继续，"
+                        "或「取消」放弃（bug 摘要见上一条）。\n确认修复"))
+        self.assertIn("```diff", out)
+        self.assertEqual(mock.await_count, 1)
+
+    def test_quote_only_message_never_confirms(self) -> None:
+        """只引用不含本轮诉求：引用块里含「确认修复」字样也绝不能被误当授权。"""
+        with patch.dict("os.environ", {"ZENTAO_FIX_REPO": "D:\\default-repo"}):
+            with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+                with patch.object(codebuddy_tools, "generate_patch", AsyncMock()) as mock:
+                    asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+                    out = asyncio.run(zentao_flow.continue_flow(
+                        "cid", "oid",
+                        "[引用@智能小助手] 如需修复请回复「确认修复」，回复「取消」放弃。"))
+        mock.assert_not_called()
+        self.assertIn("待确认", out)
+
+    def test_quoted_cancel_still_cancels(self) -> None:
+        with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+            asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+        out = asyncio.run(zentao_flow.continue_flow(
+            "cid", "oid",
+            "[引用@智能小助手] 待确认：请回复「确认修复」继续。\n取消"))
+        self.assertIn("已取消", out)
+
+    def test_bare_reply_gate_accepts_zentao_acks(self) -> None:
+        """私聊免 `/` 放行：有禅道挂起时，裸回「确认修复/取消」要能进管线。"""
+        with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+            asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+        self.assertTrue(zentao_flow.accepts_bare_reply("cid", "oid", "确认修复"))
+        self.assertTrue(zentao_flow.accepts_bare_reply("cid", "oid", "取消"))
+        self.assertTrue(zentao_flow.accepts_bare_reply(
+            "cid", "oid",
+            "[引用@智能小助手] 待确认：请回复「确认修复」继续。\n确认修复"))
+        self.assertFalse(zentao_flow.accepts_bare_reply("cid", "oid", "你好"))
+        self.assertFalse(zentao_flow.accepts_bare_reply("cid", "oid", "确认落盘"))
+
+    def test_bare_reply_gate_closed_without_pending(self) -> None:
+        """没有挂起项时放行必须关闭：普通闲聊不能借禅道确认词免 `/` 直进管线。"""
+        self.assertFalse(zentao_flow.accepts_bare_reply("cid", "oid", "确认修复"))
+        self.assertFalse(zentao_flow.accepts_bare_reply("cid", "oid", "取消"))
+
+    def test_worktree_name_survives_stale_registration(self) -> None:
+        """2026-12-21 私聊修复事故回归：残留 worktree 注册不得让隔离工作区创建失败。
+
+        进程被强杀时 cleanup 跑不到，.git/worktrees/<名> 会留下孤儿注册；
+        旧实现固定用 "repo" 当 worktree 目录名，一撞名 git worktree add 就 128。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            repo = os.path.join(td, "repo")
+            os.makedirs(repo)
+            target = os.path.join(repo, "x.py")
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write("x = 1\n")
+            for args in (["init", "-q"], ["add", "-A"],
+                         ["-c", "user.email=a@b", "-c", "user.name=a",
+                          "commit", "-qm", "base"]):
+                subprocess.run(["git", *args], cwd=repo, check=True)
+            stale = os.path.join(td, "stale_ws", "repo")
+            os.makedirs(os.path.dirname(stale))
+            subprocess.run(["git", "worktree", "add", "--detach", stale, "HEAD"],
+                           cwd=repo, check=True)
+            shutil.rmtree(stale)  # 模拟孤儿：目录已删、注册还在
+            workdir, patch_path, cleanup = codebuddy_tools.prepare_workspace(repo)
+            try:
+                self.assertTrue(os.path.isdir(workdir))
+                head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=workdir,
+                                      stdout=subprocess.PIPE, check=True)
+                self.assertTrue(head.stdout.decode().strip())
+            finally:
+                cleanup()
+
+    def test_patch_generation_failure_does_not_prompt_apply(self) -> None:
+        """I3 故障必告：生成失败如实返回失败原因，不冒充补丁、不挂落盘确认。"""
+        with patch.dict("os.environ", {"ZENTAO_FIX_REPO": "D:\\repo",
+                                       "ZENTAO_FIX_APPLY": "1"}):
+            with patch.object(zentao_tools, "fetch_bug", AsyncMock(return_value=BUG)):
+                asyncio.run(zentao_flow.start("cid", "oid", BUG["url"]))
+                with patch.object(codebuddy_tools, "generate_patch", AsyncMock(
+                        return_value="未执行：隔离工作区创建失败（CalledProcessError 128）")):
+                    out = asyncio.run(zentao_flow.continue_flow("cid", "oid", "确认修复"))
+        self.assertTrue(out.startswith("未执行："), out)
+        self.assertNotIn("确认落盘", out)
+        self.assertNotIn("```diff", out)
+        self.assertIsNone(zentao_flow._PENDING.get("oid"))
 
     def test_confirm_fix_without_repo_prompts_path(self) -> None:
         """「确认修复」不带路径且无默认仓库：提示补路径，绝不认为已授权修复。"""

@@ -96,12 +96,14 @@ async def ask_agnes(conversation_id: str, question: str) -> str:
     history.append({"role": "user", "content": question})
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-MAX_HISTORY:]
-    resp = await ai_client.chat.completions.create(
-        model=AGNES_MODEL,
-        messages=messages,
-        max_tokens=2048,
-        temperature=0.7,
-    )
+    from app.integrations.model_gateway import purpose_scope
+    with purpose_scope("ask_agnes"):
+        resp = await ai_client.chat.completions.create(
+            model=AGNES_MODEL,
+            messages=messages,
+            max_tokens=2048,
+            temperature=0.7,
+        )
     answer = resp.choices[0].message.content or "（AI 未返回内容，请重试）"
 
     history.append({"role": "assistant", "content": answer})

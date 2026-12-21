@@ -615,8 +615,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 11 next_action：commit=已确定，ask_clarify=补槽位，probe_data=取证，retrieve_context=取更多上下文，delegate=交子识别器，abort=越权。need_clarify 时只问一个点。
 12 规则层关键词片段逐条映射到 slots.dept/role/gender/answer_shape/time：有就填，没有不添加，允许组合（「我们部门+女+运维+有哪几个」→ dept=我们部门,gender=女,role=运维,answer_shape=list）。
 13 高管 criteria 由代码补全，无需输出。
-14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list。
-15 sub_questions 覆盖每个诉求，answer_type=count|list|link|boolean|text。
+14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list；要求逐人/分别评价或汇总每个成员（每人画风/性格锐评等）→list，问整体氛围/群体观察→text。
+15 sub_questions 覆盖每个独立诉求，answer_type=count|list|link|boolean|text；同一请求的修饰性要求（画质/风格/数量/格式等约束）并入该诉求文本，不拆成独立子问题。
 15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。按需求语义填。
 15b2 地理/生活服务必给 slots.poi_geo=true；有中心地标（大厦/商圈/景区，带城市如「深圳市龙华区创通新科大厦」）填 slots.poi_center，poi_query 给品类词；无地标时 poi_query 给「区域 品类」（如「信丰 火锅店」）、poi_center 留空；系统自动走高德。
 15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
@@ -652,6 +652,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 {"intent":"relationship","goal":"判断两人关系","slots":{"target_ref":"邹京龙和李四","target_name":"邹京龙","target_type":"person","relation":"上下级"},"answer_shape":"relationship","confidence":0.9,"evidence":[{"quote":"邹京龙和李四是什么关系","supports":"明确要判断两人关系"}],"plan":[{"step":1,"action":"probe_data","purpose":"查邹京龙档案","input":{"tool":"user_detail","name":"邹京龙"}}],"next_action":"commit"}
 问：定位在龙华区创通新科大厦，推荐周边有什么好吃的
 {"intent":"web_search","goal":"查大厦周边美食","slots":{"poi_geo":"true","poi_center":"深圳市龙华区创通新科大厦","poi_query":"美食"},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"定位在龙华区创通新科大厦","supports":"地标+品类词→POI 查询，必填 poi_geo/poi_center/poi_query"}],"next_action":"commit"}
+问：生成一张赛博朋克城市的海报，要求只要一个人，并且要求真实，无AI拼接感，要求4K高清
+{"intent":"image_gen","goal":"生成赛博朋克海报","slots":{"count":"1"},"sub_questions":[{"text":"生成一张赛博朋克城市的海报，要求只要一个人，要求真实，无AI拼接感，要求4K高清","answer_type":"text"}],"answer_shape":"action","confidence":0.95,"evidence":[{"quote":"生成一张…海报","supports":"单一生成请求；「并且要求…」后的画质/风格约束属于同一请求，不是独立子问题"}],"next_action":"commit"}
 </examples>"""
 INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确定意图所必需的最小动作）：
 - retrieve_context：取更多上下文
@@ -747,8 +749,12 @@ def _sub_invents_filter(text: str, question: str) -> bool:
     return any(w in str(text or "") and w not in q for w in _GUARD_FILTER_WORDS)
 
 
-def _normalize_sub_questions(raw, question: str) -> list[dict]:
-    """归一化大模型返回的子问题；缺失/非法时用规则拆解兜底"""
+def _model_sub_questions(raw, question: str) -> list[dict]:
+    """只归一化模型自带的子问题，不含兜底；没有有效条目返回空列表。
+
+    来源必须区分：intent_layer 只允许「模型已经完成的理解」改写意图；
+    兜底正则切出的子问题只能用于覆盖校验（2026-12-17 单请求修饰性要求
+    被切分后硬拆 multi_task 事故）。"""
     subs = []
     if isinstance(raw, list):
         for item in raw:
@@ -768,6 +774,12 @@ def _normalize_sub_questions(raw, question: str) -> list[dict]:
             if at not in _ALLOWED_ANSWER_TYPES:
                 at = _infer_answer_type(text)
             subs.append({"text": text[:120], "answer_type": at})
+    return subs
+
+
+def _normalize_sub_questions(raw, question: str) -> list[dict]:
+    """归一化大模型返回的子问题；缺失/非法时用规则拆解兜底"""
+    subs = _model_sub_questions(raw, question)
     if not subs:
         subs = _fallback_sub_questions(question)
     return subs
@@ -1161,11 +1173,15 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
                      "advice", "action", "text"):
         shape = {"role_members": "list", "dept_members": "list", "executives": "list",
                  "person_profile": "profile", "relationship": "relationship"}.get(intent, "text")
+    model_subs = _model_sub_questions(obj.get("sub_questions"), question)
     return _with_intent_contract({
         "intent": intent,
         "goal": str(obj.get("goal") or "").strip()[:120],
         "reasoning": str(obj.get("reasoning") or "").strip()[:200],
-        "sub_questions": _normalize_sub_questions(obj.get("sub_questions"), question),
+        "sub_questions": model_subs or _fallback_sub_questions(question),
+        # 子问题来源：model=模型拆的（intent_layer 可据此升级 multi_task）；
+        # fallback=正则兜底切分（只能用于覆盖校验，不得改写模型意图）。
+        "sub_questions_source": "model" if model_subs else "fallback",
         "sub_intents": sub_intents,
         "slots": slots,
         "answer_shape": shape,

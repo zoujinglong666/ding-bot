@@ -39,11 +39,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import os
+import time
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
 from openai import AsyncOpenAI
+
+from app.agent_core.journal import emit as journal_emit
 
 DEFAULT_BASE = "https://api.siliconflow.cn/v1"
 DEFAULT_MODEL = "THUDM/GLM-Z1-9B-0414"
@@ -197,17 +203,137 @@ def _is_transient_busy(exc: BaseException) -> bool:
     return "Connection" in name or "Timeout" in name or "timed out" in text
 
 
+_CALL_PURPOSE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "model_call_purpose", default="")
+
+
+@contextlib.contextmanager
+def purpose_scope(purpose: str):
+    """给当前上下文里的模型调用标注用途（仅观测，不参与业务裁决）。"""
+    token = _CALL_PURPOSE.set(str(purpose or ""))
+    try:
+        yield
+    finally:
+        _CALL_PURPOSE.reset(token)
+
+
+def _field(obj: Any, name: str) -> Any:
+    if obj is None:
+        return None
+    if isinstance(obj, Mapping):
+        return obj.get(name)
+    value = getattr(obj, name, None)
+    if value is None:
+        extra = getattr(obj, "model_extra", None)
+        if isinstance(extra, dict):
+            value = extra.get(name)
+    return value
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_usage(response: Any) -> dict[str, int]:
+    """从供应商响应提取 token 用量（兼容对象/字典与缓存命中字段）。"""
+    usage = _field(response, "usage")
+    if usage is None:
+        return {}
+    prompt = _int_or_none(_field(usage, "prompt_tokens"))
+    if prompt is None:
+        prompt = _int_or_none(_field(usage, "input_tokens"))
+    completion = _int_or_none(_field(usage, "completion_tokens"))
+    if completion is None:
+        completion = _int_or_none(_field(usage, "output_tokens"))
+    total = _int_or_none(_field(usage, "total_tokens"))
+    cached = None
+    details = _field(usage, "prompt_tokens_details")
+    if details is not None:
+        cached = _int_or_none(_field(details, "cached_tokens"))
+    if cached is None:
+        cached = _int_or_none(_field(usage, "prompt_cache_hit_tokens"))
+    if cached is None:
+        cached = _int_or_none(_field(usage, "cached_tokens"))
+    out: dict[str, int] = {}
+    for key, value in (("prompt_tokens", prompt),
+                       ("completion_tokens", completion),
+                       ("total_tokens", total),
+                       ("cached_tokens", cached)):
+        if value is not None:
+            out[key] = value
+    return out
+
+
+def _response_model(response: Any) -> str:
+    return str(_field(response, "model") or "")
+
+
+def _response_text_chars(response: Any) -> int:
+    try:
+        content = response.choices[0].message.content
+    except (AttributeError, IndexError, TypeError):
+        return 0
+    return len(content) if isinstance(content, str) else 0
+
+
+def _emit_model_called(*, purpose: str, chain: list[str], trace: dict,
+                       started: float, response: Any,
+                       error: BaseException | None) -> None:
+    """模型调用的唯一观测点：成功/failover/失败都落一条 model.called。
+
+    观测失败绝不能影响业务调用，所以整段吞异常；payload 只含结构化计数量，
+    不写入 prompt/答案正文，避免隐私与日志膨胀。
+    """
+    try:
+        payload = {
+            "purpose": purpose or "chat",
+            "model": _response_model(response) or trace.get("model")
+                     or (chain[0] if chain else ""),
+            "requested_model": chain[0] if chain else "",
+            "latency_ms": max(0, int((time.monotonic() - started) * 1000)),
+            "attempts": int(trace.get("attempts") or 0),
+            "ok": error is None,
+        }
+        if response is not None:
+            payload["chars"] = _response_text_chars(response)
+            payload.update(extract_usage(response))
+        failed = trace.get("failed_models") or []
+        if failed:
+            payload["failed_models"] = list(failed)
+        if error is not None:
+            payload["error_type"] = type(error).__name__
+            payload["error"] = str(error)[:200]
+        journal_emit("model.called", **payload)
+    except Exception:
+        pass
+
+
 async def _create_with_retry(client: Any, *, model: str, messages: Any,
-                            kwargs: dict, retry_transient: bool = True) -> Any:
+                            kwargs: dict, retry_transient: bool = True,
+                            trace: dict | None = None) -> Any:
     # 单模型模式下 503/连接抖动短暂重试；模型链模式下直接切下一个，
     # 否则「卡住 → 重试 3 次」会把整条链预算吃光，用户又收到兜底。
     attempts = max(1, int(_cfg("LLM_RETRY_MAX", "3") or 3)) if retry_transient else 1
     backoff = float(_cfg("LLM_RETRY_BACKOFF", "0.8") or 0.8)
     for i in range(attempts):
+        if trace is not None:
+            trace["attempts"] = int(trace.get("attempts") or 0) + 1
         try:
-            return await client.chat.completions.create(
+            resp = await client.chat.completions.create(
                 model=model, messages=messages, **_with_thinking(kwargs))
+            if trace is not None:
+                trace["model"] = model
+            return resp
         except Exception as exc:
+            if trace is not None:
+                failed = trace.setdefault("failed_models", [])
+                if not failed or failed[-1] != model:
+                    failed.append(model)
             if i == attempts - 1 or not retry_transient or not _is_transient_busy(exc):
                 raise
             print(f"[MODEL] 平台拥塞（第 {i + 1} 次），{backoff * (i + 1):.1f}s 后重试")
@@ -233,7 +359,8 @@ def _notify_failover(src: str, dst: str, exc: BaseException) -> None:
 
 
 async def create_with_failover(client: Any, *, models: list[str], messages: Any,
-                               kwargs: dict, attempt_timeout_s: float | None = None) -> Any:
+                               kwargs: dict, attempt_timeout_s: float | None = None,
+                               trace: dict | None = None) -> Any:
     """按模型链顺序尝试；前一个失败/超时才切下一个，链内全灭抛最后一次异常。
 
     每个候选各自带超时（attempt_timeout_s），所以「卡住不返回」也会在网关层
@@ -248,7 +375,7 @@ async def create_with_failover(client: Any, *, models: list[str], messages: Any,
         try:
             return await _create_with_retry(
                 client, model=name, messages=messages, kwargs=call_kwargs,
-                retry_transient=False)
+                retry_transient=False, trace=trace)
         except Exception as exc:
             last_exc = exc
             if i == len(chain) - 1:
@@ -281,16 +408,34 @@ class _Completions:
 
     async def create(self, *, model: str | list[str] | tuple[str, ...] | None = None,
                      messages: Any = None, **kwargs: Any) -> Any:
-        client = self._gateway.primary
-        if client is None:
-            raise RuntimeError("模型不可用：未配置 LLM_API_KEY（硅基流动）")
-        chain = chain_for(model or primary_model())
-        if len(chain) == 1:
-            return await _create_with_retry(
-                client, model=chain[0], messages=messages, kwargs=kwargs)
-        return await create_with_failover(
-            client, models=chain, messages=messages, kwargs=kwargs,
-            attempt_timeout_s=attempt_timeout(chain))
+        # purpose 仅供观测（调用方可用关键字传入），不能透传给 OpenAI SDK。
+        purpose = str(kwargs.pop("purpose", "") or kwargs.pop("_purpose", "")
+                      or _CALL_PURPOSE.get() or "chat")
+        started = time.monotonic()
+        trace: dict = {"attempts": 0, "failed_models": []}
+        chain: list[str] = []
+        response = None
+        error: BaseException | None = None
+        try:
+            client = self._gateway.primary
+            if client is None:
+                raise RuntimeError("模型不可用：未配置 LLM_API_KEY（硅基流动）")
+            chain = chain_for(model or primary_model())
+            if len(chain) == 1:
+                response = await _create_with_retry(
+                    client, model=chain[0], messages=messages, kwargs=kwargs,
+                    trace=trace)
+            else:
+                response = await create_with_failover(
+                    client, models=chain, messages=messages, kwargs=kwargs,
+                    attempt_timeout_s=attempt_timeout(chain), trace=trace)
+            return response
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            _emit_model_called(purpose=purpose, chain=chain, trace=trace,
+                               started=started, response=response, error=error)
 
 
 class ModelClient:

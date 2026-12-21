@@ -57,12 +57,14 @@ async def _fetch_chat_msgs(full_cid: str, kw: str, days: int,
 def _rag_llm_fn():
     """延迟构造重排用的 LLM 函数：chat_tools 被 reply_bot 导入，不能顶层引用 ai_client。"""
     async def _llm(system: str, user: str) -> str:
+        from app.integrations.model_gateway import purpose_scope
         from app.runtime import reply_bot as rb
-        resp = await rb.ai_client.chat.completions.create(
-            model=rb.AGNES_MODEL,
-            messages=[{"role": "system", "content": system},
-                      {"role": "user", "content": user}],
-            max_tokens=400, temperature=0)
+        with purpose_scope("rag_rerank"):
+            resp = await rb.ai_client.chat.completions.create(
+                model=rb.AGNES_MODEL,
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                max_tokens=400, temperature=0)
         return str(resp.choices[0].message.content or "")
     return _llm
 

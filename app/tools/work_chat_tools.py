@@ -319,13 +319,15 @@ async def _llm_judge(batch: list[WorkMessage]) -> tuple[dict[int, dict], str]:
     ]
     user = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
     try:
-        resp = await asyncio.wait_for(
-            rb.ai_client.chat.completions.create(
-                model=rb.AGNES_MODEL,
-                messages=[{"role": "system", "content": JUDGE_SYSTEM},
-                          {"role": "user", "content": user}],
-                temperature=0.0, max_tokens=1600,
-            ), timeout=JUDGE_TIMEOUT)
+        from app.integrations.model_gateway import purpose_scope
+        with purpose_scope("work_judge"):
+            resp = await asyncio.wait_for(
+                rb.ai_client.chat.completions.create(
+                    model=rb.AGNES_MODEL,
+                    messages=[{"role": "system", "content": JUDGE_SYSTEM},
+                              {"role": "user", "content": user}],
+                    temperature=0.0, max_tokens=1600,
+                ), timeout=JUDGE_TIMEOUT)
         raw = str(resp.choices[0].message.content or "")
     except Exception as exc:
         return {}, f"模型判定异常：{type(exc).__name__}"

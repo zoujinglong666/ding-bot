@@ -535,6 +535,37 @@
       ],
       "expect_abstain": false,
       "why": "B 站视频页 HTML 只有标题/简介/统计，旧 URL 摘要快路径宣称「已直接抓取原文」，实际没有视频正文；且该快路径在意图模型与工具注册表之前，tools 为空无法事后判定。修法：抓取层给 thin 信号、平台归属交 agent-reach 探测、视频无字幕必须直说缺什么。"
+    },
+    {
+      "id": "group_profile_per_person_20261217",
+      "q": "评价一下群里每一个人的发言画风",
+      "trace": "t3ce5652c",
+      "tags": [
+        "incident",
+        "persona",
+        "group_profile"
+      ],
+      "must_facts": [
+        [
+          "逐人画像"
+        ],
+        [
+          "证据"
+        ]
+      ],
+      "must_not": [
+        "指令式点名互动：成员习惯"
+      ],
+      "must_cover": [
+        [
+          "每个人"
+        ],
+        [
+          "发言画风"
+        ]
+      ],
+      "expect_abstain": false,
+      "why": "群体画像提示词只会输出 traits（群体特征），用户要求逐人评价时答成整体氛围观察（t3ce5652c），没有任何一个人被单独汇总。修法：输出形态由请求决定，逐人 → people 每人一条+逐字证据+missing 如实呈现；整体 → traits 行为不变。"
     }
   ]
 }
