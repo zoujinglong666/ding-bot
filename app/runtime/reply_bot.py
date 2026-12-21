@@ -544,6 +544,9 @@ ai_client = DualModelClient()
 HANDLE_TIMEOUT = int(os.getenv("HANDLE_TIMEOUT", "900"))
 # 单次工具执行预算（秒）：必须小于整体预算，保证多轮工具调用不会拖垮整条提问
 TOOL_TIMEOUT = int(os.getenv("TOOL_TIMEOUT", "90"))
+# ReAct 规划器单轮提问的工具调用轮数上限（原 4，2026-12-21 提升到 8：
+# 复杂问题「检索→引用结果→再检索」的链路更长；仍有 HANDLE_TIMEOUT 看门狗兜底）
+REACT_MAX_ROUNDS = int(os.getenv("REACT_MAX_ROUNDS", "8"))
 
 # 并发模型（PRD §5.2）：队列 + N 工作协程，跨群并行、同群串行
 WORKER_COUNT = int(os.getenv("WORKER_COUNT", "4"))
@@ -4232,7 +4235,7 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                             prior_context: str = "") -> tuple[str, bool]:
     """规划 + 执行 + 回答：
     1) Planner 把问题拆成工具步骤并先执行（多步依赖用 $1/$1.nodeId 串联）
-    2) 把真实结果回喂给模型做最终回答；仍缺信息可继续 [TOOL]（最多 4 轮）
+    2) 把真实结果回喂给模型做最终回答；仍缺信息可继续 [TOOL]（最多 REACT_MAX_ROUNDS 轮，默认 8）
     未用工具的纯问答可入 FAQ 缓存（§5.9）"""
     if str((intent_decision or {}).get("intent") or "") == ABSTAIN_INTENT:
         # 最后一道闸：任何调用方都不该拿弃权结果去规划工具。
@@ -4413,8 +4416,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
 
     force_retried = False
     nudged = False
-    for round_idx in range(4):
-        if round_idx == 2 and not nudged:
+    for round_idx in range(REACT_MAX_ROUNDS):
+        if round_idx == REACT_MAX_ROUNDS - 2 and not nudged:
             nudged = True
             messages.append({"role": "user", "content":
                              "检索轮次快用完了：拿到本次结果后必须直接回答用户，禁止再输出 [TOOL]。"})
