@@ -52,12 +52,46 @@ class TestIntentContract(unittest.TestCase):
         self.assertEqual(route_intent("leave_query"), "action")
 
     def test_chitchat_persona_requires_target(self) -> None:
+        """P1（2026-12-22）：低风险意图的缺槽不再由工程硬判，澄清权归模型。
+
+        原断言要求「chitchat+画像 ⇒ 缺 target_ref」，那会让
+        「陈潘这个人你觉得怎么样 给他打分」被反问「请补充：具体人名」——
+        模型已经理解，工程又用一条更差的规则重判一次并覆盖它
+        （docs/ARCHITECTURE_REVIEW.md 病灶 A）。
+        新边界：工程只对安全关键意图（写操作/导出/发送）守住必填槽位。
+        """
         self.assertEqual(
             infer_missing_slots("chitchat", {"casual_mode": "persona_observation"},
-                                "分析一下性格画像"), ["target_ref"])
+                                "分析一下性格画像"), [])
         self.assertEqual(
             infer_missing_slots("chitchat", {"casual_mode": "banter"},
                                 "吐槽一下陈潘"), [])
+        # 语义可选槽位：问题里写了人名也不能当成「工程已确认槽位」，
+        # 也不许工程凭问题文本硬判缺槽。
+        self.assertEqual(
+            infer_missing_slots("person_profile", {}, "查一下陈潘的职位"), [])
+        # 安全关键意图仍然由工程守住必填槽位（确定性层不能被清空）。
+        self.assertEqual(
+            infer_missing_slots("leave_create", {}, "我要请假"),
+            ["leave_type", "start", "end"])
+        self.assertEqual(
+            infer_missing_slots("work_chat_export", {}, "导出工作聊天记录"),
+            ["person", "start", "end"])
+        # 门禁：低风险意图的缺槽不触发强制澄清。
+        self.assertEqual(
+            decide_gate({"intent": "chitchat", "mode": "answer",
+                         "missingSlots": ["target_ref"]}), "continue")
+        self.assertEqual(
+            decide_gate({"intent": "person_profile", "mode": "execute",
+                         "missingSlots": ["target_ref"]}), "continue")
+        # 门禁：安全关键意图缺槽仍然必须澄清。
+        self.assertEqual(
+            decide_gate({"intent": "leave_create", "mode": "execute",
+                         "missingSlots": ["leave_type"]}), "clarify")
+        # 模型自己要求澄清时，澄清必须照常发生（澄清权在模型手里）。
+        self.assertEqual(
+            decide_gate({"intent": "chitchat", "mode": "clarify",
+                         "clarify_question": "你想问哪方面？"}), "clarify")
 
     def test_normalizer_attaches_contract_fields(self) -> None:
         result = agent_intent._normalize_intent_result(

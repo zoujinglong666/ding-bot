@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import contextlib
+import inspect
 import io
 import os
 import re
@@ -1314,6 +1316,488 @@ def _abstain_source_states() -> str:
             f"dedup={dedup == model.get('clarify_question')} ok={ok}")
 
 
+def _p1_clarify_authority_model() -> str:
+    """P1 黄金（2026-12-22）：澄清权归还模型，工程不再替模型猜语义。
+
+    病灶 A（docs/ARCHITECTURE_REVIEW.md）：工程见 chitchat / person_profile
+    没把槽位写进结构化输出就硬判「缺 target_ref」，门禁据此强制澄清，
+    于是「陈潘这个人你觉得怎么样 给他打个分」被反问「请补充：具体人名」——
+    模型其实已经理解，工程又用一条更差的规则重判一次并覆盖它。
+
+    新边界：低风险意图的缺槽与澄清归模型（need_clarify / mode=clarify）；
+    写操作、隐私导出、发送类意图仍由工程守住必填槽位（确定性层）。
+    """
+    from app.agent_core.intent_contract import apply_intent_contract, decide_gate
+
+    q = "陈潘这个人你觉得怎么样 给他打个分"
+    persona = apply_intent_contract(
+        {"intent": "chitchat", "mode": "answer", "confidence": 0.8,
+         "slots": {"casual_mode": "persona_observation"}}, q)
+    persona_gate = decide_gate(persona)
+    profile = apply_intent_contract(
+        {"intent": "person_profile", "mode": "execute", "confidence": 0.8,
+         "slots": {}}, q)
+    profile_gate = decide_gate(profile)
+    leave = apply_intent_contract(
+        {"intent": "leave_create", "mode": "execute", "confidence": 0.9,
+         "slots": {}}, "我要请假")
+    leave_gate = decide_gate(leave)
+    model_clarify = decide_gate(apply_intent_contract(
+        {"intent": "chitchat", "mode": "clarify", "confidence": 0.5,
+         "clarify_question": "你想问他的哪方面？"}, q))
+    ok = (persona_gate == "continue" and not persona["missingSlots"]
+          and profile_gate == "continue" and not profile["missingSlots"]
+          and leave_gate == "clarify" and bool(leave["missingSlots"])
+          and model_clarify == "clarify")
+    return (f"persona={persona_gate} profile={profile_gate} leave={leave_gate} "
+            f"model_clarify={model_clarify} ok={str(ok).lower()}")
+
+
+def _p2_capability_registry_equivalence() -> str:
+    """P2 黄金（2026-12-22）：能力注册表必须与重构前的 6 张表逐项一致。
+
+    重构前新增一个能力要同时改 INTENT_ROUTES / INTENT_TOOLS / FAST_PATHS /
+    INTENT_DEFINITIONS / ANSWER_COMPLETE_INTENTS / INTENT_HANDLERS 六处；
+    现在这六处都是能力注册表的派生视图。这条用例冻结重构前的取值，
+    证明「合表」没有改变任何对外行为（docs/ARCHITECTURE_REVIEW.md 病灶 B）。
+    """
+    from app.agent_core import capabilities
+    from app.agent_core.fast_path import FAST_PATHS
+    from app.agent_core.intent_contract import INTENT_DEFINITIONS
+    from app.agent_core.delivery.coverage import ENFORCEABLE_INTENTS
+    from app.agent_core.intent_layer import INTENT_TOOLS, _FAST_PATH_INTENTS
+    from app.runtime.reply_bot import INTENT_ROUTES
+
+    old_tools = {
+        "action": {"send_dm", "send_group_message", "create_calendar_event",
+                   "create_todo", "handle_approval", "submit_leave", "trigger_build",
+                   "set_reminder", "memory_save", "jenkins_log", "list_approvals",
+                   "approval_detail"},
+        "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
+        "contact_info": {"search_contact", "user_detail", "list_group_members"},
+        "work_chat_export": {"search_chat"},
+        "person_profile": {"search_contact", "user_detail", "list_group_members",
+                           "search_chat", "read_message_thread", "memory_search"},
+        "role_members": {"search_contact", "list_group_members"},
+        "dept_members": {"search_contact", "list_group_members"},
+        "group_members": {"list_group_members"},
+        "whole_org": {"search_contact", "list_group_members"},
+        "speaker_stats": {"search_chat"},
+        "unspoken": {"search_chat", "list_group_members"},
+        "redpacket": {"search_chat"},
+        "group_owner": {"list_group_members"},
+        "top_leader": {"search_contact", "user_detail"},
+        "executives": {"search_contact", "user_detail", "list_group_members"},
+        "leader": {"user_detail", "search_contact", "list_group_members"},
+        "self_attribute": {"user_detail", "search_contact"},
+        "relationship": {"user_detail", "search_contact", "list_group_members"},
+        "document_qa": {"search_drive", "read_doc", "read_sheet", "search_web",
+                        "memory_search", "agent_reach", "mcp"},
+        "code_qa": {"gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
+        "knowledge": {"memory_search", "search_drive", "read_doc", "search_web",
+                      "search_chat", "read_message_thread", "search_minutes",
+                      "gitlab_search_code", "gitlab_tree", "gitlab_read_file",
+                      "agent_reach", "mcp"},
+        "minutes": {"search_minutes", "read_minutes"},
+        "web_search": {"search_web", "agent_reach", "mcp"},
+        "chitchat": {"memory_search"},
+        "leave_query": {"list_approvals", "approval_detail"},
+        "leave_create": {"submit_leave", "list_approvals"},
+        "document_send": {"search_drive", "read_doc", "send_group_message"},
+        "general": {"memory_search", "search_web", "search_chat",
+                    "read_message_thread", "search_drive", "agent_reach"},
+    }
+    old_routes = {
+        "leader": "LEADER", "role_members": "ROLE", "dept_members": "DEPT",
+        "self_attribute": "SELF", "executives": "EXEC", "contact_info": "CONTACT",
+        "document_qa": "DOC", "relationship": "RELATION", "person_profile": "PROFILE",
+        "group_members": "GROUP-MEMBERS", "work_chat_export": "WORK-CHAT",
+    }
+    old_fast_paths = {
+        "product_link": ({"document_qa", "knowledge", "action", "general"},
+                         {"external", "org"}, "pattern", True),
+        "group_owner": ({"role_members", "person_profile", "general", "knowledge",
+                         "group_members"}, {"group"}, "deny", True),
+        "unspoken": ({"unspoken"}, {"group"}, "deny", False),
+        # pipeline_log 原表里还有一个 "build_troubleshoot"：它不是已注册能力，
+        # 意图名在 _coerce_intent_name 阶段就被归一到 ALLOWED_INTENTS，
+        # 快路径门禁永远看不到它（死条目）。合表时按「只减不增」删除。
+        "pipeline_log": ({"action", "general"},
+                         {"org", "external"}, "deny", True),
+        # P3：「看构建状态」从 pipeline_log 拆成独立快路径（各自一条门禁，
+        # 不在一条快路径内部再判「到底是问日志还是问状态」）。
+        "pipeline_status": ({"action", "general"},
+                            {"org", "external"}, "deny", True),
+        "build": ({"action", "general"}, {"org"}, "allow", True),
+        "redpacket": ({"redpacket"}, {"group"}, "pattern", True),
+        "whole_org": ({"whole_org"}, {"org"}, "deny", True),
+        "top_leader": ({"executives", "leader", "person_profile", "general"},
+                       {"org"}, "allow", True),
+    }
+    old_enforceable = {"dept_members", "role_members", "executives",
+                       "contact_info", "document_qa"}
+    old_fast_answer = {"group_members", "whole_org", "dept_members", "redpacket",
+                       "group_owner", "top_leader", "self_attribute"}
+    old_definitions = {
+        "leave_query": ("low", (), {"answer", "execute"}, True),
+        "leave_create": ("high", ("leave_type", "start", "end"),
+                         {"clarify", "execute", "confirm"}, True),
+        "chitchat": ("low", (), {"answer", "execute"}, True),
+        "work_chat_export": ("medium", ("person", "start", "end"),
+                             {"answer", "execute"}, False),
+        "document_send": ("medium", ("doc", "target"),
+                          {"clarify", "execute", "answer"}, True),
+        "person_profile": ("low", ("target_ref",),
+                           {"clarify", "execute", "answer"}, False),
+    }
+
+    problems: list[str] = []
+    for name, tools in old_tools.items():
+        if set(INTENT_TOOLS.get(name, ())) != tools:
+            problems.append(f"tools:{name}")
+    for name in old_tools:
+        if name not in INTENT_TOOLS:
+            problems.append(f"tools_missing:{name}")
+    for name, tag in old_routes.items():
+        if name not in INTENT_ROUTES or INTENT_ROUTES[name][0] != tag:
+            problems.append(f"route:{name}")
+    if set(INTENT_ROUTES.names()) != set(old_routes):
+        problems.append("route_set")
+    for name, (intents, scopes, untrusted, enabled) in old_fast_paths.items():
+        spec = FAST_PATHS.get(name)
+        if spec is None:
+            problems.append(f"fastpath_missing:{name}")
+            continue
+        if set(spec.intents) != intents:
+            problems.append(f"fastpath_intents:{name}")
+        if set(spec.scopes) != scopes:
+            problems.append(f"fastpath_scopes:{name}")
+        if spec.untrusted != untrusted or spec.enabled != enabled:
+            problems.append(f"fastpath_policy:{name}")
+    if set(FAST_PATHS) != set(old_fast_paths):
+        problems.append("fastpath_set")
+    if set(ENFORCEABLE_INTENTS) != old_enforceable:
+        problems.append("enforceable")
+    if set(_FAST_PATH_INTENTS) != old_fast_answer:
+        problems.append("fast_answer")
+    for name, (risk, slots, modes, priority) in old_definitions.items():
+        definition = INTENT_DEFINITIONS.get(name) or {}
+        if (definition.get("risk") != risk
+                or tuple(definition.get("required_slots") or ()) != slots
+                or set(definition.get("allowed_modes") or ()) != modes
+                or bool(definition.get("priority")) != priority):
+            problems.append(f"definition:{name}")
+    # 启动期一致性校验必须无错（注册表 ↔ 示例表 ↔ 工具表 ↔ handler 表）。
+    cap_errors = capabilities.validate(
+        tool_names=reply_bot.TOOL_REGISTRY.names(),
+        allowed_intents=reply_bot.ALLOWED_INTENTS,
+        handler_names=reply_bot.INTENT_HANDLERS.names(),
+    )
+    if cap_errors:
+        problems.append("validate:" + ";".join(cap_errors))
+    ok = not problems
+    return (f"caps={len(capabilities.CAPABILITIES)} "
+            f"tools={len(INTENT_TOOLS)} routes={len(INTENT_ROUTES)} "
+            f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}")
+
+def _p3_fast_path_gate_owns_judgement() -> str:
+    """P3 黄金（2026-12-22）：快路径「要不要执行」只在门禁裁决，handler 只执行。
+
+    三条断言（docs/ARCHITECTURE_REVIEW.md 病灶 D）：
+    1. 等价性：把搬迁前散在 handler 里的判据冻结成影子裁决，与新门禁逐项比对，
+       门禁必须给出同样的「这一轮走不走这条快路径」的结论；
+    2. 收敛性：handler 源码里不再出现被搬迁的判据（正则 / 槽位二次裁决），
+       避免「同一个判断留了两处副本」；
+    3. 唯一调用点：guard_* 只挂在 fast_path 注册表上，别处不许引用。
+    """
+    from dataclasses import replace
+
+    from app.agent_core import fast_path as fp
+    from app.agent_core import fast_path_guards as guards
+
+    def _gate_without_guard(name, decision, scope, question):
+        """搬迁前的门禁口径：只看来源 / 意图 / 范围，不看这条快路径自己的条件。"""
+        spec = fp.FAST_PATHS.get(name)
+        if spec is None:
+            return False
+        fp.FAST_PATHS[name] = replace(spec, guard=None)
+        try:
+            return fp.model_allows_fast_path(name, decision, scope, question)
+        finally:
+            fp.FAST_PATHS[name] = spec
+
+    def _legacy_handler_check(name, decision, scope, question):
+        """搬迁前散在 handler 内部的判据（冻结快照，只用于等价比对）。"""
+        slots = decision.get("slots") or {}
+        ask = agent_intent._ask_text(question or "")
+        if name == "product_link":
+            return bool(re.search(r"(蓝湖|lanhu|产品链接|设计稿|原型)",
+                                  question or "", re.I))
+        if name == "group_owner":
+            return str(slots.get("target")
+                       or slots.get("target_ref") or "").strip() == "群主"
+        if name in ("unspoken", "redpacket"):
+            return bool(slots)
+        if name == "whole_org":
+            return (bool(slots)
+                    and bool(str(slots.get("category") or "").strip())
+                    and (not scope or scope == "org"))
+        if name == "top_leader":
+            if not ask or not re.search(
+                    r"(最高(?:的)?领导|最大(?:的)?领导|最高(?:的)?负责人|一把手|董事长"
+                    r"|总裁|首席执行官|CEO|总经理|创始人)", ask):
+                return False
+            if re.search(r"(助理|秘书|副董事长|副总经理|副总裁|副总监)", ask):
+                return False
+            if not re.search(r"(是谁|谁|哪位|姓名|职务|叫什么|什么职位|干什么|负责人)", ask):
+                return False
+            if slots.get("target_type") == "dept" or slots.get("dept"):
+                return False
+            return bool(slots)
+        if name == "build":
+            return bool(guards.is_build_request(question or "")
+                        or guards.requested_build_branches(question or ""))
+        if name == "pipeline_log":
+            return bool(guards.JENKINS_BUILD_URL_RE.search(question or "")
+                        or guards.is_log_question(question or "", decision))
+        if name == "pipeline_status":
+            return guards.is_status_question(question or "")
+        raise AssertionError(f"未知的快路径 {name}")
+
+    cases = [
+        # (name, decision, scope, question)
+        ("product_link", {"source": "llm", "intent": "general", "slots": {}},
+         "org", "蓝湖链接发我"),
+        ("product_link", {"source": "llm", "intent": "general", "slots": {}},
+         "org", "今天谁发言最多"),
+        ("group_owner", {"source": "llm", "intent": "general",
+                         "slots": {"target": "群主"}}, "group", "群主是谁"),
+        ("group_owner", {"source": "llm", "intent": "general",
+                         "slots": {"target": "陈潘"}}, "group", "陈潘是谁"),
+        ("redpacket", {"source": "llm", "intent": "redpacket",
+                       "slots": {"time": "今天"}}, "group", "今天谁发过红包"),
+        ("redpacket", {"source": "llm", "intent": "redpacket", "slots": {}},
+         "group", "今天谁发过红包"),
+        ("whole_org", {"source": "llm", "intent": "whole_org",
+                       "slots": {"category": "人数"}}, "org", "全集团多少人"),
+        ("whole_org", {"source": "llm", "intent": "whole_org", "slots": {}},
+         "org", "全集团多少人"),
+        ("top_leader", {"source": "llm", "intent": "leader",
+                        "slots": {"target_type": "org"}}, "org", "公司最大的领导是谁"),
+        ("top_leader", {"source": "llm", "intent": "leader",
+                        "slots": {"target_type": "org"}}, "org", "总裁的助理是谁"),
+        ("top_leader", {"source": "llm", "intent": "leader", "slots": {}},
+         "org", "公司最大的领导是谁"),
+        ("build", {"source": "llm", "intent": "general", "slots": {}},
+         "org", "帮我构建一下"),
+        ("build", {"source": "llm", "intent": "general", "slots": {}},
+         "org", "这个构建怎么实现"),
+        ("pipeline_log", {"source": "llm", "intent": "general", "slots": {}},
+         "org", "看下构建日志"),
+        ("pipeline_status", {"source": "llm", "intent": "general", "slots": {}},
+         "org", "test 环境现在什么状态"),
+    ]
+    mismatch = []
+    for name, decision, scope, question in cases:
+        want = (_gate_without_guard(name, decision, scope, question)
+                and _legacy_handler_check(name, decision, scope, question))
+        got = fp.model_allows_fast_path(name, decision, scope, question)
+        if got != want:
+            mismatch.append(f"{name}/{question[:8]}={got}!={want}")
+
+    # ── 收敛性：handler 里不许再留被搬迁的判据 ─────────────────────────
+    from app.runtime import pipeline_service
+    dirty = []
+    checks = (
+        (reply_bot.maybe_answer_top_leader,
+         ("TOP_LEADER_Q_RE", "副董事长", "target_type")),
+        (reply_bot.maybe_answer_whole_org, ("category", "scope")),
+        (reply_bot.maybe_answer_redpacket, ("if not slots",)),
+        (reply_bot.maybe_answer_unspoken, ("if not slots",)),
+        (chat_tools.maybe_answer_group_owner, ("target_ref",)),
+        (pipeline_service.maybe_answer_pipeline_log, ("is_log_question",)),
+        (pipeline_service.maybe_answer_pipeline_status, ("is_status_question",)),
+    )
+    for fn, tokens in checks:
+        src = inspect.getsource(fn)
+        for token in tokens:
+            if token in src:
+                dirty.append(f"{fn.__name__}:{token}")
+    if "_is_build_request" in inspect.getsource(reply_bot._stage_plan):
+        dirty.append("_stage_plan:_is_build_request")
+
+    # ── 唯一调用点：guard_* 只允许挂在 fast_path 注册表上 ───────────────
+    guard_names = {n for n in dir(guards) if n.startswith("guard_")}
+    wired = {spec.guard.__name__ for spec in fp.FAST_PATHS.values()
+             if spec.guard is not None}
+    if guard_names - wired:
+        dirty.append("unwired:" + ",".join(sorted(guard_names - wired)))
+    for path in sorted(Path(ROOT).rglob("*.py")):
+        if path.name in ("fast_path_guards.py", "fast_path.py"):
+            continue
+        src = path.read_text(encoding="utf-8")
+        rel = str(path.relative_to(ROOT))
+        # 别的模块不许 import guard 函数（文档里提到名字不算）。
+        for node in ast.walk(ast.parse(src)):
+            if (isinstance(node, ast.ImportFrom)
+                    and node.module == "app.agent_core.fast_path_guards"):
+                for alias in node.names:
+                    if alias.name in guard_names:
+                        dirty.append(f"{rel}:import:{alias.name}")
+        # 也不许在别处直接调用。
+        for name in sorted(guard_names):
+            if re.search(rf"\b{name}\s*\(", src):
+                dirty.append(f"{rel}:call:{name}")
+
+    problems = mismatch + dirty
+    ok = not problems
+    return (f"mismatch={len(mismatch)} {mismatch[:3]} dirty={len(dirty)} "
+            f"{dirty[:3]} wired={len(wired)}/{len(guard_names)} ok={str(ok).lower()}")
+
+def _p2_capability_direct_output() -> str:
+    """P2 续黄金（2026-12-22）：模型可以直接输出能力，意图标签退为观测。
+
+    双写期的规则（docs/ARCHITECTURE_REVIEW.md 病灶 B）：
+    - 模型给了**已登记**能力 → 以能力为准路由，原标签留在 intent_raw；
+    - 模型给了**未登记**能力 → 丢弃并记冲突，绝不让未知能力进入路由；
+    - 模型没给能力 → 行为与从前完全一致（仍由意图标签裁决）；
+    - 影子日志与 trace 必须能回答「能力与标签不一致了多少」，
+      这是「能不能从提示词里删掉意图标签枚举」的判断依据。
+    """
+    from app.agent_core.capabilities import resolve_capability
+    from app.agent_core.intent_contract import shadow_line
+    from app.intent import agent_intent as ai
+
+    fallback = {"intent": "general", "slots": {}}
+    problems: list[str] = []
+
+    # 1. 已登记能力覆盖标签
+    out = ai._normalize_intent_result(
+        {"intent": "general", "capability": "speaker_stats",
+         "slots": {"time": "今天"}, "confidence": 0.9},
+        fallback, "今天谁发言最多")
+    if out.get("intent") != "speaker_stats":
+        problems.append(f"cap_route:{out.get('intent')}")
+    if out.get("intent_raw") != "general":
+        problems.append(f"cap_raw:{out.get('intent_raw')}")
+    if out.get("capability") != "speaker_stats":
+        problems.append(f"cap_field:{out.get('capability')}")
+    if out.get("source") != "llm":
+        problems.append(f"cap_source:{out.get('source')}")
+
+    # 2. 未登记能力被丢弃，冲突被记录
+    out2 = ai._normalize_intent_result(
+        {"intent": "speaker_stats", "capability": "not_a_capability",
+         "slots": {"time": "今天"}, "confidence": 0.9},
+        fallback, "今天谁发言最多")
+    if out2.get("intent") != "speaker_stats":
+        problems.append(f"unknown_cap_route:{out2.get('intent')}")
+    if out2.get("capability"):
+        problems.append(f"unknown_cap_kept:{out2.get('capability')}")
+    if out2.get("capability_conflict") != "not_a_capability":
+        problems.append(f"unknown_cap_conflict:{out2.get('capability_conflict')}")
+
+    # 3. 没给能力时行为不变
+    out3 = ai._normalize_intent_result(
+        {"intent": "speaker_stats", "slots": {"time": "今天"}, "confidence": 0.9},
+        fallback, "今天谁发言最多")
+    if out3.get("intent") != "speaker_stats" or out3.get("intent_raw"):
+        problems.append(f"no_cap_changed:{out3.get('intent')}")
+
+    # 4. 提示词必须留出能力位与规则
+    prompt = ai.INTENT_SYSTEM_PROMPT
+    if '"capability":""' not in prompt:
+        problems.append("prompt_field")
+    if "capability 填要用的能力名" not in prompt:
+        problems.append("prompt_rule")
+
+    # 5. 影子日志必须能回答「能力与标签是否一致」
+    line = shadow_line(out, "continue")
+    if "cap=speaker_stats" not in line or "cap_mismatch=1" not in line:
+        problems.append(f"shadow:{line}")
+    if "cap_conflict=not_a_capability" not in shadow_line(out2, "continue"):
+        problems.append("shadow_conflict")
+
+    # 6. trace 必须留下能力观测
+    for decision, want_cap, want_mismatch in ((out, "speaker_stats", True),
+                                               (out2, "", False)):
+        data: dict = {}
+        token = reply_bot.TRACE_DATA.set(data)
+        try:
+            reply_bot._trace_intent(type("D", (), {"raw_intent": ""})(), decision)
+        finally:
+            reply_bot.TRACE_DATA.reset(token)
+        if str(data.get("capability") or "") != want_cap:
+            problems.append(f"trace_cap:{data.get('capability')}")
+        if bool(data.get("capability_mismatch")) != want_mismatch:
+            problems.append(f"trace_mismatch:{data.get('capability_mismatch')}")
+
+    # 7. 注册表口径：只有登记在册的能力才允许进入路由
+    if resolve_capability("speaker_stats") != "speaker_stats":
+        problems.append("resolve_known")
+    if resolve_capability("not_a_capability"):
+        problems.append("resolve_unknown")
+    if resolve_capability("") or resolve_capability("search_contact"):
+        problems.append("resolve_non_capability")
+
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
+def _p4_trace_intent_never_empty() -> str:
+    """P4 黄金（2026-12-22）：回合在意图阶段之前结束时也必须留下可解释的 intent。
+
+    取证（agent_logs.sqlite 365 回合）：`request_traces.intent` 13.4% 为空，
+    真实根因是**准入阶段的确定性出口**（禅道修复 / GitLab MR / 代聊开关 /
+    打卡 / 隐私拒答 / 写确认 / 路由耗尽）——这些回合不进意图阶段，从没有过意图，
+    事后只看 request_traces 无法回答「这回合为什么是这个答复」。
+
+    这里用真实的代聊开关命令走一遍准入阶段，断言 trace 里留下 exit: 标签；
+    同时断言模型给出的意图永远不会被 exit 标签覆盖。
+    """
+    from app.agent_core.pipeline.decision import Decision
+
+    cid = "cid-p4-trace"
+    evt = {"conversation_id": cid, "sender": "张三",
+           "sender_open_dingtalk_id": "oid-1"}
+    ctx = reply_bot._TurnState(
+        evt=evt, question="开启代聊", chat_id=cid, is_dm=False, sender="张三",
+        sender_id="oid-1", admin=False, media_only=False, raw_text="开启代聊",
+        deadline=time.monotonic() + 60)
+    data = {"tools": [], "tool_failures": 0, "write_denied": 0,
+            "rate_limited": 0, "intent": "", "plan_tools": []}
+    token = reply_bot.TRACE_DATA.set(data)
+    try:
+        with patch.object(reply_bot, "send_reply", AsyncMock(return_value=True)), \
+                patch.object(reply_bot, "is_group_allowed", MagicMock(return_value=True)), \
+                patch.object(reply_bot, "record_history"):
+            decision = _run(reply_bot._run_stage(
+                "admission", reply_bot._stage_admission, ctx))
+        exit_intent = str(data.get("intent") or "")
+        exit_source = str(data.get("intent_source") or "")
+
+        # 模型意图优先：已有意图时，阶段出口不得覆盖。
+        reply_bot._trace_set("intent", "chitchat")
+        reply_bot._trace_intent(
+            type("D", (), {"raw_intent": "chitchat"})(),
+            {"intent": "chitchat", "source": "llm"})
+
+        async def _fake_stage(_ctx):
+            return Decision("stop", tag="SHOULD-NOT-OVERWRITE")
+
+        _run(reply_bot._run_stage("admission", _fake_stage, ctx))
+        kept = str(data.get("intent") or "")
+        kept_source = str(data.get("intent_source") or "")
+    finally:
+        reply_bot.TRACE_DATA.reset(token)
+
+    ok = (exit_intent.startswith("exit:") and "proxy" in exit_intent
+          and exit_source == "stage_exit"
+          and kept == "chitchat" and kept_source == "llm")
+    return (f"exit_intent={exit_intent} source={exit_source} "
+            f"kept={kept} kept_source={kept_source} ok={str(ok).lower()}")
+
+
 def _clarify_carries_model_error_notice() -> str:
     """P0 黄金：模型超时后的澄清答复必须带异常说明，不能只发裸澄清。"""
     cid = "cid-clarify-error"
@@ -1599,8 +2083,10 @@ def _intent_prompt_compact_contract() -> str:
     # （t019cfa99 image_gen 被兜底切分硬拆 multi_task）后放宽到 6860；
     # 加「逐人汇总 answer_shape=list」规则 14 扩展（t3ce5652c 形态锁）后放宽到 6910；
     # 2026-12-21 加「可查未知项不反问用户 + 外部/内部跨步取证」规则与百家姓组合示例
-    # （t230d67fb 多轮澄清/答成部门人数事故）后放宽到 7550。
-    compact = len(prompt) < 7550
+    # （t230d67fb 多轮澄清/答成部门人数事故）后放宽到 7550；
+    # 2026-12-22 P2 续加「模型直接输出 capability」字段与规则 20（能力直出双写期）
+    # 后放宽到 7700：多出的是输出字段名 + 一条规则，不是新增能力清单。
+    compact = len(prompt) < 7700
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -2180,20 +2666,27 @@ def _redpacket_gate_live() -> str:
 
 
 def _redpacket_worth_matrix() -> str:
-    """P0 黄金：2026-12-08 红包抢答事故——不可信来源不得抢答无关问题。"""
+    """P0 黄金：2026-12-08 红包抢答事故——不可信来源不得抢答无关问题。
+
+    P3 起门禁还要裁决「这条快路径有没有执行条件」（红包统计需要时间槽位），
+    因此用例带上真实意图决策里本来就有的 slots。
+    """
     cases = [
-        ("rule-fallback", "role_members",
+        # (source, intent, slots, question, want)
+        ("rule-fallback", "role_members", {},
          "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌", False),
-        ("rule-fallback", "general", "让邹京龙发个红包", True),
-        ("rule-fallback", "general", "刚才那个方案怎么改", False),
-        ("llm", "redpacket", "今天谁发过红包", True),
-        ("llm", "role_members", "产品经理都有谁", False),
-        ("vector", "speaker_stats", "今天谁发言最多", False),
+        ("rule-fallback", "general", {"time": "今天"}, "让邹京龙发个红包", True),
+        ("rule-fallback", "general", {"time": "今天"}, "刚才那个方案怎么改", False),
+        ("llm", "redpacket", {"time": "今天"}, "今天谁发过红包", True),
+        ("llm", "role_members", {"time": "今天"}, "产品经理都有谁", False),
+        ("vector", "speaker_stats", {"time": "今天"}, "今天谁发言最多", False),
+        # P3：没有结构化时间槽位就不猜口径（门禁裁决，handler 不再自己判）
+        ("llm", "redpacket", {}, "今天谁发过红包", False),
     ]
     bad = []
-    for src, it, q, want in cases:
+    for src, it, slots, q, want in cases:
         got = reply_bot._model_allows_fast_path(
-            "redpacket", {"source": src, "intent": it}, "group", q)
+            "redpacket", {"source": src, "intent": it, "slots": slots}, "group", q)
         if got != want:
             bad.append(f"{src}/{it}/{q[:10]}={got}!={want}")
     return f"mismatch={len(bad)} {bad}"
@@ -3745,45 +4238,65 @@ def _fast_path_matrix() -> str:
     """快路径门禁矩阵（I5）：可信来源走白名单；不可信来源默认 deny。
 
     例外只有两类：规则层可靠的固定命令（build / top_leader，allow），
-    以及原文必须命中特征才放行（product_link / redpacket，pattern）。
+    以及原文必须命中特征才允许（product_link / redpacket，pattern）。
+
+    P3 起门禁还裁决每条快路径自己的执行条件（guard）：槽位、构建命令、问法形态。
+    用例带上真实意图决策里本来就有的 slots。
     """
     cases = [
-        # (source, intent, name, scope, question, want)
-        ("vector", "speaker_stats", "redpacket", "group", "今天谁发言最多", False),
-        ("vector", "speaker_stats", "whole_org", "group", "今天谁发言最多", False),
-        ("vector", "speaker_stats", "top_leader", "group", "今天谁发言最多", False),
-        ("vector", "redpacket", "redpacket", "group", "今天谁发过红包", True),
-        ("vector", "redpacket", "redpacket", "org", "今天谁发过红包", False),
-        ("vector", "whole_org", "whole_org", "org", "全集团多少人", True),
-        ("llm", "speaker_stats", "redpacket", "group", "今天谁发言最多", False),
-        ("llm", "redpacket", "redpacket", "group", "今天谁发过红包", True),
+        # (source, intent, slots, name, scope, question, want)
+        ("vector", "speaker_stats", {"time": "今天"}, "redpacket", "group",
+         "今天谁发言最多", False),
+        ("vector", "speaker_stats", {"time": "今天"}, "whole_org", "group",
+         "今天谁发言最多", False),
+        ("vector", "speaker_stats", {"time": "今天"}, "top_leader", "group",
+         "今天谁发言最多", False),
+        ("vector", "redpacket", {"time": "今天"}, "redpacket", "group",
+         "今天谁发过红包", True),
+        ("vector", "redpacket", {"time": "今天"}, "redpacket", "org",
+         "今天谁发过红包", False),
+        ("vector", "whole_org", {"category": "人数"}, "whole_org", "org",
+         "全集团多少人", True),
+        ("llm", "speaker_stats", {"time": "今天"}, "redpacket", "group",
+         "今天谁发言最多", False),
+        ("llm", "redpacket", {"time": "今天"}, "redpacket", "group",
+         "今天谁发过红包", True),
         # 不可信来源：红包必须原文提到才放行（2026-12-08 事故）
-        ("rule-fallback", "speaker_stats", "redpacket", "group", "今天谁发言最多", False),
-        ("rule-fallback", "role_members", "redpacket", "group",
+        ("rule-fallback", "speaker_stats", {"time": "今天"}, "redpacket", "group",
+         "今天谁发言最多", False),
+        ("rule-fallback", "role_members", {}, "redpacket", "group",
          "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌", False),
-        ("rule-fallback", "general", "redpacket", "group", "让邹京龙发个红包", True),
+        ("rule-fallback", "general", {"time": "今天"}, "redpacket", "group",
+         "让邹京龙发个红包", True),
         # 不可信来源：产品链接必须带索取动作
-        ("rule-fallback", "general", "product_link", "org", "这个原型图怎么实现", False),
-        ("rule-fallback", "general", "product_link", "org", "蓝湖链接发我", True),
-        # 不可信来源：固定命令按设计放行
-        ("rule-fallback", "general", "build", "org", "构建一下 develop", True),
-        ("rule-fallback", "leader", "top_leader", "org", "公司最大的领导是谁", True),
+        ("rule-fallback", "general", {}, "product_link", "org",
+         "这个原型图怎么实现", False),
+        ("rule-fallback", "general", {}, "product_link", "org", "蓝湖链接发我", True),
+        # 不可信来源：固定命令按设计放行（必须是真正的构建命令）
+        ("rule-fallback", "general", {}, "build", "org", "帮我构建一下", True),
+        ("rule-fallback", "general", {}, "build", "org", "这个构建怎么实现", False),
+        ("rule-fallback", "leader", {"target_type": "org"}, "top_leader", "org",
+         "公司最大的领导是谁", True),
+        # P3：一把手没有结构化槽位时不猜范围（门禁裁决，handler 不再自己判）
+        ("rule-fallback", "leader", {}, "top_leader", "org",
+         "公司最大的领导是谁", False),
         # 不可信来源：其余一律 deny
-        ("rule-fallback", "whole_org", "whole_org", "org", "全集团多少人", False),
-        ("rule-fallback", "general", "group_owner", "group", "群主是谁", False),
-        ("rule-fallback", "unspoken", "unspoken", "group", "谁没发言", False),
+        ("rule-fallback", "whole_org", {"category": "人数"}, "whole_org", "org",
+         "全集团多少人", False),
+        ("rule-fallback", "general", {}, "group_owner", "group", "群主是谁", False),
+        ("rule-fallback", "unspoken", {"time": "今天"}, "unspoken", "group",
+         "谁没发言", False),
     ]
     bad = []
-    for src, it, name, scope, q, want in cases:
+    for src, it, slots, name, scope, q, want in cases:
         got = reply_bot._model_allows_fast_path(
-            name, {"source": src, "intent": it}, scope, q)
+            name, {"source": src, "intent": it, "slots": slots}, scope, q)
         if got != want:
             bad.append(f"{src}/{it}/{name}/{scope}={got}!={want}")
     # 没有意图决策时不允许确定性路径抢答
     if reply_bot._model_allows_fast_path("redpacket", None, "group", "谁发过红包"):
         bad.append("no_intent=allowed")
     return f"mismatch={len(bad)} {bad}"
-
 
 def _trusted_source_matrix() -> str:
     """三处来源判定必须统一（fast_path / semantic / agent_intent）。"""
@@ -4376,6 +4889,36 @@ def build_cases() -> list[Case]:
           "P0 黄金：模型超时后澄清答复必须如实带异常说明（单一出口）",
           "parked=True sent=True noticed=True", _clarify_carries_model_error_notice, match="eq",
           repro="MODEL_TURN_ERROR=模型响应超时，澄清答复不得只发裸问句"),
+        C("p1_clarify_authority_model",
+          "P1 黄金：澄清权归模型，低风险意图缺槽不再被工程强制反问",
+          "persona=continue profile=continue leave=clarify model_clarify=clarify ok=true",
+          _p1_clarify_authority_model, match="eq",
+          repro="工程见 chitchat/person_profile 没填槽位就硬判缺槽并强制澄清，"
+                "「陈潘这个人你觉得怎么样」被反问「请补充：具体人名」"),
+        C("p2_capability_registry_equivalence",
+          "P2 黄金：能力注册表与重构前的 6 张表逐项一致（合表不改行为）",
+          "caps=32 tools=32 routes=11 problems=0 [] ok=true",
+          _p2_capability_registry_equivalence, match="eq",
+          repro="新增能力要同时改 6 张表（路由/工具/快路径/门禁/覆盖/handler），"
+                "各维护一半必然漂移"),
+        C("p2_capability_direct_output",
+          "P2 续黄金：模型可直接输出能力，未登记能力必须丢弃，标签退为观测",
+          "problems=0 [] ok=true",
+          _p2_capability_direct_output, match="eq",
+          repro="意图标签同时承担「选能力」与「语义分类」两件事，"
+                "模型想表达「用哪个能力」时只能猜标签，且没有地方记录分歧"),
+        C("p3_fast_path_gate_owns_judgement",
+          "P3 黄金：快路径「要不要执行」只在门禁裁决，handler 只负责怎么执行",
+          "mismatch=0 [] dirty=0 [] wired=9/9 ok=true",
+          _p3_fast_path_gate_owns_judgement, match="eq",
+          repro="每条 handler 内部都自带一份正则/槽位二次裁决，"
+                "同一个判断散落多处，改一处漏一处"),
+        C("p4_trace_intent_never_empty",
+          "P4 黄金：准入阶段结束的回合也必须留下可解释的 intent 标签",
+          "exit_intent=exit:proxy:on source=stage_exit kept=chitchat kept_source=llm ok=true",
+          _p4_trace_intent_never_empty, match="eq",
+          repro="13.4% 的 request_traces.intent 为空：准入阶段的确定性出口"
+                "（禅道/MR/代聊/打卡/拒答）从不进意图阶段，事后无法解释"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "
@@ -4428,7 +4971,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=7477 compact=True sparse_schema=True no_ignored=True "
+          "chars=7626 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

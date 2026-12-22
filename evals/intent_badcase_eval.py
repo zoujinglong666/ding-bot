@@ -39,8 +39,14 @@ def main() -> int:
         total += 1
     for intent, counts in sorted(by_intent.items()):
         print(f"[INTENT] {intent}: {counts['total'] - counts['failed']}/{counts['total']}")
-    for intent, definition in sorted(INTENT_DEFINITIONS.items()):
-        assert definition["positive_examples"] and definition["negative_examples"], intent
+    # 每个能力都必须有提示词正例（提示词示例表是唯一示例来源）；
+    # 声明了契约反例的能力必须两例齐全（反例是契约语义的一部分）。
+    from app.agent_core.capabilities import CAPABILITIES
+    from app.agent_core.intent_exemplars import INTENT_EXEMPLARS
+    for intent, cap in sorted(CAPABILITIES.items()):
+        assert INTENT_EXEMPLARS.get(intent), f"能力 {intent} 缺少提示词正例"
+        if cap.negative_examples:
+            assert len(cap.negative_examples) >= 2, f"能力 {intent} 反例不足两条"
     print(f"[SUMMARY] contract={INTENT_CONTRACT_VERSION} total={total} failed={failed}")
     return 1 if failed else 0
 

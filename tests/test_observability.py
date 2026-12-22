@@ -19,7 +19,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -252,6 +252,54 @@ class TestStageObservation(unittest.TestCase):
         self.assertEqual(len(completed), 1)
         self.assertEqual(completed[0].get("stages"),
                          {"admission": 3, "plan": 17})
+
+
+class TestTraceIntentCoverage(unittest.TestCase):
+    """P4（2026-12-22）：任何结束回合的阶段出口都必须留下可解释的 intent。
+
+    取证：request_traces.intent 有 13.4% 为空，真实根因是准入阶段的确定性出口
+    （禅道/MR/代聊/打卡/隐私拒答/写确认）——这些回合不进意图阶段，从没有过意图。
+    """
+
+    def _ctx(self, question: str = "开启代聊"):
+        return rb._TurnState(
+            evt={"conversation_id": "cid-p4", "sender": "张三",
+                 "sender_open_dingtalk_id": "oid-1"},
+            question=question, chat_id="cid-p4", is_dm=False, sender="张三",
+            sender_id="oid-1", admin=False, media_only=False, raw_text=question,
+            deadline=time.monotonic() + 60)
+
+    def test_admission_exit_records_exit_intent(self):
+        ctx = self._ctx()
+        data: dict = {}
+        token = rb.TRACE_DATA.set(data)
+        try:
+            with patch.object(rb, "send_reply", AsyncMock(return_value=True)), \
+                    patch.object(rb, "is_group_allowed", MagicMock(return_value=True)), \
+                    patch.object(rb, "record_history"):
+                decision = asyncio.run(rb._run_stage(
+                    "admission", rb._stage_admission, ctx))
+        finally:
+            rb.TRACE_DATA.reset(token)
+        self.assertTrue(decision.done)
+        self.assertTrue(str(data.get("intent") or "").startswith("exit:"))
+        self.assertEqual(data.get("intent_source"), "stage_exit")
+
+    def test_model_intent_is_never_overwritten(self):
+        from app.agent_core.pipeline.decision import Decision
+
+        ctx = self._ctx()
+        data: dict = {"intent": "chitchat", "intent_source": "llm"}
+        token = rb.TRACE_DATA.set(data)
+        try:
+            async def _stop_stage(_ctx):
+                return Decision("stop", tag="SHOULD-NOT-OVERWRITE")
+
+            asyncio.run(rb._run_stage("admission", _stop_stage, ctx))
+        finally:
+            rb.TRACE_DATA.reset(token)
+        self.assertEqual(data.get("intent"), "chitchat")
+        self.assertEqual(data.get("intent_source"), "llm")
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.tools import chat_analytics_tools  # noqa: E402
-from app.runtime import pipeline_service  # noqa: E402
+from app.agent_core import fast_path_guards  # noqa: E402
 from app.runtime import reply_bot  # noqa: E402
 from app.agent_core.content_semantics import analyze_content  # noqa: E402
 
@@ -24,18 +24,18 @@ class BuildLogSemanticsTest(unittest.TestCase):
     def test_paraphrase_is_recognized(self) -> None:
         for q in ("这次流水线为什么挂了", "部署失败了帮我排一下原因",
                   "打包挂在哪一步了", "把控制台输出贴一下"):
-            self.assertTrue(pipeline_service._is_log_question(q), q)
+            self.assertTrue(fast_path_guards.is_log_question(q), q)
 
     def test_trigger_and_unrelated_are_not_log(self) -> None:
         for q in ("构建 dev", "帮我找一下文档", "今天谁发言最多"):
-            self.assertFalse(pipeline_service._is_log_question(q), q)
+            self.assertFalse(fast_path_guards.is_log_question(q), q)
 
     def test_structured_intent_wins(self) -> None:
         # 模型明确说是构建排障，就不再让措辞左右判断。
-        self.assertTrue(pipeline_service._is_log_question(
+        self.assertTrue(fast_path_guards.is_log_question(
             "构建 dev", {"intent": "build_troubleshoot"}))
         # 模型明确说不是构建域，也不抢答成日志。
-        self.assertFalse(pipeline_service._is_log_question(
+        self.assertFalse(fast_path_guards.is_log_question(
             "看一下构建日志", {"intent": "knowledge"}))
 
 
@@ -88,7 +88,7 @@ class NoLegacyWordListTest(unittest.TestCase):
     """旧词表必须删除，避免下次又被拿来当唯一判据。"""
 
     def test_legacy_regex_removed(self) -> None:
-        self.assertFalse(hasattr(pipeline_service, "JENKINS_LOG_CUE_RE"))
+        self.assertFalse(hasattr(fast_path_guards, "JENKINS_LOG_CUE_RE"))
         self.assertFalse(hasattr(reply_bot, "_NEGATIVE_ANSWER_RE"))
         self.assertFalse(hasattr(chat_analytics_tools, "_NAME_HINT_RE"))
 

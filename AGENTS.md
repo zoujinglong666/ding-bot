@@ -145,7 +145,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 主链编排（**只做**取事件→走阶段→发结果） | `reply_bot.py` `_handle_event_impl`（约 31 行 / ≤5 个 if） |
 | 六阶段裁决（准入/意图/计划/覆盖/发送/降级） | `reply_bot._stage_admission` / `_stage_intent` / `_stage_plan` / `_stage_coverage` / `_stage_compose`；纯裁决见 `app/agent_core/pipeline/`（`decision.py` / `admission.py` / `plan.py` / `degrade.py`），说明见 `docs/PIPELINE.md` |
 | 请求包装/trace | `reply_bot.handle_event` |
-| 快路径门禁 | `app/agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny） |
+| 快路径门禁 | `app/agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny）；每条快路径的准入条件（槽位/固定命令/问法形态）挂在 `FastPathSpec.guard`，实现见 `app/agent_core/fast_path_guards.py`（**唯一调用点是门禁本身**，handler 不许再自带正则/槽位二次裁决） |
+| 能力注册表（2026-12-22） | `app/agent_core/capabilities.py` `CAPABILITIES`：一个能力 = 工具 + 确定性 route + 可靠性元数据（risk/必填槽位/覆盖/快路径）；`INTENT_ROUTES`/`INTENT_TOOLS`/`FAST_PATHS.intents`/`INTENT_DEFINITIONS`/`ANSWER_COMPLETE_INTENTS` 都是它的派生视图；新增能力只改这一处 |
 | 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
@@ -312,6 +313,38 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
            stats/last_recall_stats 与 MemoryRouter 的 memory.recall 事件记录 latency_ms；缺 FTS5 回退 Python BM25；
            embedding 低于 MEMORY_SEMANTIC_MIN 不召回；黄金用例 memory_hybrid_recall_p0 / memory_temporal_recency_p0）
   已收敛：证据块 → compose 前由 tool_evidence 唯一裁决（compose_turn.polish），出站层不再正则截断
+  已收敛（2026-12-22）：澄清权归还模型 → app/agent_core/intent_contract.py
+          「缺槽 ⇒ 澄清」收窄为仅安全关键意图（写操作/导出/发送，risk=high/medium 且有必填槽位）；
+          低风险意图（chitchat/person_profile/leave_query 等）不再由工程硬判缺槽，
+          澄清只由模型 need_clarify / mode 决定（docs/ARCHITECTURE_REVIEW.md 病灶 A）。
+          边界口径：答错会不会造成事实造假/隐私/越权/资损？会＝确定性层，不会＝语义层。
+          黄金用例 p1_clarify_authority_model；契约测试与属性测试按新边界重界定（经用户同意）
+  已收敛（2026-12-22）：能力注册表 → app/agent_core/capabilities.py
+          新增一个能力只登记一处（工具/route/risk/必填槽位/覆盖/快路径），
+          INTENT_ROUTES / INTENT_TOOLS / FAST_PATHS.intents / INTENT_DEFINITIONS /
+          ANSWER_COMPLETE_INTENTS / _FAST_PATH_INTENTS 全部降级为派生视图；
+          启动期 validate_registries 断言「注册表↔提示词示例表↔工具注册表↔handler 注册表」四表一致；
+          说明与正例统一来自 intent_exemplars，不再各留一份。
+          黄金用例 p2_capability_registry_equivalence（冻结重构前取值逐项比对）
+  已收敛（2026-12-22）：回合出口可观测 → reply_bot._trace_exit_intent
+          回合在意图阶段之前结束（准入阶段的确定性命令/拒答/写确认）时，
+          用阶段裁决 tag / 内容语义 command 补一个 exit: 前缀的 intent 标签；
+          模型给出的意图永远优先不会被覆盖；trace.intent_source 记录来源。
+          黄金用例 p4_trace_intent_never_empty + pytest TestTraceIntentCoverage
+  已收敛（2026-12-22）：快路径只执行、不裁决 → app/agent_core/fast_path_guards.py
+          每条快路径的「要不要执行」（槽位/构建命令/问法形态/群主 target/产品链接关键词）
+          全部从 handler 搬到 FastPathSpec.guard，唯一调用点是 fast_path.model_allows_fast_path；
+          handler 只负责怎么执行（取哪条分支、查哪个职务、按哪个时间口径统计）。
+          pipeline_log 拆成 pipeline_log / pipeline_status 两条门禁；
+          引用块口径 strip_quoted/ask_text 上移到 app/agent_core/common/text.py。
+          黄金用例 p3_fast_path_gate_owns_judgement（等价性 + 收敛性 + 唯一调用点）
+  已落地（2026-12-22）：模型可直接输出能力（P2 续·双写期）
+          提示词输出 schema 增加 capability 字段 + 规则 20；capabilities.resolve_capability
+          是「模型点名的能力能否进入路由」的唯一裁决点（未登记能力丢弃并记冲突）；
+          已登记能力以能力为准路由，模型原意图标签退为观测（intent_raw）；
+          影子日志 [INTENT-SHADOW] 增加 cap/cap_mismatch/cap_conflict，trace 与 turn.completed 同步。
+          待办：影子数据达标后从提示词删掉 32 个 tag 枚举（需要真实流量样本）。
+          黄金用例 p2_capability_direct_output
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

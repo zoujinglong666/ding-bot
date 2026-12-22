@@ -13,14 +13,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.agent_core.casual_chat import (
-    CASUAL_MODES, CASUAL_MODE_PERSONA, as_slots_dict,
-    detect_casual_mode, persona_target, persona_target_is_group,
-)
+from app.agent_core import capabilities
+from app.agent_core.casual_chat import CASUAL_MODES, as_slots_dict, detect_casual_mode
+from app.agent_core.capabilities import MODES, definitions_view
+from app.agent_core.intent_exemplars import INTENT_EXEMPLARS, INTENT_HINTS
 
-INTENT_CONTRACT_VERSION = "2026-12-08.1"
+INTENT_CONTRACT_VERSION = "2026-12-22.2"
 
-MODES = {"answer", "execute", "clarify", "confirm", "reject"}
+# MODES 来自能力注册表（与 capabilities.MODES 同一个对象，避免两处枚举漂移）。
 NEXT_ACTION_TO_MODE = {
     "commit": "execute",
     "probe_data": "execute",
@@ -31,69 +31,39 @@ NEXT_ACTION_TO_MODE = {
 }
 
 INTENT_DEFINITIONS: dict[str, dict[str, Any]] = {
-    "leave_query": {
-        "description": "查询已有请假/审批记录，不创建新请假",
-        "positive_examples": ["查看我的请假", "我的请假进度", "查一下请假记录"],
-        "negative_examples": ["我要请假", "明天请一天病假", "帮我提交调休"],
-        "required_slots": [],
-        "allowed_modes": {"answer", "execute"},
-        "risk": "low",
-        "priority": True,
-    },
-    "leave_create": {
-        "description": "发起新的请假申请，必须经过确认才能提交",
-        "positive_examples": ["我要请假", "明天请一天病假", "帮我提交调休"],
-        "negative_examples": ["查看我的请假", "我的请假进度", "请假流程是什么"],
-        "required_slots": ["leave_type", "start", "end"],
-        "allowed_modes": {"clarify", "execute", "confirm"},
-        "risk": "high",
-        "priority": True,
-    },
-    "chitchat": {
-        "description": "闲聊域：寒暄、情绪、吐槽调侃、基于群聊的人物画像",
-        "positive_examples": [
-            "吐槽一下陈潘", "调侃张三", "今天真累",
-            "根据聊天记录分析陈潘的性格画像", "说说张三的沟通风格",
-        ],
-        "negative_examples": ["查一下陈潘的职位", "陈潘是哪个部门的"],
-        "required_slots": [],
-        "allowed_modes": {"answer", "execute"},
-        "risk": "low",
-        "priority": True,
-    },
-    "work_chat_export": {
-        "description": "管理员按指定人和时间范围导出工作相关聊天记录",
-        "positive_examples": [
-            "导出 2026-12-01 18:30 以后张三的工作聊天记录",
-            "列出工作日 18:30 以后我和李四的工作消息",
-        ],
-        "negative_examples": ["今天谁发言最多", "查一下张三的职位"],
-        "required_slots": ["person", "start", "end"],
-        "allowed_modes": {"answer", "execute"},
-        "risk": "medium",
-        "priority": False,
-    },
-    "document_send": {
-        "description": "查找文档并将链接交付到当前会话，区别于只搜索不发送",
-        "positive_examples": ["找利益申报文件发群里", "把社保文档发到本群"],
-        "negative_examples": ["社保文档在哪", "有没有利益申报文件"],
-        "required_slots": ["doc", "target"],
-        "allowed_modes": {"clarify", "execute", "answer"},
-        "risk": "medium",
-        "priority": True,
-    },
-    "person_profile": {
-        "description": "查询通讯录中的人员档案字段",
-        "positive_examples": ["陈潘是谁", "查一下张三的职位"],
-        "negative_examples": ["根据聊天记录分析性格", "吐槽陈潘"],
-        "required_slots": ["target_ref"],
-        "allowed_modes": {"clarify", "execute", "answer"},
-        "risk": "low",
-        "priority": False,
-    },
+    # 行为元数据来自能力注册表（唯一声明处），
+    # 说明与正例来自提示词示例表（唯一示例来源），两处不再各留一份。
+    name: {
+        **meta,
+        "description": INTENT_HINTS.get(name, ""),
+        "positive_examples": list(INTENT_EXEMPLARS.get(name, ())),
+    }
+    for name, meta in definitions_view().items()
 }
 
 GATED_INTENTS = {k for k, v in INTENT_DEFINITIONS.items() if v.get("priority")}
+
+# ── 语义层 / 确定性层的分界线（2026-12-22，P1）──────────────────────────
+# 判定口径见 docs/ARCHITECTURE_REVIEW.md §3：
+#   这件事答错会不会造成「事实造假 / 隐私 / 越权 / 资损」？
+#     会 → 归确定性层：工程守住必填槽位，缺了就澄清（写操作、导出、发送）。
+#     不会 → 归语义层：由模型的 need_clarify / mode 决定，工程不许用规则再猜一次。
+# 反例（2026-12-22）：工程见 chitchat / person_profile 没填 target_ref 就硬判缺槽，
+# 于是「陈潘这个人你觉得怎么样 给他打分」被反问「请补充：具体人名」——
+# 模型其实已经理解，工程又用一条更差的规则重判一次并覆盖它（病灶 A）。
+# 判定实现在 app.agent_core.capabilities（能力注册表），这里只是契约层的读取口。
+SAFETY_CRITICAL_RISKS = frozenset({"high", "medium"})
+
+
+def safety_critical_intent(intent: str) -> bool:
+    """该意图的必填槽位是否由工程强制校验（确定性层唯一裁决点）。
+
+    true  → infer_missing_slots 会判缺槽，decide_gate 会因此强制澄清。
+    false → 缺槽与要不要反问一律归模型；工程只在模型明确要澄清时才澄清。
+    """
+    return capabilities.safety_critical(intent)
+
+
 ROUTE_ALIASES = {
     "leave_query": "action",
     "leave_create": "action",
@@ -103,7 +73,6 @@ ROUTE_ALIASES = {
 _SLOT_HINTS = {
     "target": (r"(发到|发本群|群里|本群|这里)",),
     "doc": (r"(文档|文件|手册|制度|表格|附件)",),
-    "target_ref": (r"(陈潘|张三|李四|邹京龙|[一-龥]{2,4})",),
     "leave_type": (r"(病假|事假|调休|年假)",),
     "start": (r"(明天|今天|后天|\d{4}-\d{2}-\d{2}|\d{1,2}月\d{1,2}日)",),
     "end": (r"(到|至|→)\s*\S+",),
@@ -143,16 +112,23 @@ def normalize_mode(result: dict[str, Any]) -> str:
 
 def infer_missing_slots(intent: str, slots: dict[str, Any] | None,
                         question: str = "") -> list[str]:
-    """按意图定义推断缺失槽位；模型没报也要由工程做最小校验。"""
+    """按意图定义推断缺失槽位；只有安全关键意图才由工程做强制校验。
+
+    2026-12-22（P1，docs/ARCHITECTURE_REVIEW.md 病灶 A）：
+    低风险意图（chitchat / person_profile / leave_query 等）不再硬判缺槽。
+    模型没把槽位写进结构化输出，不等于用户没说；模型也没要求澄清时，
+    工程不许替它反问——那会用一条更差的规则覆盖模型已经正确的理解。
+    写操作 / 隐私导出 / 发送类意图仍然由工程守住必填槽位（确定性层）。
+    """
+    if not safety_critical_intent(intent):
+        return []
     definition = INTENT_DEFINITIONS.get(intent) or {}
     slots = as_slots_dict(slots)
     q = str(question or "")
     missing: list[str] = []
-    # 2026-12-08：闲聊域的“人物画像”子模式需要具体人名，但吐槽/寒暄不需要。
-    # 原因：把所有 chitchat 都要求人名会让「今天好累」也被追问。
-    if intent == "chitchat" and detect_casual_mode(q, slots) == CASUAL_MODE_PERSONA:
-        if not persona_target(q, slots) and not persona_target_is_group(q, slots):
-            missing.append("target_ref")
+    # 2026-12-22（P1）：原先这里还有一条「chitchat+画像 ⇒ 缺 target_ref」的硬判，
+    # 它已被上面的安全关键边界接管（chitchat 属低风险 → 工程不再猜语义），
+    # 因此删除，避免同一个判断在两处并存。画像缺人名由 handler 层如实让位。
     for slot in definition.get("required_slots") or []:
         value = slots.get(slot)
         aliases = [slot]
@@ -260,7 +236,10 @@ def decide_gate(result: dict[str, Any], risk: str = "") -> str:
         return "reject"
     if mode not in definition.get("allowed_modes", MODES):
         return "clarify"
-    if data.get("missingSlots"):
+    # 工程判出的缺槽只在安全关键意图上强制澄清（写操作/导出/发送）；
+    # 其余意图的澄清权归模型：模型 need_clarify / mode=clarify 才澄清，
+    # 工程不许用「我猜你缺槽位」覆盖模型已经给出的理解（2026-12-22 P1）。
+    if data.get("missingSlots") and safety_critical_intent(intent):
         return "clarify"
     if mode == "clarify":
         return "clarify"
@@ -279,9 +258,20 @@ def route_intent(intent: str) -> str:
 
 
 def shadow_line(result: dict[str, Any], gate: str) -> str:
-    """影子日志：只记录不执行，便于灰度观察模型与规则差异。"""
+    """影子日志：只记录不执行，便于灰度观察模型与规则差异。
+
+    P2 续：额外记录能力直出的观测值——
+    · cap：要用的能力（空 = 模型没给能力，仍走意图标签）；
+    · cap_mismatch：能力覆盖了意图标签（1 = 两条裁决不一致，需人工看）；
+    · cap_conflict：被丢弃的未登记能力。
+    这三个字段是「能不能从提示词里删掉意图标签枚举」的判断依据。
+    """
     data = result or {}
+    cap = str(data.get("capability") or "")
+    mismatch = "1" if data.get("intent_raw") else "0"
+    conflict = str(data.get("capability_conflict") or "")
     return (f"[INTENT-SHADOW] intent={data.get('intent') or ''} "
+            f"cap={cap or '-'} cap_mismatch={mismatch} cap_conflict={conflict or '-'} "
             f"mode={data.get('mode') or normalize_mode(data)} "
             f"missing={','.join(data.get('missingSlots') or []) or '-'} "
             f"gate={gate} version={data.get('contractVersion') or INTENT_CONTRACT_VERSION}")

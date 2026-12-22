@@ -74,28 +74,43 @@ class TestAdmission(unittest.TestCase):
 
 
 class TestPlanEligibility(unittest.TestCase):
+    """快路径准入：门禁同时裁决「来源/意图/范围」与「这条快路径的执行条件」。
+
+    P3 起门禁还带 guard（app.agent_core.fast_path_guards）：统计类快路径需要
+    结构化槽位，构建类快路径需要明确的构建命令。因此用例里的意图决策
+    带上真实链路里本来就有的 slots。
+    """
+
     def test_trusted_intent_allows_declared_fast_path(self) -> None:
-        intent = {"intent": "redpacket", "source": "llm"}
+        intent = {"intent": "redpacket", "source": "llm", "slots": {"time": "今天"}}
         names = plan.eligible_fast_paths(intent, "group", "谁发过红包")
         self.assertIn("redpacket", names)
 
     def test_untrusted_source_denies_without_pattern(self) -> None:
-        intent = {"intent": "redpacket", "source": "rule-fallback"}
+        intent = {"intent": "redpacket", "source": "rule-fallback",
+                  "slots": {"time": "今天"}}
         names = plan.eligible_fast_paths(intent, "group", "今天天气不错")
         self.assertNotIn("redpacket", names)
 
     def test_untrusted_source_allowed_by_pattern(self) -> None:
-        intent = {"intent": "redpacket", "source": "rule-fallback"}
+        intent = {"intent": "redpacket", "source": "rule-fallback",
+                  "slots": {"time": "今天"}}
         names = plan.eligible_fast_paths(intent, "group", "谁发过红包")
         self.assertIn("redpacket", names)
 
+    def test_missing_slots_blocks_statistic_fast_path(self) -> None:
+        """没有时间槽位就不猜口径（门禁裁决，handler 不再自己判）。"""
+        intent = {"intent": "redpacket", "source": "llm", "slots": {}}
+        names = plan.eligible_fast_paths(intent, "group", "谁发过红包")
+        self.assertNotIn("redpacket", names)
+
     def test_unspoken_is_disabled(self) -> None:
-        intent = {"intent": "unspoken", "source": "llm"}
+        intent = {"intent": "unspoken", "source": "llm", "slots": {"time": "今天"}}
         self.assertNotIn("unspoken", plan.eligible_fast_paths(intent, "group", "谁没发言"))
 
     def test_order_is_stable(self) -> None:
-        intent = {"intent": "general", "source": "rule-fallback"}
-        names = plan.eligible_fast_paths(intent, "org", "触发一次构建")
+        intent = {"intent": "general", "source": "rule-fallback", "slots": {}}
+        names = plan.eligible_fast_paths(intent, "org", "帮我构建一下")
         self.assertIn("build", names)
         self.assertEqual(list(names), [n for n in plan.FAST_PATH_ORDER if n in names])
 

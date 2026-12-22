@@ -319,13 +319,10 @@ async def _resolve_dm_name(name: str, ctx: dict) -> str:
     return n
 
 
-async def maybe_answer_group_owner(chat_id: str, question: str,
-                                   slots: dict | None = None) -> str | None:
+async def maybe_answer_group_owner(chat_id: str, question: str) -> str | None:
     """「群主是谁/叫什么」直接用群信息回答，避免意图层当成歧义反复澄清。
-    命中由 LLM 意图决定：person_profile + target=群主 才执行，不再用正则猜。"""
-    slots = slots or {}
-    if str(slots.get("target") or slots.get("target_ref") or "").strip() != "群主":
-        return None
+    是否命中由门禁裁决（app.agent_core.fast_path_guards.guard_group_owner：
+    slots.target 必须是「群主」）；本函数只负责怎么查。"""
     owner = await _group_owner_name(str(chat_id or ""))
     if not owner:
         return None

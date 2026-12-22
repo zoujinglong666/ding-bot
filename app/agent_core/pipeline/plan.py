@@ -11,11 +11,15 @@ from app.agent_core.fast_path import model_allows_fast_path
 
 # 顺序即优先级，与主链原有的排列保持一致：
 # 精确的链接/群主查询在前，构建与统计类在后。
+# pipeline_log 与 pipeline_status 是两条独立的只读查询：
+# 「看构建日志」和「构建现在什么状态」是两种问题形态，
+# 各自一条门禁，不在一条快路径内部再判「到底是哪一种」。
 FAST_PATH_ORDER: tuple[str, ...] = (
     "product_link",
     "group_owner",
     "unspoken",
     "pipeline_log",
+    "pipeline_status",
     "build",
     "redpacket",
     "whole_org",

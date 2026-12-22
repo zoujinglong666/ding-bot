@@ -566,6 +566,26 @@
       ],
       "expect_abstain": false,
       "why": "群体画像提示词只会输出 traits（群体特征），用户要求逐人评价时答成整体氛围观察（t3ce5652c），没有任何一个人被单独汇总。修法：输出形态由请求决定，逐人 → people 每人一条+逐字证据+missing 如实呈现；整体 → traits 行为不变。"
+    },
+    {
+      "id": "persona_name_clarify_hijack_20261222",
+      "q": "陈潘这个人你觉得怎么样 给他打个分",
+      "trace": "",
+      "tags": [
+        "clarify",
+        "chitchat",
+        "person_profile"
+      ],
+      "must_facts": [],
+      "must_not": [
+        "请补充：具体人名",
+        "请补充具体人名",
+        "请补充具体姓名",
+        "请补充:具体人名"
+      ],
+      "must_cover": [],
+      "expect_abstain": false,
+      "why": "工程见 chitchat/person_profile 没把槽位写进结构化输出就硬判「缺 target_ref」，门禁据此强制澄清，把「陈潘这个人你觉得怎么样 给他打个分」反问成「请补充：具体人名」——模型其实已经理解，工程又用一条更差的规则重判一次并覆盖它。澄清权归还模型后（docs/ARCHITECTURE_REVIEW.md 病灶 A / P1），这条问法不许再被工程反问人名；工程只对写操作/导出/发送守住必填槽位。"
     }
   ]
 }

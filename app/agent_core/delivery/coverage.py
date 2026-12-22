@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from typing import Callable
 
+from app.agent_core.capabilities import enforced_coverage_capabilities
+
 # 并列连词 / 分号 / 句号 / 换行，以及「中文前的空格」。
 # 空格必须在切分范围内：用户常写成「产品经理有哪几个 按姓氏写首歌」，
 # 只认连词会把整句当成一个诉求，后半句直接丢失。
@@ -82,10 +84,10 @@ def missing_sub_questions(
     return out
 
 
-# 覆盖补答只对「槽位驱动的事实型意图」重新取数；其余意图不重查。
-# 唯一归属在 coverage.py，render 与 reply_bot 都只读它，避免两处白名单漂移。
-ENFORCEABLE_INTENTS = frozenset(
-    {"dept_members", "role_members", "executives", "contact_info", "document_qa"})
+# 覆盖补答只对「槽位驱动的事实型能力」重新取数；其余不重查。
+# 唯一归属在能力注册表（app.agent_core.capabilities），render 与 reply_bot 都只读它，
+# 避免两处白名单漂移（2026-12-22 P2：由 capabilities.enforced_coverage_capabilities() 派生）。
+ENFORCEABLE_INTENTS = enforced_coverage_capabilities()
 
 
 def resolve_gap_items(

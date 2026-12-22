@@ -53,9 +53,9 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from app.intent import agent_intent
 from app.runtime import reply_bot
 from app.agent_core import casual_chat
-from app.agent_core.intent_contract import (
+from app.agent_core.intent_contract import (  # noqa: E402
     INTENT_DEFINITIONS, MODES, ROUTE_ALIASES, apply_intent_contract, decide_gate,
-    infer_missing_slots, normalize_mode, route_intent,
+    infer_missing_slots, normalize_mode, route_intent, safety_critical_intent,
 )
 from app.agent_core.intent_exemplars import INTENT_EXEMPLARS, INTENT_HINTS
 
@@ -274,16 +274,33 @@ def test_exemplar_hints_tools_keyset_is_registered():
        missing=st.lists(_ZH_SHORT, max_size=2))
 @_SETTINGS
 def test_gate_is_total_and_monotonic(intent, mode, confidence, missing):
+    """门禁全域性 + 分层单调性（2026-12-22 P1 重新界定）。
+
+    新边界（docs/ARCHITECTURE_REVIEW.md §3）：
+    - 安全关键意图（写操作/导出/发送）：缺槽 ⇒ 必须澄清；
+    - 低风险意图：缺槽不得改变门禁结论，澄清权归模型（need_clarify / mode=clarify）；
+    - 模型自己要求澄清时，澄清必须照常发生。
+    """
     gate = decide_gate({"intent": intent, "mode": mode,
                         "confidence": confidence, "missingSlots": missing})
+    gate_without = decide_gate({"intent": intent, "mode": mode,
+                                "confidence": confidence, "missingSlots": []})
     assert gate in {"continue", "clarify", "confirm", "reject"}
     if mode == "reject":
         assert gate == "reject"
         return
-    if missing:
-        assert gate == "clarify", (intent, mode, missing)
-        return
+    if safety_critical_intent(intent):
+        # 确定性层：必填槽位缺了就必须澄清（拒绝优先于澄清）。
+        if missing:
+            assert gate == "clarify", (intent, mode, missing)
+            return
+    else:
+        # 语义层：缺槽是工程不该管的事，门禁结论必须与「没有缺槽」时一致。
+        assert gate == gate_without, (intent, mode, missing)
     allowed = (INTENT_DEFINITIONS.get(intent) or {}).get("allowed_modes", MODES)
+    if mode == "clarify":
+        # 模型的澄清决定必须被执行，不能被工程改写。
+        assert gate == "clarify", (intent, mode)
     if mode not in allowed:
         assert gate == "clarify", (intent, mode)
     if intent in {"chitchat", "general"} and mode == "answer":

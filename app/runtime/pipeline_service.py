@@ -8,10 +8,9 @@ import random
 import re
 import time
 import urllib.parse
-from app.intent.agent_intent import (
-    _ask_text,
-)
-from app.agent_core.semantic_labels import classify
+# 构建/日志/状态的判据住在门禁层（app.agent_core.fast_path_guards）：
+# 「要不要执行」只有门禁裁决，本模块只负责怎么执行。
+from app.agent_core.fast_path_guards import JENKINS_BUILD_URL_RE
 from app.agent_core.turn import say
 from app.runtime import message_delivery
 from app.flows.commit_review import review_commit
@@ -259,48 +258,13 @@ def _save_build_state(**updates) -> None:
         os.replace(tmp, BUILD_STATE_FILE)
     except OSError as e:
         print(f"[JENKINS] 构建状态写入失败: {e}")
-# 支持「构建」以及「帮我构建一下」「构建测试环境」「重新构建」等直接命令
-BUILD_REQUEST_RE = re.compile(
-    r"^\s*(?:(?:请|麻烦|帮我|帮忙|给我|再|直接)\s*)*"
-    r"(?:自动构建|触发构建|开始构建|去构建|跑构建|重新构建|构建|build)"
-    r"\s*(?:一下|下|一次|吧|呢|测试环境|test)?\s*[!！。.\s]*$", re.I)
+# 构建请求的识别与解析（BUILD_REQUEST_RE / BRANCH_BUILD_RE / DEV_BUILD_RE、
+# _is_build_request / requested_build_branches）已迁到
+# app.agent_core.fast_path_guards：门禁要用它判断「是不是构建命令」，
+# 工具层复用同一份解析，不允许再写第二份构建正则。
 
-
-def _is_build_request(text: str) -> bool:
-    # 引用回复会被拼成「[引用消息] 原文...\n构建」多行文本，
-    # 只看最后一行，否则整段匹配必然失败，退化到 LLM 规划后误调 search_web
-    return bool(BUILD_REQUEST_RE.match(_ask_text(text)))
-
-
-BRANCH_BUILD_RE = re.compile(
-    r"^(?:请|麻烦|帮我|帮忙|给我)?\s*([A-Za-z0-9_./-]+)\s*>\s*([A-Za-z0-9_./-]+)"
-    r"\s*(?:构建|build)?\s*[!！。.]?$", re.I)
-DEV_BUILD_RE = re.compile(r"^(?:请|麻烦|帮我|帮忙)?\s*dev\s*(?:构建|build)\s*[!！。.]?$", re.I)
-
-
-def requested_build_branches(question: str) -> tuple[str, str] | None:
-    ask = _ask_text(question)
-    match = BRANCH_BUILD_RE.fullmatch(ask)
-    if match:
-        return match.group(1), match.group(2)
-    if DEV_BUILD_RE.fullmatch(ask):
-        return "", "dev"
-    return None
-
-
-# 「test 环境现在什么状态」「构建跑得怎么样」：直接用 Jenkins 状态回答
-ENV_STATUS_RE = re.compile(
-    r"(?:test|测试|测试服)\s*(?:环境|服务器|站点|服)?\s*(?:现在|当前|目前)?\s*"
-    r"(?:什么|啥|怎么样|如何)?\s*(?:状态|情况|正常吗|能用吗|可用吗|挂了没|起来了吗)", re.I)
-PIPELINE_STATUS_RE = re.compile(
-    r"(?:构建|流水线|部署|jenkins)\s*(?:状态|进度|结果|成功了吗|失败了吗|跑到哪|怎么样了)"
-    r"|(?:是)?谁\s*(?:构建|触发|跑的|发起的)", re.I)
-
-
-def _is_status_question(text: str) -> bool:
-    ask = _ask_text(text)
-    return bool(ask and (ENV_STATUS_RE.search(ask) or PIPELINE_STATUS_RE.search(ask)))
-
+# 「test 环境现在什么状态」「构建跑得怎么样」与「看下构建日志」的判据
+# 同样在门禁层（guard_pipeline_status / guard_pipeline_log）。
 
 async def _jenkins_build_cause(build_url: str) -> str:
     """读取某次构建的触发人（Jenkins causes）"""
@@ -318,48 +282,22 @@ async def _jenkins_build_cause(build_url: str) -> str:
     return ""
 
 
-JENKINS_BUILD_URL_RE = re.compile(
-    r"https?://[^\s]*?/job/[^/\s]+/\d+/?(?:console/?)?", re.I)
-# 构建排障：模型已给出 build_troubleshoot/jenkins_log 时直接采信；
-# 只有在模型只给 action/general 时，才用示例语义相似度兜底。
-# 不再枚举「日志/控制台/报错/为什么失败」——换种说法就漏，是典型假智能。
-_BUILD_LOG_INTENTS = frozenset({"build_troubleshoot", "jenkins_log"})
-
-
-def _is_log_question(question: str, intent: dict | None = None) -> bool:
-    data = intent if isinstance(intent, dict) else {}
-    name = str(data.get("intent") or "").strip()
-    slots = data.get("slots") if isinstance(data.get("slots"), dict) else {}
-    if name == "build" and str(slots.get("action") or "").strip().lower() == "log":
-        return True
-    if name in _BUILD_LOG_INTENTS:
-        return True
-    if name and name not in ("action", "general", "build"):
-        return False
-    # 阈值 0.62：短应答句（「确认」「执行」「确定」）在 0.55~0.61 区间会擦到
-    # build_log 的 yes 示例，于是把最近一次构建的整段控制台日志当成答案发出去
-    # （2026-12-15 私聊事故：「确认」→ Jenkins #2951 日志）。真正的日志问法
-    # （「看下构建日志」「昨天那次构建怎么挂的」）都在 0.65 以上。
-    return classify(_ask_text(question), "build_log", min_score=0.62,
-                    default="no").label == "yes"
-
-
-async def maybe_answer_pipeline_log(question: str,
-                                    intent: dict | None = None) -> str | None:
-    """贴 Jenkins 链接或问「为什么失败/看下日志」：确定性读取控制台日志，避免模型编造"""
+async def maybe_answer_pipeline_log(question: str) -> str | None:
+    """读 Jenkins 控制台日志，避免模型编造。
+    是否命中由门禁裁决（guard_pipeline_log：贴了链接或在问日志）；
+    本函数只负责怎么读。"""
     if not JENKINS_ENABLED:
         return None
     m = JENKINS_BUILD_URL_RE.search(question or "")
-    if not m and not _is_log_question(question, intent):
-        return None
     ref = m.group(0) if m else ""
     print(f"[JENKINS] 读取控制台日志: {ref or '最近一次'}")
     return await _jenkins_log_answer(ref)
 
 
 async def maybe_answer_pipeline_status(question: str) -> str | None:
-    """用 Jenkins 最新构建状态回答「测试环境/构建状态/谁构建的」，避免模型编「没有接口」"""
-    if not JENKINS_ENABLED or not _is_status_question(question):
+    """用 Jenkins 最新构建状态回答「测试环境/构建状态/谁构建的」，避免模型编「没有接口」。
+    是否命中由门禁裁决（guard_pipeline_status）。"""
+    if not JENKINS_ENABLED:
         return None
     info = await _jenkins_api_json(_jenkins_job_api())
     if not info:

@@ -103,16 +103,16 @@ class BuildLogQuestionBoundaryTest(unittest.TestCase):
     """构建日志问法必须够具体：短应答句不能被判成「看构建日志」。"""
 
     def test_acknowledgements_are_not_build_log_questions(self):
-        from app.runtime import pipeline_service
+        from app.agent_core import fast_path_guards
 
         for q in ("确认", "执行", "确定", "收到", "好的"):
-            self.assertFalse(pipeline_service._is_log_question(q), q)
+            self.assertFalse(fast_path_guards.is_log_question(q), q)
 
     def test_real_log_questions_still_hit(self):
-        from app.runtime import pipeline_service
+        from app.agent_core import fast_path_guards
 
         for q in ("看下构建日志", "昨天那次构建怎么挂的", "帮我看下 jenkins 控制台"):
-            self.assertTrue(pipeline_service._is_log_question(q), q)
+            self.assertTrue(fast_path_guards.is_log_question(q), q)
 
 
 if __name__ == "__main__":

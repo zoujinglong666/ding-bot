@@ -8,6 +8,9 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from app.agent_core.capabilities import (
+    fast_answer_capabilities, tools_by_capability,
+)
 from app.agent_core.planning.plan import self_dept_span
 
 SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
@@ -59,56 +62,17 @@ _INTENT_SCOPE = {
     "web_search": "external",
 }
 
-# 意图 → 工具白名单的唯一映射（原 agent_intent.INTENT_TOOLS 与这里的私有副本已合并）。
+# 意图 → 工具白名单：唯一来源是 app.agent_core.capabilities 的能力注册表（P2）。
 # 值统一为 frozenset：调用方只读，避免某处就地修改污染其它轮次。
-INTENT_TOOLS: dict[str, frozenset[str]] = {k: frozenset(v) for k, v in {
-    "action": {"send_dm", "send_group_message", "create_calendar_event", "create_todo",
-               "handle_approval", "submit_leave", "trigger_build", "set_reminder",
-               "memory_save", "jenkins_log", "list_approvals", "approval_detail"},
-    "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
-    "contact_info": {"search_contact", "user_detail", "list_group_members"},
-    "work_chat_export": {"search_chat"},
-    "person_profile": {"search_contact", "user_detail", "list_group_members",
-                       "search_chat", "read_message_thread", "memory_search"},
-    "role_members": {"search_contact", "list_group_members"},
-    "dept_members": {"search_contact", "list_group_members"},
-    "group_members": {"list_group_members"},
-    "whole_org": {"search_contact", "list_group_members"},
-    "speaker_stats": {"search_chat"},
-    "unspoken": {"search_chat", "list_group_members"},
-    "redpacket": {"search_chat"},
-    "group_owner": {"list_group_members"},
-    "top_leader": {"search_contact", "user_detail"},
-    "executives": {"search_contact", "user_detail", "list_group_members"},
-    "leader": {"user_detail", "search_contact", "list_group_members"},
-    "self_attribute": {"user_detail", "search_contact"},
-    "relationship": {"user_detail", "search_contact", "list_group_members"},
-    "document_qa": {"search_drive", "read_doc", "read_sheet", "search_web", "memory_search",
-                    "agent_reach", "mcp"},
-    "code_qa": {"gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
-    "knowledge": {"memory_search", "search_drive", "read_doc", "search_web",
-                  "search_chat", "read_message_thread", "search_minutes",
-                  "gitlab_search_code", "gitlab_tree", "gitlab_read_file",
-                  "agent_reach", "mcp"},
-    "minutes": {"search_minutes", "read_minutes"},
-    "web_search": {"search_web", "agent_reach", "mcp"},
-    "chitchat": {"memory_search"},
-    "leave_query": {"list_approvals", "approval_detail"},
-    "leave_create": {"submit_leave", "list_approvals"},
-    "document_send": {"search_drive", "read_doc", "send_group_message"},
-    "general": {"memory_search", "search_web", "search_chat", "read_message_thread",
-                "search_drive", "agent_reach"},
-}.items()}
+INTENT_TOOLS: dict[str, frozenset[str]] = tools_by_capability()
 
 # 兼容旧测试/调用方的内部名字；新代码只读 INTENT_TOOLS
 _INTENT_TOOLS = INTENT_TOOLS
 
+# 可由确定性快路径直答的能力：同样来自能力注册表（每个能力自己声明 fast_answer）。
 # unspoken 不在此列：它需要对真实消息解读（谁没发言/总结某人发言），
 # 用固定模板承接会掩盖 LLM 的意图误判；统一走 planner + 工具，由证据决定回答形态。
-_FAST_PATH_INTENTS = {
-    "group_members", "whole_org", "dept_members",
-    "redpacket", "group_owner", "top_leader", "self_attribute",
-}
+_FAST_PATH_INTENTS = fast_answer_capabilities()
 
 
 @dataclass(frozen=True)

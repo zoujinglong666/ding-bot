@@ -3,6 +3,7 @@ import os
 import re
 
 from app.agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
+from app.agent_core.capabilities import resolve_capability
 from app.agent_core.semantic_labels import SemanticPattern, classify
 from app.agent_core.intent_layer import INTENT_TOOLS, has_external_scope
 from app.agent_core.query_fragments import extract_fragments, merge_into_slots
@@ -569,6 +570,7 @@ INTENT_SYSTEM_PROMPT = """<task>
 </task>
 
 <intents>
+（下面每个名字同时是能力名 capability：模型直接给出要用的能力，intent 是它的旧标签）
 person_profile 查某人档案/职位/部门/是否老板/高管
 role_members 查具体岗位的人（行政主管/HRBP/前端工程师/总监）
 dept_members 查某部门有哪些人
@@ -624,6 +626,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
 18 写操作（发消息/创建/删除/触发构建）直接 commit，系统挂起；不要自己问「确认吗」。
 19 需要外部数据或内部工具取证的意图必须在 plan 给工具步骤；公开常识/可检索信息也必须先用工具查证，不得把已知或可查事实反问用户；多步依赖用 $1 引用上一步结果；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
+20 capability 填要用的能力名（上方清单里的名字就是能力名）；intent 是同一件事的旧标签，仍照填，两者不一致时以 capability 为准。
 </rules>
 
 <confidence>
@@ -632,7 +635,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 
 <output>
 只输出一个合法 JSON 对象，无解释、无 Markdown、无代码块。只写有值的字段：空串/空数组/0 值可省略，slots 内只填有值的槽位。reasoning≤20字，goal≤15字，evidence≤2条且 quote≤20字逐字取自原文，plan≤3步且无需工具时省略。
-{"intent":"","reasoning":"","goal":"","confidence":0,"evidence":[{"quote":"","supports":""}],"sub_questions":[{"text":"","answer_type":""}],"sub_intents":[{"intent":"","order":1}],"slots":{},"answer_shape":"","scope":"","next_action":"","need_clarify":false,"clarify_question":"","competing_intents":[{"intent":"","why_rejected":""}],"plan":[{"step":1,"action":"","purpose":"","input":{}}]}
+{"intent":"","capability":"","reasoning":"","goal":"","confidence":0,"evidence":[{"quote":"","supports":""}],"sub_questions":[{"text":"","answer_type":""}],"sub_intents":[{"intent":"","order":1}],"slots":{},"answer_shape":"","scope":"","next_action":"","need_clarify":false,"clarify_question":"","competing_intents":[{"intent":"","why_rejected":""}],"plan":[{"step":1,"action":"","purpose":"","input":{}}]}
 </output>
 
 <examples>
@@ -1052,6 +1055,21 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
     if not isinstance(obj, dict):
         return _with_intent_contract({**fallback, "source": "rule-fallback"}, question)
     intent = str(obj.get("intent") or "").strip()
+    # P2 续（能力直出）：模型可以直接点名「要用哪个能力」。
+    # 已登记能力 → 以能力为准，原意图标签退为观测（intent_raw）；
+    # 未登记能力 → 丢弃并记冲突，绝不让未知能力进入路由（capabilities 是唯一口径）。
+    raw_capability = str(obj.get("capability") or "").strip()
+    capability = resolve_capability(raw_capability)
+    capability_conflict = ""
+    capability_tag = ""
+    if capability:
+        if capability != intent:
+            capability_tag = intent
+            print(f"[INTENT] 能力直出 {capability!r} 覆盖意图标签 {intent!r}")
+        intent = capability
+    elif raw_capability:
+        capability_conflict = raw_capability
+        print(f"[INTENT] 未登记能力 {raw_capability!r}，丢弃并按意图标签裁决")
     # 模型给出非法意图名时，先尝试受控归一（别名/近邻），归不了再用规则初判。
     # 此前仍标 source="llm"，下游按「可信模型结果」放行一个规则兜底结果，
     # 并会写入 300s 意图缓存，这里一并按真实来源标注。
@@ -1161,8 +1179,13 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         shape = {"role_members": "list", "dept_members": "list", "executives": "list",
                  "person_profile": "profile", "relationship": "relationship"}.get(intent, "text")
     model_subs = _model_sub_questions(obj.get("sub_questions"), question)
-    return _with_intent_contract({
+    decision = {
         "intent": intent,
+        # 能力直出观测（P2 续）：capability 是实际用来路由的能力；
+        # intent_raw 是模型原始标签（仅在能力覆盖标签时有值）；
+        # capability_conflict 是被丢弃的未登记能力。
+        "capability": capability,
+        "capability_conflict": capability_conflict,
         "goal": str(obj.get("goal") or "").strip()[:120],
         "reasoning": str(obj.get("reasoning") or "").strip()[:200],
         "sub_questions": model_subs or _fallback_sub_questions(question),
@@ -1183,7 +1206,10 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         "clarify_question": clarify_question,
         "evidence_required": evidence_required,
         "source": "llm" if intent_from_model else "rule-fallback",
-    }, question)
+    }
+    if capability_tag:
+        decision["intent_raw"] = capability_tag
+    return _with_intent_contract(decision, question)
 
 
 _NORM_PUNCT_RE = re.compile(
@@ -1218,14 +1244,11 @@ def _name_query(name: str) -> str:
 
 
 # 入站层把被引用的原文前置成一行：[引用@某人] 原文 / 【引用】原文。
-# 它只是理解「这条/上面那条」的上下文，不是本轮诉求本身——命令匹配、子问题切分、
-# 剩余子句提取都必须先剥掉，否则引用别人的一条多诉求长消息会被拆成本轮的子问题。
-QUOTED_BLOCK_RE = re.compile(r"^\s*[\[【]引用[^\]】\n]*[\]】][^\n]*\n?")
-
-
-def strip_quoted(question: str) -> str:
-    """去掉引用块，返回本轮真实诉求（引用上下文处理的唯一口径）。"""
-    return QUOTED_BLOCK_RE.sub("", str(question or ""), count=1).strip()
+# 引用上下文的唯一定义在 app.agent_core.common.text（门禁层也要用同一口径），
+# 这里只做转出，模块内外的 import 路径保持不变。
+from app.agent_core.common.text import QUOTED_BLOCK_RE  # noqa: F401
+from app.agent_core.common.text import ask_text as _ask_text  # noqa: F401
+from app.agent_core.common.text import strip_quoted  # noqa: F401
 
 
 def _in_quote_only(text: str, question: str) -> bool:
@@ -1239,10 +1262,5 @@ def _in_quote_only(text: str, question: str) -> bool:
     return text in str(question or "") and text not in ask
 
 
-def _ask_text(q: str) -> str:
-    """取本轮真实诉求的最后一行（引用上下文已由 strip_quoted 剥掉）"""
-    ask = strip_quoted(q)
-    lines = [x.strip() for x in ask.splitlines() if x.strip()]
-    return lines[-1] if lines else ask
 # 职级从高到低；钉钉职位字段里没有 CEO，用中文职务兜底
 _TOP_LEADER_ROLES = ["董事长", "总裁", "首席执行官", "总经理", "创始人"]

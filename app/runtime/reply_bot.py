@@ -266,10 +266,11 @@ from app.agent_core.casual_chat import (
     detect_casual_mode, persona_target, persona_target_is_group,
 )
 from app.agent_core.query_fragments import format_for_llm
+from app.agent_core import capabilities
 from app.agent_core.intent_contract import (
     GATED_INTENTS, ROUTE_ALIASES, apply_intent_contract, decide_gate, route_intent,
 )
-from app.agent_core.intent_exemplars import format_exemplars
+from app.agent_core.intent_exemplars import ALLOWED_INTENTS, format_exemplars
 from app.agent_core.planning.plan import (
     _is_self_dept_hint, artifact_from, from_intent as _plan_from_intent_spec,
     needs_self_resolution, to_dict as _plan_to_dict, waves_of as _plan_waves,
@@ -329,10 +330,14 @@ from app.tools.office_tools import (
 )
 from app.runtime.pipeline_service import (
     BUILD_PROMPT_TTL, GITLAB_ENABLED,
-    JENKINS_ENABLED, JENKINS_JOB_URL, _build_report_loop, requested_build_branches, trigger_branch_build,
-    _is_build_request,
+    JENKINS_ENABLED, JENKINS_JOB_URL, _build_report_loop, trigger_branch_build,
     _jenkins_log_answer, gitlab_watch_loop, maybe_answer_pipeline_log,
     maybe_answer_pipeline_status, pending_build_prompt, trigger_jenkins_build,
+)
+# 构建命令解析住在门禁层（fast_path_guards）：门禁与工具层复用同一份，
+# 不允许在别处再写第二份构建正则。
+from app.agent_core.fast_path_guards import (
+    is_status_question, requested_build_branches,
 )
 from app.tools.product_links import (
     _extract_url, maybe_answer_product_link, product_links_prompt_block,
@@ -801,6 +806,42 @@ def _trace_intent(decision, intent: dict) -> None:
     if raw_intent and raw_intent != final_intent:
         _trace_set("intent_raw", raw_intent)
     _trace_set("intent", final_intent)
+    _trace_set("intent_source", str((intent or {}).get("source") or ""))
+    # 能力直出观测（P2 续）：capability 是实际路由依据，capability_mismatch
+    # 表示能力覆盖了模型给的意图标签——两条裁决不一致时要能事后查出来。
+    capability = str((intent or {}).get("capability") or "")
+    if capability:
+        _trace_set("capability", capability)
+        if str((intent or {}).get("intent_raw") or ""):
+            _trace_set("capability_mismatch", True)
+    conflict = str((intent or {}).get("capability_conflict") or "")
+    if conflict:
+        _trace_set("capability_conflict", conflict)
+
+
+def _trace_exit_intent(decision, ctx) -> None:
+    """回合在意图阶段之前就结束时，补一个可解释的 intent 标签（P4 观测补齐）。
+
+    2026-12-22 取证（agent_logs.sqlite，365 回合）：
+    `request_traces.intent` 有 13.4% 为空，真实根因不是「快路径没回写」，
+    而是**准入阶段的确定性出口**——禅道修复 / GitLab MR / 代聊开关 / 打卡 /
+    隐私拒答 / 写确认 / 路由耗尽。这些回合根本不会进入意图阶段，
+    所以从来没有过意图；事后只看 request_traces 无法回答「这回合为什么是这个答复」。
+
+    这里的标签全部来自已算好的结构化事实（阶段裁决 tag / 内容语义 command /
+    裁决 reason），不新增任何关键词判断；统一带 `exit:` 前缀，
+    与模型意图（能力名）区分开。只在本轮还没有意图时写，绝不覆盖模型给出的意图。
+    """
+    if str(_trace_ctx().get("intent") or "").strip():
+        return
+    tag = str(getattr(decision, "tag", "") or "")
+    reason = str(getattr(decision, "reason", "") or "")
+    command = str(getattr(getattr(ctx, "semantics", None), "command", "") or "")
+    label = tag or command or reason
+    if not label:
+        return
+    _trace_set("intent", f"exit:{label}")
+    _trace_set("intent_source", "stage_exit")
 
 
 def _on_model_failover(src: str, dst: str, exc: BaseException) -> None:
@@ -4049,13 +4090,17 @@ async def rate_limit_fallback(chat_id: str, sender: str, question: str,
     other_bot = maybe_answer_other_bot_model(ask)
     if other_bot:
         return other_bot
-    # 429 降级时模型不可用：群主身份用一次性的词共现判定兜底（非语义正则，仅此处可用）
-    owner_fallback = {"target": "群主"} if (
-        "群主" in ask and any(w in ask for w in ("是谁", "叫什么", "哪位", "名字"))) else {}
-    for handler in (
-            lambda: maybe_answer_group_owner(chat_id, ask, slots=owner_fallback),
-            lambda: maybe_answer_pipeline_status(ask),
-            lambda: maybe_answer_chat_evidence(chat_id, sender, ask)):
+    # 429 降级时模型不可用：群主身份用一次性的词共现判定兜底（非语义正则，仅此处可用）。
+    # 降级入口没有意图决策可读，判断只在这一处；正常链路的快路径一律走门禁。
+    owner_asked = "群主" in ask and any(w in ask for w in ("是谁", "叫什么", "哪位", "名字"))
+    status_asked = is_status_question(ask)
+    candidates = []
+    if owner_asked:
+        candidates.append(lambda: maybe_answer_group_owner(chat_id, ask))
+    if status_asked:
+        candidates.append(lambda: maybe_answer_pipeline_status(ask))
+    candidates.append(lambda: maybe_answer_chat_evidence(chat_id, sender, ask))
+    for handler in candidates:
         try:
             answer = await handler()
         except Exception as e:
@@ -6309,10 +6354,9 @@ async def maybe_answer_unspoken(chat_id: str, sender: str, question: str,
                                 deadline: float | None = None,
                                 slots: dict | None = None) -> str | None:
     """谁没发言：像人一样分三步——先看群是什么群，再拿全量成员，再核对当天发言人。
-    是否命中由 LLM 意图决定；时间偏移只读 slots，不再用正则猜。"""
+    是否命中由门禁裁决（app.agent_core.fast_path_guards.guard_unspoken）：
+    没有结构化槽位就不猜时间口径；时间偏移只读 slots，不再用正则猜。"""
     slots = slots or {}
-    if not slots:
-        return None
     if not chat_id:
         return None
     from datetime import timedelta
@@ -6357,19 +6401,11 @@ async def maybe_answer_unspoken(chat_id: str, sender: str, question: str,
 
 async def maybe_answer_whole_org(chat_id: str, sender: str, question: str,
                                  deadline: float | None = None,
-                                 sender_id: str = "",
-                                 slots: dict | None = None,
-                                 scope: str = "") -> str | None:
+                                 sender_id: str = "") -> str | None:
     """整个集团/全公司人员统计：用部门 get-info 的 memberCount（递归合计）快速汇总，
     避免逐层拉全量成员导致超时。名单类问题引导到具体部门查询。
-    范围由 LLM 意图判定；部门/领导等边界问法模型会判成其它 intent，本快路径不接。"""
-    slots = slots or {}
-    if not slots:
-        return None
-    if scope and scope != "org":
-        return None
-    if not str(slots.get("category") or "").strip():
-        return None
+    是否命中由门禁裁决（guard_whole_org：需要类别槽位且范围是全集团）；
+    本函数只负责怎么统计。"""
     try:
         budget = max(10.0, min(60.0, _remaining(deadline)))
         roots = await asyncio.wait_for(_dept_children("1"), timeout=budget)
@@ -6409,32 +6445,14 @@ async def maybe_answer_whole_org(chat_id: str, sender: str, question: str,
     return "\n".join(lines)
 
 
-TOP_LEADER_Q_RE = re.compile(
-    r"(最高(?:的)?领导|最大(?:的)?领导|最高(?:的)?负责人|一把手|董事长|总裁|首席执行官|CEO|总经理|创始人)")
-
-
 async def maybe_answer_top_leader(chat_id: str, sender: str, question: str,
                                   deadline: float | None = None,
-                                  sender_id: str = "",
-                                  slots: dict | None = None) -> str | None:
+                                  sender_id: str = "") -> str | None:
     """「公司最大的领导/一把手/董事长是谁」：按中文职务检索并过滤助理/副职，
     避免规划器用英文 CEO 搜不到就断言「通讯录没有董事长」。
-    范围判断只读结构化槽位：模型没给出 slots 时本快路径直接让位，不让正则抢答。"""
-    q = (question or "").strip()
-    ask = _ask_text(q)
-    if not ask or not TOP_LEADER_Q_RE.search(ask):
-        return None
-    slots = slots or {}
-    if slots.get("target_type") == "dept" or slots.get("dept"):
-        return None
-    # 没有结构化槽位时不猜范围：交给 LLM 规划链路，避免正则补丁式误判
-    if not slots:
-        return None
-    # 助理/副职问的是具体岗位，不是一把手
-    if re.search(r"(助理|秘书|副董事长|副总经理|副总裁|副总监)", ask):
-        return None
-    if not re.search(r"(是谁|谁|哪位|姓名|职务|叫什么|什么职位|干什么|负责人)", ask):
-        return None
+    是否命中由门禁裁决（guard_top_leader：问法形态 + 结构化槽位），
+    本函数只负责怎么查。"""
+    ask = _ask_text((question or "").strip())
     # 明确问某个职务（如「总裁是谁」）就只查该职务，不要被董事长截胡
     wanted = ""
     for role in _TOP_LEADER_ROLES:
@@ -6505,10 +6523,9 @@ async def maybe_answer_redpacket(chat_id: str, sender: str, question: str,
                                  deadline: float | None = None,
                                  slots: dict | None = None) -> str | None:
     """红包发送记录：逐条核对真实群消息后统计，避免模型凭记忆编造（谁发的/几点/标题）。
-    是否命中由 LLM 意图决定；时间偏移只读 slots。"""
+    是否命中由门禁裁决（guard_redpacket：必须有结构化时间槽位）；
+    本函数只负责怎么统计。"""
     slots = slots or {}
-    if not slots:
-        return None
     if not chat_id:
         return None
     from datetime import timedelta
@@ -6646,24 +6663,18 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
         return "聊天记录查询失败（接口异常或权限不足），这次没有拿到结果。"
 
 
-# 确定性意图 handler 的唯一注册表。
+# 确定性意图 handler 的唯一注册表（2026-12-22 P2：能力注册表的派生视图）。
 # 谁有确定性能力只在这里声明一次：dispatch_intent、多任务子问题、覆盖补答都从这里取，
 # 不再各自维护一份子集——多任务子问题曾经因为没有查这张表而绕过全部 handler。
+# 能力本身（工具白名单/风险/必填槽位/覆盖补答/快路径）在
+# app.agent_core.capabilities.CAPABILITIES 登记；这里只绑定 handler 实现。
 INTENT_ROUTES = IntentRouteRegistry({
-    "leader": ("LEADER", INTENT_HANDLERS.inject("leader")),
-    "role_members": ("ROLE", INTENT_HANDLERS.inject("role_members")),
-    "dept_members": ("DEPT", INTENT_HANDLERS.inject("dept_members")),
-    "self_attribute": ("SELF", INTENT_HANDLERS.inject("self_attribute")),
-    "executives": ("EXEC", INTENT_HANDLERS.inject("executives")),
-    "contact_info": ("CONTACT", INTENT_HANDLERS.inject("contact_info")),
-    "document_qa": ("DOC", INTENT_HANDLERS.inject("document_qa")),
-    "relationship": ("RELATION", INTENT_HANDLERS.inject("relationship")),
-    "person_profile": ("PROFILE", INTENT_HANDLERS.inject("person_profile")),
-    "group_members": ("GROUP-MEMBERS", INTENT_HANDLERS.inject("group_members")),
-    "work_chat_export": ("WORK-CHAT", INTENT_HANDLERS.inject("work_chat_export")),
+    cap.name: (cap.route, INTENT_HANDLERS.inject(cap.handler))
+    for cap in capabilities.CAPABILITIES.values() if cap.route
 })
 
-# 覆盖补答只对「槽位驱动的事实型意图」重新取数；白名单唯一归属在 coverage.py。
+# 覆盖补答只对「槽位驱动的事实型能力」重新取数；
+# 白名单唯一归属在能力注册表（app.agent_core.capabilities）。
 from app.agent_core.delivery.coverage import ENFORCEABLE_INTENTS as ANSWER_COMPLETE_INTENTS
 
 
@@ -6674,6 +6685,15 @@ def validate_registries() -> None:
     INTENT_ROUTES.validate()
     TOOL_HANDLERS.validate()
     INTENT_HANDLERS.validate()
+    # 能力注册表 ↔ 提示词示例表 ↔ 工具注册表 ↔ handler 注册表必须一致（P2）。
+    # 「新增能力只改一张表」的前提是这张表真的被校验；漏写就在启动时暴露。
+    cap_errors = capabilities.validate(
+        tool_names=TOOL_REGISTRY.names(),
+        allowed_intents=ALLOWED_INTENTS,
+        handler_names=INTENT_HANDLERS.names(),
+    )
+    if cap_errors:
+        raise ValueError("能力注册表校验失败：" + "；".join(cap_errors))
 
 
 # 模块导入即启动校验，契约缺口在启动时暴露，而不是等到模型调用才炸。
@@ -7067,6 +7087,9 @@ async def handle_event(evt: dict, question: str):
         raise
     finally:
         journal_emit("turn.completed", intent=data.get("intent") or "",
+                     intent_source=data.get("intent_source") or "",
+                     capability=data.get("capability") or "",
+                     capability_mismatch=bool(data.get("capability_mismatch")),
                      tools=list(data.get("tools") or []), error=error,
                      stages=dict(data.get("stages") or {}),
                      latency_ms=int((time.monotonic() - started) * 1000))
@@ -8128,7 +8151,8 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
         _trace_set("intent_raw", raw_intent)
         # 保留原始意图供工具收窄使用：leave_query -> action 后仍只能拿查询工具，
         # 否则查询请求会突然看到 submit_leave/trigger_build 等写工具。
-        intent["intent_raw"] = raw_intent
+        # 能力直出已经记过模型原始标签时不覆盖（setdefault）：那才是模型原话。
+        intent.setdefault("intent_raw", raw_intent)
         intent["intent"] = route_intent(raw_intent)
         # trace.intent 跟着写最终 handler 名，alias 前后不再各记一份。
         _trace_set("intent", str(intent.get("intent") or ""))
@@ -8216,9 +8240,7 @@ async def _stage_plan(ctx: _TurnState) -> Decision:
             return _reply(product_answer, 'PRODUCT-LINK')
     # 群主是谁：确定性解析，模型判成人员事实时也允许，避免澄清绕圈。
     if "group_owner" in fast:
-        owner_answer = await maybe_answer_group_owner(
-            ctx.chat_id, ctx.question,
-            slots=(intent or {}).get("slots") if isinstance(intent, dict) else None)
+        owner_answer = await maybe_answer_group_owner(ctx.chat_id, ctx.question)
         if owner_answer:
             return _reply(owner_answer, 'GROUP-OWNER')
     # 统一策略路由：角色扮演 / V2 构建排障 / 群聊统计；策略内部同样模型优先。
@@ -8270,26 +8292,28 @@ async def _stage_plan(ctx: _TurnState) -> Decision:
                 unspoken = "\n\n".join(x for x in (unspoken, rest_answer) if str(x).strip())
             return _reply(unspoken, 'UNSPOKEN')
     # Jenkins 日志/状态/构建：模型判为执行或通用类时走确定性网关。
+    # 日志与状态是两条独立门禁（pipeline_log / pipeline_status），各自一条快路径。
     if "pipeline_log" in fast:
-        log_answer = await maybe_answer_pipeline_log(ctx.question, intent=intent)
+        log_answer = await maybe_answer_pipeline_log(ctx.question)
         if log_answer:
             return _reply(log_answer, 'JENKINS-LOG')
+    if "pipeline_status" in fast:
         status_answer = await maybe_answer_pipeline_status(ctx.question)
         if status_answer:
             return _reply(status_answer, 'STATUS')
     if "build" in fast:
+        # 门禁已确认这是一条构建命令；这里只决定构建哪条分支（执行细节）。
         if requested_build_branches(ctx.question):
             build_reply = await _tool_trigger_build({}, {"question": ctx.question})
             return _reply(build_reply, "BUILD")
-        if ctx.question and _is_build_request(ctx.question):
-            ts = pending_build_prompt.get("_")
-            from_prompt = bool(ts and time.time() - ts <= BUILD_PROMPT_TTL)
-            pending_build_prompt.pop("_", None)
-            ok, build_msg = await trigger_jenkins_build()
-            sent = await ctx.reply(build_msg, "BUILD")
-            print(f"[REPLY][JENKINS] -> {ctx.sender}: {'成功' if sent else '失败'} "
-                  f"(trigger={ok}, 来源={'询问回复' if from_prompt else '直接命令'})")
-            return _stop()
+        ts = pending_build_prompt.get("_")
+        from_prompt = bool(ts and time.time() - ts <= BUILD_PROMPT_TTL)
+        pending_build_prompt.pop("_", None)
+        ok, build_msg = await trigger_jenkins_build()
+        sent = await ctx.reply(build_msg, "BUILD")
+        print(f"[REPLY][JENKINS] -> {ctx.sender}: {'成功' if sent else '失败'} "
+              f"(trigger={ok}, 来源={'询问回复' if from_prompt else '直接命令'})")
+        return _stop()
     # 统计类确定性处理：红包 / 全集团 / 最高领导，均由模型意图裁决。
     fast_slots = (intent or {}).get("slots") if isinstance(intent, dict) else None
     if "redpacket" in fast:
@@ -8299,14 +8323,12 @@ async def _stage_plan(ctx: _TurnState) -> Decision:
             return _reply(rp_answer, 'REDPACKET')
     if "whole_org" in fast:
         org_answer = await maybe_answer_whole_org(
-            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, ctx.sender_id,
-            slots=fast_slots, scope=decision.scope)
+            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, ctx.sender_id)
         if org_answer:
             return _reply(org_answer, 'ORG')
     if "top_leader" in fast:
         leader_answer = await maybe_answer_top_leader(
-            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, ctx.sender_id,
-            slots=(intent or {}).get("slots") if isinstance(intent, dict) else None)
+            ctx.chat_id, ctx.sender, ctx.question, ctx.deadline, ctx.sender_id)
         if leader_answer:
             return _reply(leader_answer, "LEADER")
     # 429 降级：模型不可用时，群聊记录类问题直接给原文证据，保证「查得到」。
@@ -8456,6 +8478,10 @@ async def _run_stage(name: str, stage, ctx: _TurnState) -> Decision:
                 stages[name] = latency_ms
         except Exception:
             pass
+        # P4 观测补齐：回合在本阶段就结束时（准入阶段的确定性命令/拒答等），
+        # 补一个可解释的 intent 标签；模型给出的意图永远优先，不会被覆盖。
+        if decision is not None and getattr(decision, "done", False):
+            _trace_exit_intent(decision, ctx)
         payload = {"stage": name, "latency_ms": latency_ms,
                    "action": getattr(decision, "action", None) or "error"}
         if decision is not None:

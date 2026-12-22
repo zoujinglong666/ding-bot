@@ -7,18 +7,41 @@
 - 不可信来源（rule-fallback / rate-limit / 无来源）默认 deny；
   只有两类可以放行：规则层能可靠识别的固定命令（allow），
   或原文必须出现明确特征才允许（pattern）。
+- 每条快路径额外挂一个 guard（app.agent_core.fast_path_guards）：
+  「这条快路径自己的准入条件」（要哪些槽位、是不是固定命令、问法形态对不对）。
+  guard 的实现只有这一个调用点，就是下面的 `model_allows_fast_path`。
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 
+from app.agent_core.capabilities import fast_path_intents
+from app.agent_core.fast_path_guards import (
+    FastPathContext,
+    guard_build,
+    guard_group_owner,
+    guard_pipeline_log,
+    guard_pipeline_status,
+    guard_product_link,
+    guard_redpacket,
+    guard_top_leader,
+    guard_unspoken,
+    guard_whole_org,
+)
 from app.agent_core.intent_source import is_trusted_source
 
 
 @dataclass(frozen=True)
 class FastPathSpec:
-    """一条快路径的完整能力声明。"""
+    """一条快路径的完整能力声明。
+
+    intents 由能力注册表派生（app.agent_core.capabilities）：
+    「哪些能力能触发这条快路径」是能力自己的属性，写在能力声明里；
+    这里只声明这条路径的**策略**（范围 scope、不可信来源口径 untrusted/pattern）
+    与**准入条件**（guard）。
+    """
 
     name: str
     intents: frozenset[str]
@@ -29,6 +52,9 @@ class FastPathSpec:
     untrusted: str = "deny"
     pattern: re.Pattern | None = None
     enabled: bool = True
+    # 这条快路径自己的准入条件（槽位/固定命令/问法形态）；None = 不额外限制。
+    # 实现见 app.agent_core.fast_path_guards，唯一调用点是 model_allows_fast_path。
+    guard: Callable[[FastPathContext], bool] | None = None
 
 
 # 产品链接：只在「确实在索取链接」时放行（「这个原型图怎么实现」不能被抢答成链接列表）
@@ -38,58 +64,73 @@ _LINK_ASK_RE = re.compile(r"(链接|地址|网址|url|发我|给我|在哪|在�
 # 红包统计：原文必须提到红包（规则层从不产出 redpacket 意图，不能靠意图名兜底）
 _RED_PACKET_RE = re.compile(r"(红包|red\s*packet)", re.I)
 
+
+def _spec(name: str, scopes: frozenset[str], untrusted: str = "deny",
+          pattern: re.Pattern | None = None, enabled: bool = True,
+          guard: Callable[[FastPathContext], bool] | None = None) -> FastPathSpec:
+    """快路径声明：能力归属来自注册表，这里只写策略与准入条件。"""
+    return FastPathSpec(name=name, intents=fast_path_intents(name), scopes=scopes,
+                         untrusted=untrusted, pattern=pattern, enabled=enabled,
+                         guard=guard)
+
+
 _SPECS: tuple[FastPathSpec, ...] = (
-    FastPathSpec(
-        name="product_link",
-        intents=frozenset({"document_qa", "knowledge", "action", "general"}),
-        scopes=frozenset({"external", "org"}),
+    _spec(
+        "product_link",
+        frozenset({"external", "org"}),
         untrusted="pattern", pattern=_LINK_ASK_RE,
+        guard=guard_product_link,
     ),
-    FastPathSpec(
-        name="group_owner",
-        intents=frozenset({"role_members", "person_profile", "general",
-                           "knowledge", "group_members"}),
-        scopes=frozenset({"group"}),
+    _spec(
+        "group_owner",
+        frozenset({"group"}),
+        guard=guard_group_owner,
     ),
     # unspoken（谁没发言）与「总结某人发言」同属群消息分析，靠意图标签区分不可靠，
     # 统一交给 planner + search_chat，由工具结果决定回答形态。
-    FastPathSpec(
-        name="unspoken",
-        intents=frozenset({"unspoken"}),
-        scopes=frozenset({"group"}),
+    _spec(
+        "unspoken",
+        frozenset({"group"}),
         enabled=False,
+        guard=guard_unspoken,
     ),
-    FastPathSpec(
-        name="pipeline_log",
-        intents=frozenset({"action", "general", "build_troubleshoot"}),
-        scopes=frozenset({"org", "external"}),
+    _spec(
+        "pipeline_log",
+        frozenset({"org", "external"}),
+        guard=guard_pipeline_log,
     ),
-    # 构建是固定命令，规则层（_is_build_request / requested_build_branches）识别可靠，
-    # 模型不可用时也要能触发，因此允许不可信来源。
-    FastPathSpec(
-        name="build",
-        intents=frozenset({"action", "general"}),
-        scopes=frozenset({"org"}),
+    # 构建状态是另一条只读查询（与「看日志」不同的问题形态），单独成条，
+    # 免得一条快路径内部再判「到底是问日志还是问状态」。
+    _spec(
+        "pipeline_status",
+        frozenset({"org", "external"}),
+        guard=guard_pipeline_status,
+    ),
+    # 构建是固定命令，规则层能可靠识别，模型不可用时也要能触发，因此允许不可信来源。
+    _spec(
+        "build",
+        frozenset({"org"}),
         untrusted="allow",
+        guard=guard_build,
     ),
-    FastPathSpec(
-        name="redpacket",
-        intents=frozenset({"redpacket"}),
-        scopes=frozenset({"group"}),
+    _spec(
+        "redpacket",
+        frozenset({"group"}),
         untrusted="pattern", pattern=_RED_PACKET_RE,
+        guard=guard_redpacket,
     ),
-    FastPathSpec(
-        name="whole_org",
-        intents=frozenset({"whole_org"}),
-        scopes=frozenset({"org"}),
+    _spec(
+        "whole_org",
+        frozenset({"org"}),
+        guard=guard_whole_org,
     ),
     # 一把手：handler 自身按结构化槽位 + 明确问法过滤，规则层可给出 leader/person_profile，
     # 允许不可信来源以免模型故障时完全失去「董事长是谁」这类固定问法。
-    FastPathSpec(
-        name="top_leader",
-        intents=frozenset({"executives", "leader", "person_profile", "general"}),
-        scopes=frozenset({"org"}),
+    _spec(
+        "top_leader",
+        frozenset({"org"}),
         untrusted="allow",
+        guard=guard_top_leader,
     ),
 )
 
@@ -119,7 +160,13 @@ def model_allows_fast_path(
     """这条快路径是否可以执行。
 
     唯一裁决点：handler 不再自带「要不要执行」的判断，只负责「怎么执行」。
-    question 仅用于不可信来源的原文特征校验（spec.pattern）。
+    裁决顺序：
+      1. 快路径本身启用 + 有意图决策（不知道自己在处理什么就不许抢答）；
+      2. 决策没有要求澄清 / 弃权 / 是澄清合并后的复合诉求；
+      3. 来源口径：可信走 intents + scopes 白名单；不可信默认 deny，
+         只有固定命令（allow）或原文命中特征（pattern）才放行；
+      4. 该快路径自己的准入条件（spec.guard：槽位、固定命令、问法形态）。
+    question 仅用于不可信来源的原文特征校验与 guard 内部的确定性特征。
     """
     spec = FAST_PATHS.get(name)
     if spec is None or not spec.enabled:
@@ -140,13 +187,23 @@ def model_allows_fast_path(
     # 统一交回规划器按完整问题取证（I2 覆盖必达 / I5 快路径不越权）。
     if intent_decision.get("_clarify_merged"):
         return False
-    if not is_trusted_source(intent_decision.get("source")):
-        return _untrusted_allowed(spec, question)
-    if str(intent_decision.get("intent") or "") not in spec.intents:
-        return False
     scope = (decision_scope or "").strip().lower()
-    if scope and scope != "unknown" and spec.scopes and scope not in spec.scopes:
-        return False
+    if not is_trusted_source(intent_decision.get("source")):
+        # 不可信来源：默认 deny；allow / pattern 是仅有的两种放行口径。
+        if not _untrusted_allowed(spec, question):
+            return False
+    else:
+        if str(intent_decision.get("intent") or "") not in spec.intents:
+            return False
+        if scope and scope != "unknown" and spec.scopes and scope not in spec.scopes:
+            return False
+    # guard：这条快路径自己的准入条件（搬迁自 handler 内部的正则/槽位裁决）。
+    # 门禁是唯一裁决点——handler 里不许再留第二份同类判断。
+    if spec.guard is not None:
+        ctx = FastPathContext(intent=intent_decision, scope=scope,
+                              question=str(question or ""))
+        if not spec.guard(ctx):
+            return False
     return True
 
 
