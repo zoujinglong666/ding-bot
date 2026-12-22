@@ -52,19 +52,27 @@ class TestMultiTaskExternalScope(unittest.TestCase):
         self.assertEqual(merged["intent"], "multi_task")
         self.assertEqual(merged["slots"]["subtasks"], SUBTASKS)
 
-    def test_atomic_external_intent_still_rewritten(self) -> None:
-        """原子意图仍按外部范围交回 web_search，不能因为修多任务把门禁一起关掉。"""
+    def test_atomic_model_intent_preserved(self) -> None:
+        """原子意图由模型决定；外部范围只记录 scope，不按规则改写意图。"""
         decision = resolve_intent_decision(
             "深圳今天天气怎么样",
             {"intent": "general", "source": "llm", "confidence": 0.8})
-        self.assertEqual(decision.intent, "web_search")
+        self.assertEqual(decision.intent, "general")
         self.assertEqual(decision.raw_intent, "general")
+        self.assertEqual(decision.scope, "external")
+        # 模型自己判成 web_search 时原样保留
+        web = resolve_intent_decision(
+            "深圳今天天气怎么样",
+            {"intent": "web_search", "source": "llm", "confidence": 0.8})
+        self.assertEqual(web.intent, "web_search")
 
-    def test_degenerate_multi_task_still_rewritten(self) -> None:
-        """只剩一个子任务的 multi_task 不算复合，仍按原子问题交回 web_search。"""
+    def test_degenerate_multi_task_preserved(self) -> None:
+        """模型输出 multi_task 时裁决层不改写；子任务数量由模型/执行层负责。"""
         single = dict(RAW, slots={"subtasks": ["深圳今天天气怎么样"]})
         decision = resolve_intent_decision("深圳今天天气怎么样", single)
-        self.assertEqual(decision.intent, "web_search")
+        self.assertEqual(decision.intent, "multi_task")
+        kept = decision.apply_to(dict(single))
+        self.assertEqual(kept["slots"]["subtasks"], ["深圳今天天气怎么样"])
 
 
 class TestTraceRecordsFinalIntent(unittest.TestCase):

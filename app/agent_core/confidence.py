@@ -10,7 +10,8 @@
   +0.05 / -0.1×n 这类手调加减分。
 
 校准表由 evals/calibrate_confidence.py 生成，evals/check_calibration.py 在 CI 对账。
-band 阈值（0.85/0.6）和 should_clarify 是决策门槛，不是置信度估计值。
+band 阈值（0.85/0.6）只做观测分层；本模块不产出澄清/路由决策，
+语义决策由意图模型的结构化输出（need_clarify / mode / missingSlots）唯一决定。
 """
 from __future__ import annotations
 
@@ -81,14 +82,14 @@ def calibrated_score(raw: float, scale: str, min_n: int = 0) -> float:
 
 
 def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
-    """把意图结果校准成可信置信度。
+    """把意图结果校准成可信置信度（纯观测，不产出澄清/执行决策）。
 
     route_agreement: "agree" | "disagree" | None（未启用向量层）
-    返回 {score, band, reasons, should_clarify, candidates}
+    返回 {score, band, reasons, candidates}
     """
     if not isinstance(result, dict):
         return {"score": 0.0, "band": BAND_LOW, "reasons": ["invalid_result"],
-                "should_clarify": True, "candidates": []}
+                "candidates": []}
 
     source = str(result.get("source") or "")
     reasons: list[str] = []
@@ -158,10 +159,8 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
                   if isinstance(c, dict) and c.get("intent")]
     weak_count = len([c for c in competing
                       if not isinstance(c, dict) or not str(c.get("why_rejected") or "").strip()])
-    # 可执行性优先于形式标签：模型给出执行 plan 与「动作/领域」槽位时，说明它
-    # 确实知道怎么做，形式上的 ask_clarify / missing_slot 不应触发卡片。
-    # 但 person/target 只是指代对象，不代表知道做什么——「吐槽一下某人」也会
-    # 填人名 + 一个查资料的 plan，不能因此跳过澄清（否则低质量意图直达执行）。
+    # 可执行性与 model 选择只作为观测记录写进 reasons；是否澄清由意图模型
+    # 的结构化输出（need_clarify / mode / missingSlots）唯一决定。
     slots = result.get("slots") or {}
     plan = result.get("plan") or []
     actionable_keys = ("action", "role", "dept", "doc")
@@ -172,26 +171,7 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     elif bool(plan) and isinstance(slots, dict) and any(
             str(slots.get(k) or "").strip() for k in ("person", "target")):
         reasons.append("person_only_plan_not_actionable")
-    # commit 表示模型已选择执行；actionable 表示它已经给出可执行方案。
-    # 两者都不该被校准层推翻去挂卡，否则同一问题会先出卡片、再出答案。
-    # 2026-12-08 修复：abort 永远停止，不再被 actionable_plan 覆盖。
-    # 原因：实测 confidence=0 + abort + plan + action 槽位仍会 should_clarify=False，
-    # 校准层把“明确放弃”误升级成“可执行”，可能触发本不该发生的只读查询/写操作。
     if next_action == "abort" and actionable:
         reasons.append("abort_not_overridden_by_plan")
-    should_clarify = next_action == "abort" or bool(
-        (band == BAND_LOW and not actionable)
-        # 2026-12-08 清理：abort 已由上一行强制停止，不再重复参与通用判断；
-        # 缺槽/模式门禁统一由 intent_contract.decide_gate 负责，这里只保留校准观测。
-        or (next_action == "ask_clarify" and not actionable)
-        or (len(candidates) >= 2 and score < _HIGH
-            and next_action != "commit" and not actionable)
-        # 两个以上「连排除理由都写不出来」的竞争意图：模型并没有真的做决定，
-        # 即使标了 commit 也不能直接执行。有可执行 plan 时仍优先执行，
-        # 避免重新引入「先挂卡再出答案」的双回复。
-        or (weak_count >= 2 and score < _HIGH and not actionable)
-    )
-    if should_clarify:
-        reasons.append(f"clarify(next={next_action},band={band})")
     return {"score": round(score, 4), "band": band, "reasons": reasons,
-            "should_clarify": should_clarify, "candidates": candidates}
+            "candidates": candidates}

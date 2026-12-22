@@ -59,17 +59,6 @@ _INTENT_SCOPE = {
     "web_search": "external",
 }
 
-# 允许在外部范围工作的意图；其余意图遇到外部话题统一交回 web_search。
-_EXTERNAL_CAPABLE_INTENTS = frozenset({
-    "web_search", "document_qa", "knowledge", "code_qa",
-})
-# 复合意图没有「整体范围」：每个子问题各自有范围，由子任务路由裁决。
-# 若拿整句 scope 改写（2026-12-16「采购文档+深圳天气+私聊梁家存」整句被判
-# external），multi_task 会被压成单个 web_search，三个子问题连同各自该走的
-# 工具（search_drive / search_web / send_dm）一起丢失。
-_COMPOSITE_INTENTS = frozenset({"multi_task"})
-_HEADCOUNT_INTENTS = frozenset({"group_members", "whole_org", "dept_members"})
-
 # 意图 → 工具白名单的唯一映射（原 agent_intent.INTENT_TOOLS 与这里的私有副本已合并）。
 # 值统一为 frozenset：调用方只读，避免某处就地修改污染其它轮次。
 INTENT_TOOLS: dict[str, frozenset[str]] = {k: frozenset(v) for k, v in {
@@ -240,59 +229,6 @@ def _infer_scope(question: str, raw_intent: str, model_scope: str, goal: str) ->
     return _INTENT_SCOPE.get(raw_intent, "unknown")
 
 
-def role_count_repair(question: str, intent: dict | None) -> dict | None:
-    """「数量 + [性别] + 岗位」的唯一修复点，返回 {intent, slots} 或 None。
-
-    规则抽取器仍只有 agent_intent._extract_role_count_query 一份；这里只负责
-    把它变成裁决结果，不再由归一化层和 reply_bot 各自再判一次。
-    """
-    label = str((intent or {}).get("intent") or "")
-    if label not in {"whole_org", "general", "dept_members", "group_members"}:
-        return None
-    try:
-        from app.intent.agent_intent import _extract_role_count_query
-        role, gender = _extract_role_count_query(question or "")
-    except Exception:
-        return None
-    if not role:
-        return None
-    slots = {"role": role}
-    if gender:
-        slots["gender"] = gender
-    return {"intent": "role_members", "slots": slots}
-
-
-def self_role_handoff(question: str, intent: str, slots: dict) -> tuple[str, dict, tuple[dict, ...]]:
-    """「我们部门 + 明确岗位」的窄口径 handoff：控制流由代码决定。
-
-    只有 role_members handler 会把自指部门解析成本人真实部门并沿组织层级上溯，
-    通用 search_contact 会停在叶子部门，所以这类问题必须强制交给确定性路由。
-    """
-    role = str((slots or {}).get("role") or "").strip()
-    if not role:
-        return intent, {}, ()
-    try:
-        from app.agent_core.planning.plan import mentions_self_dept
-        from app.intent.agent_intent import _fallback_multi_tasks
-    except Exception:
-        return intent, {}, ()
-    if (not mentions_self_dept(question)
-            or re.search(r"(性格|画像|风格|评价|人设|脾气)", question)):
-        return intent, {}, ()
-    tasks = _fallback_multi_tasks(question)
-    original = intent
-    if len(tasks) >= 2:
-        sub_intents = (
-            {"intent": "role_members", "order": 1, "depends_on": None},
-            {"intent": original if original not in ("multi_task", "dept_members")
-             else "general", "order": 2, "depends_on": 1},
-        )
-        print(f"[HANDOFF] {original} -> multi_task: role={role}")
-        return "multi_task", {"subtasks": tasks[:2]}, sub_intents
-    print(f"[HANDOFF] {original} -> role_members: role={role}")
-    return "role_members", {}, ()
-
-
 def resolve_intent_decision(
     question: str,
     intent_decision: dict | None,
@@ -332,54 +268,10 @@ def resolve_intent_decision(
     if goal_scope and goal_scope != scope:
         conflicts.append(f"goal 范围={goal_scope} 与问题范围 {scope} 冲突")
 
+    # 意图只由模型的结构化输出决定：范围冲突只记录观测，不改写模型判定的意图。
     final_intent = raw_intent
-    if raw_intent == "whole_org":
-        if scope == "group":
-            conflicts.append("goal/问题指向本群，但 intent=whole_org")
-            final_intent = "group_members"
-        elif scope == "dept":
-            conflicts.append("问题指向具体部门，但 intent=whole_org")
-            final_intent = "dept_members"
-    elif raw_intent == "group_members" and scope not in ("group", "unknown"):
-        conflicts.append(f"intent=group_members 但范围={scope}")
-        # 明确的人数/名单诉求不能因为范围不符就被抹成 general。
-        final_intent = ("whole_org" if scope == "org"
-                        else "dept_members" if scope == "dept"
-                        else "web_search" if scope == "external" else "general")
-    elif raw_intent == "dept_members" and scope == "group":
-        conflicts.append("问题指向本群，但 intent=dept_members")
-        final_intent = "group_members"
-
-    # 应用层 handoff：自指岗位查询不能让模型在两条能力不同的路径间随机选
-    handoff_slots: dict = {}
+    repaired_slots: dict = {}
     handoff_subs: tuple[dict, ...] = ()
-    if not need_clarify:
-        final_intent, handoff_slots, handoff_subs = self_role_handoff(
-            question, final_intent, slots)
-
-    repair = role_count_repair(question, {"intent": final_intent})
-    repaired_slots: dict = dict(handoff_slots)
-    if repair:
-        repaired_slots.update(repair["slots"])
-        conflicts.append(f"数量+岗位诉求覆盖 {final_intent}")
-        final_intent = repair["intent"]
-
-    # 外部话题是开放问题：内部统计/查人意图不能拿它去查群聊或通讯录，
-    # 统一落到 web_search，交规划器调用 search_web。
-    # 复合意图例外：它的范围由子问题各自裁决，不能被整句 scope 压扁。
-    # 只有真的带了 ≥2 个子任务才算复合；退化成一个子任务时仍按原子问题改写。
-    composite_tasks = [
-        str(t).strip() for t in (slots.get("subtasks") or [])
-        if isinstance(t, str) and str(t).strip()
-    ] if final_intent in _COMPOSITE_INTENTS else []
-    if (scope == "external"
-            and final_intent not in _EXTERNAL_CAPABLE_INTENTS
-            and not (final_intent in _COMPOSITE_INTENTS and len(composite_tasks) >= 2)):
-        conflicts.append(f"问题指向外部信息，但 intent={final_intent}")
-        final_intent = "web_search"
-
-    if final_intent == "group_members" and answer_shape not in ("count", "list"):
-        answer_shape = "count" if re.search(r"(几人|几个人|多少人|人数)", question or "") else "list"
 
     # 子问题是「模型已经完成的理解」才允许改写意图：模型拆出 ≥2 条独立诉求时
     # 升级 multi_task，让每个子问题走一次完整路由，不靠问法关键词补拆
@@ -409,15 +301,8 @@ def resolve_intent_decision(
 
     tools = INTENT_TOOLS.get(final_intent, ())
 
-    unresolved = bool(conflicts) and final_intent == raw_intent
-    if need_clarify and confidence < 0.85:
+    if need_clarify:
         route = "clarify"
-    elif unresolved and confidence < 0.9:
-        route = "clarify"
-        need_clarify = True
-        clarify_question = clarify_question or (
-            "你是想查本群人数，还是全集团/某个部门人数？"
-            if final_intent in _HEADCOUNT_INTENTS else "能补充一下你想查的具体范围吗？")
     elif final_intent in _FAST_PATH_INTENTS:
         route = "fast_path"
     else:

@@ -270,12 +270,6 @@ def decide_gate(result: dict[str, Any], risk: str = "") -> str:
     effective_risk = risk or str(definition.get("risk") or "low")
     if effective_risk == "high" and mode == "execute":
         return "confirm"
-    try:
-        conf = float(data.get("confidence") or 0)
-    except (TypeError, ValueError):
-        conf = 0.0
-    if conf < 0.35:
-        return "clarify"
     return "continue"
 
 

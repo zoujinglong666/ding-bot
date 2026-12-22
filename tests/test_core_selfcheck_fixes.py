@@ -111,13 +111,18 @@ class TestPrivacyAndDelivery(unittest.TestCase):
 
 class TestReliabilityFixes(unittest.TestCase):
     def test_abort_is_never_overridden_by_actionable_plan(self) -> None:
-        """P2-1：abort 必须始终停止。"""
-        out = calibrate({"source": "llm", "confidence": 0.0, "evidence": [],
-                         "competing_intents": [], "ambiguity": {"type": "none"},
-                         "next_action": "abort", "plan": [{"step": 1}],
-                         "slots": {"action": "query_leave"}})
-        self.assertTrue(out["should_clarify"])
+        """P2-1：abort 在门禁层仍是 reject；校准层只记观测、不再产出澄清决策。"""
+        from app.agent_core.intent_contract import decide_gate, normalize_mode
+        data = {"source": "llm", "confidence": 0.0, "evidence": [],
+                "competing_intents": [], "ambiguity": {"type": "none"},
+                "next_action": "abort", "plan": [{"step": 1}],
+                "slots": {"action": "query_leave"}}
+        out = calibrate(data)
+        self.assertNotIn("should_clarify", out)
         self.assertIn("abort_not_overridden_by_plan", out["reasons"])
+        mode = normalize_mode(data)
+        self.assertEqual(mode, "reject")
+        self.assertEqual(decide_gate({**data, "mode": mode}), "reject")
 
     def test_outbox_key_uses_time_window(self) -> None:
         """P1-6：同正文隔一个时间桶允许再次投递。"""

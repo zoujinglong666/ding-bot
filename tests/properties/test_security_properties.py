@@ -120,8 +120,9 @@ class TestConfidenceProperties(unittest.TestCase):
 
     @settings(deadline=None)
     @given(st.integers(min_value=0, max_value=3), st.booleans())
-    def test_weak_competing_forces_clarify_without_plan(self, weak: int,
-                                                        actionable: bool) -> None:
+    def test_weak_competing_observation_only(self, weak: int,
+                                             actionable: bool) -> None:
+        """置信度校准是纯观测：只给 score/band/reasons/candidates，不产出澄清决策。"""
         result = self._result(0.8, True)
         result["competing_intents"] = [
             {"intent": f"i{n}", "why_rejected": ""} for n in range(weak)]
@@ -129,13 +130,21 @@ class TestConfidenceProperties(unittest.TestCase):
             result["slots"] = {"action": "query"}
             result["plan"] = [{"step": 1, "action": "probe_data", "purpose": "x"}]
         out = confidence.calibrate(result)
-        self.assertEqual(out["should_clarify"], weak >= 2 and not actionable)
+        self.assertEqual(set(out), {"score", "band", "reasons", "candidates"})
+        self.assertAlmostEqual(out["score"], 0.8)
+        self.assertEqual(out["band"], "mid")
+        self.assertEqual(out["candidates"], [f"i{n}" for n in range(weak)])
+        if actionable:
+            self.assertIn("actionable_plan", out["reasons"])
+        else:
+            self.assertNotIn("actionable_plan", out["reasons"])
 
 
 class TestPromptTrimProperties(unittest.TestCase):
     @settings(deadline=None)
-    @given(st.sampled_from(sorted(ALLOWED_INTENTS)))
-    def test_prompt_only_exposes_prior_domain_tools(self, intent: str) -> None:
+    @given(st.sampled_from(sorted(ALLOWED_INTENTS)), st.booleans())
+    def test_prompt_uses_permission_catalog(self, intent: str, admin: bool) -> None:
+        """意图 prompt 展示的工具只由权限与工具契约决定，不按规则初判收窄。"""
         question = INTENT_EXEMPLARS[intent][0] + "（属性测试）"
         seen: dict[str, str] = {}
 
@@ -146,16 +155,20 @@ class TestPromptTrimProperties(unittest.TestCase):
         with patch.object(rb, "_langchain_text", AsyncMock(side_effect=fake_text)), \
                 patch.object(rb, "_model_blocked", return_value=False):
             asyncio.run(rb.classify_intent_llm(
-                question, "sender", f"oid-{time.time_ns()}"))
-        # 断言依据「实际规则初判」，而不是示例表标签：很多意图规则层根本不判。
-        from app.intent.agent_intent import classify_intent
-        prior = classify_intent(question)["intent"]
-        expect = set(INTENT_TOOLS.get(prior) or ()) or (
-            set(rb.TOOL_REGISTRY) - set(rb.WRITE_TOOLS) - set(rb.OWNER_ONLY_TOOLS))
-        for tool in expect:
-            self.assertIn(tool, seen["user"])
-        if intent != "build":
-            self.assertNotIn("trigger_build", seen["user"])
+                question, "sender", f"oid-{time.time_ns()}",
+                is_admin_user=admin))
+        marker = "可用工具（probe_data / commit 时写进 plan[].input.tool）：\n"
+        section = seen["user"].split(marker, 1)[1].split("\n\n# constraints", 1)[0]
+        listed = set(section.strip().split("、"))
+        expect = rb._intent_prompt_tools(None, question, is_admin_user=admin)
+        self.assertEqual(listed, expect)
+        self.assertEqual(
+            expect, rb._open_semantics_tools(admin) & set(rb.TOOL_REGISTRY))
+        self.assertFalse(listed & set(rb.WRITE_TOOLS))
+        if admin:
+            self.assertIn("search_drive", listed)
+        else:
+            self.assertFalse(listed & set(rb.OWNER_ONLY_TOOLS))
 
 
 class TestIntentRegistryProperties(unittest.TestCase):

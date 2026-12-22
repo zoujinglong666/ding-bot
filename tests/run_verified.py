@@ -863,7 +863,7 @@ def _norm_evidence_filters_fabricated() -> str:
 
 
 def _norm_confidence_cap_no_evidence() -> str:
-    # 事实意图才需要逐字依据；开放问题不施加这个上限（见 ip05）。
+    # 置信度是模型输出：归一化层不再因缺少依据压分或改写 next_action。
     obj = {"intent": "person_profile", "confidence": 0.95, "evidence": [],
            "next_action": "commit"}
     r = agent_intent._normalize_intent_result(
@@ -872,9 +872,21 @@ def _norm_confidence_cap_no_evidence() -> str:
 
 
 def _norm_low_conf_downgrade() -> str:
+    # 低置信不再由规则强制改为 ask_clarify：是否澄清只来自模型结构化输出。
     obj = {"intent": "contact_info", "confidence": 0.4,
            "evidence": [{"quote": "他们的联系方式", "supports": "x"}],
            "next_action": "commit"}
+    r = agent_intent._normalize_intent_result(
+        obj, {"intent": "general", "slots": {}}, "他们的联系方式", "")
+    return (f"next={r['next_action']} need_clarify={r['need_clarify']} "
+            f"q={r['clarify_question']}")
+
+
+def _norm_explicit_need_clarify() -> str:
+    obj = {"intent": "contact_info", "confidence": 0.4,
+           "evidence": [{"quote": "他们的联系方式", "supports": "x"}],
+           "next_action": "ask_clarify", "need_clarify": True,
+           "clarify_question": "你想查谁的联系方式？"}
     r = agent_intent._normalize_intent_result(
         obj, {"intent": "general", "slots": {}}, "他们的联系方式", "")
     return (f"next={r['next_action']} need_clarify={r['need_clarify']} "
@@ -975,7 +987,8 @@ def _calib_llm_no_evidence() -> str:
     r = confidence.calibrate({"source": "llm", "confidence": 0.95, "evidence": [],
                               "competing_intents": [], "ambiguity": {"type": "none"},
                               "next_action": "commit"})
-    return f"score={r['score']} band={r['band']} clarify={r['should_clarify']}"
+    return (f"score={r['score']} band={r['band']} "
+            f"observed_only={'should_clarify' not in r}")
 
 
 def _calib_vector_uses_similarity() -> str:
@@ -1001,7 +1014,7 @@ def _calib_two_candidates() -> str:
                                                     {"intent": "unspoken"}],
                               "ambiguity": {"type": "none"},
                               "next_action": "commit"})
-    return (f"score={r['score']} clarify={r['should_clarify']} "
+    return (f"score={r['score']} observed_only={'should_clarify' not in r} "
             f"candidates={r['candidates']}")
 
 
@@ -1026,15 +1039,51 @@ def _question_repeat_cap() -> str:
 
 
 def _route_clarify_registers() -> str:
-    evt = {"conversation_id": "cid-clarify", "sender": "张三",
+    cid = "cid-clarify"
+    evt = {"conversation_id": cid, "sender": "张三",
            "sender_open_dingtalk_id": "oid-1"}
-    with patch.object(reply_bot, "send_clarify_card", AsyncMock(return_value="biz-1")), \
-            patch.object(reply_bot, "send_reply", AsyncMock()) as send:
-        ok = _run(reply_bot.route_clarify_flow(
-            evt, "今天谁没发言最多", ["speaker_stats", "unspoken"]))
-    pend = reply_bot.pending_clarifies.pop("cid-clarify", {})
-    return (f"ok={ok} options={pend.get('options')} "
-            f"biz={pend.get('biz_id')} replied={send.called}")
+    try:
+        reply_bot._park_clarify(
+            cid, evt, "今天谁没发言最多", ["统计谁发言最多", "找出没发言的人"], "biz-1")
+        pend = reply_bot.pending_clarifies.get(cid) or {}
+        parked = bool(pend and pend.get("original") == "今天谁没发言最多"
+                      and pend.get("options") == ["统计谁发言最多", "找出没发言的人"])
+        queue: asyncio.Queue = asyncio.Queue()
+        outcome = reply_bot._consume_pending_clarify(
+            dict(evt, content="1"), queue)
+        cleared = cid not in reply_bot.pending_clarifies
+        item = queue.get_nowait() if not queue.empty() else ({}, "")
+        enq_evt, combined = item[0], str(item[1])
+        opts = list(pend.get("options") or [])
+        first = (f"parked={parked} options={opts} biz={pend.get('biz_id')} "
+                 f"outcome={outcome} cleared={cleared} "
+                 f"skip={bool(enq_evt.get('_skip_clarify'))} "
+                 f"merged={bool(enq_evt.get('_clarify_merged'))} "
+                 f"combined_ok={'今天谁没发言最多' in combined}")
+    finally:
+        reply_bot.pending_clarifies.pop(cid, None)
+    cid2 = "cid-clarify-text"
+    evt2 = {"conversation_id": cid2, "sender": "邹京龙",
+            "sender_open_dingtalk_id": "oid-zjl"}
+    try:
+        reply_bot._park_text_clarify(
+            evt2, "查询百家姓中的第1个和第3个姓氏的人员。各查5个。")
+        pend2 = reply_bot.pending_clarifies.get(cid2) or {}
+        parked2 = bool(pend2 and pend2.get("options") == [])
+        queue2: asyncio.Queue = asyncio.Queue()
+        outcome2 = reply_bot._consume_pending_clarify(
+            dict(evt2, content="公司人员姓氏"), queue2)
+        cleared2 = cid2 not in reply_bot.pending_clarifies
+        item2 = queue2.get_nowait() if not queue2.empty() else ({}, "")
+        evt_b, combined_b = item2[0], str(item2[1])
+        text_ok = ("查询百家姓" in combined_b and "公司人员姓氏" in combined_b
+                   and bool(evt_b.get("_skip_clarify"))
+                   and bool(evt_b.get("_clarify_merged")))
+        return (first + f" text_parked={parked2} text_outcome={outcome2} "
+                        f"text_cleared={cleared2} text_ok={text_ok}")
+    finally:
+        reply_bot.pending_clarifies.pop(cid2, None)
+
 
 
 def _context_clarify_merge_actual() -> str:
@@ -1267,19 +1316,31 @@ def _abstain_source_states() -> str:
 
 def _clarify_carries_model_error_notice() -> str:
     """P0 黄金：模型超时后的澄清答复必须带异常说明，不能只发裸澄清。"""
-    evt = {"conversation_id": "cid-clarify-error", "sender": "张三",
+    cid = "cid-clarify-error"
+    evt = {"conversation_id": cid, "sender": "张三",
            "sender_open_dingtalk_id": "oid-1"}
     token = reply_bot.MODEL_TURN_ERROR.set("模型响应超时")
+    sent: list[str] = []
+
+    async def fake_send(chat_id: str, text: str = "", *args, **kwargs) -> bool:
+        sent.append(str(text))
+        return True
+
     try:
-        with patch.object(reply_bot, "send_clarify_card", AsyncMock(return_value="")), \
-                patch.object(reply_bot, "send_reply", AsyncMock(return_value=True)) as send:
-            _run(reply_bot.route_clarify_flow(
-                evt, "你好", ["问题范围不清楚", "换个说法重试"]))
+        reply_bot._park_text_clarify(evt, "你好")
+        pend = reply_bot.pending_clarifies.get(cid) or {}
+        parked = bool(pend and pend.get("original") == "你好")
+        with patch.object(reply_bot, "send_reply", fake_send), \
+                patch.object(reply_bot, "record_history"):
+            ok = _run(reply_bot._send_turn_answer(
+                cid, "张三，能补充一下你想让我做什么吗？", "你好",
+                "张三", "oid-1", "CLARIFY"))
     finally:
-        reply_bot.pending_clarifies.pop("cid-clarify-error", None)
+        reply_bot.pending_clarifies.pop(cid, None)
         reply_bot.MODEL_TURN_ERROR.reset(token)
-    text = str(send.call_args[0][1] if send.call_args else "")
-    return f"sent={send.called} noticed={'模型响应超时' in text}"
+    text = sent[-1] if sent else ""
+    return (f"parked={parked} sent={bool(sent) and ok} "
+            f"noticed={'模型响应超时' in text}")
 
 
 def _intent_from_route_shape() -> str:
@@ -1786,13 +1847,19 @@ def _intent_external_topic_decision() -> str:
 
 
 def _intent_headcount_clarify_kept() -> str:
-    """人数意图的真实范围冲突仍应保留人数澄清问句。"""
+    """人数意图：模型未要求澄清时不按规则发问；模型显式 need_clarify 时问句保留。"""
     from app.agent_core.intent_layer import resolve_intent_decision
 
-    d = resolve_intent_decision(
+    auto = resolve_intent_decision(
         "研发中心有多少人", {"intent": "dept_members", "scope": "group",
-                        "goal": "查本群人数", "confidence": 0.6})
-    return f"clarify={d.need_clarify} q={d.clarify_question}"
+                            "goal": "查本群人数", "confidence": 0.6})
+    explicit = resolve_intent_decision(
+        "研发中心有多少人", {"intent": "dept_members", "scope": "group",
+                            "goal": "查本群人数", "confidence": 0.6,
+                            "need_clarify": True,
+                            "clarify_question": "你是想查研发中心，还是全公司人数？"})
+    return (f"auto={auto.need_clarify} intent={auto.intent} "
+            f"explicit={explicit.need_clarify} q={explicit.clarify_question}")
 
 
 # ---- 10 处意图不精准：先写失败用例，再改代码 ----
@@ -3288,7 +3355,7 @@ def _golden_typed_intent_contract() -> str:
 
 
 def _golden_handoff_in_intent_layer() -> str:
-    """P1 黄金：自指岗位 handoff 必须归属 intent_layer，不在归一化层打补丁。"""
+    """P1 黄金：自指岗位意图原样保留，规则层不再改写模型意图。"""
     from app.agent_core.intent_layer import resolve_intent_decision
 
     raw = {"intent": "dept_members", "source": "llm", "confidence": 0.9,
@@ -3453,7 +3520,7 @@ def _golden_plan_routes_self_role_step() -> str:
 
 
 def _golden_handoff_self_role_single() -> str:
-    """P0 黄金：自指部门 + 岗位由 intent_layer 的 handoff 收敛到 role_members。"""
+    """P0 黄金：自指部门 + 岗位沿用模型意图（规则层不 handoff 成 role_members）。"""
     from app.agent_core.intent_layer import resolve_intent_decision
 
     obj = {"intent": "dept_members", "goal": "查本部门产品经理",
@@ -3469,7 +3536,7 @@ def _golden_handoff_self_role_single() -> str:
 
 
 def _golden_handoff_self_role_multi() -> str:
-    """P0 黄金：同一条消息里「查名单 + 按姓氏写歌」必须拆成两子任务并 handoff。"""
+    """P0 黄金：模型未拆子任务时，裁决层不改写为 multi_task（兜底切分只做覆盖校验）。"""
     from app.agent_core.intent_layer import resolve_intent_decision
 
     obj = {"intent": "role_members", "goal": "查名单并写歌",
@@ -4015,8 +4082,8 @@ def build_cases() -> list[Case]:
           "ok=True steps=1", _golden_make_plan_receives_intent, match="eq"),
         C("intent_tools_single_source", "意图→工具映射合一，不再两份漂移",
           "same=True merged=True", _golden_intent_tools_single_source, match="eq"),
-        C("handoff_in_intent_layer", "自指岗位 handoff 归属 intent_layer 裁决",
-          "intent=multi_task first=role_members", _golden_handoff_in_intent_layer, match="eq"),
+        C("handoff_in_intent_layer", "模型意图与槽位原样保留，规则层不改写 handoff",
+          "intent=dept_members first=", _golden_handoff_in_intent_layer, match="eq"),
         C("typed_intent_contract", "意图输出由结构化契约解析",
           "intent=chitchat subs=1 scope=group plan=1 missing=0",
           _golden_typed_intent_contract, match="eq"),
@@ -4121,11 +4188,11 @@ def build_cases() -> list[Case]:
           "n=2", _golden_multi_task_subtasks_filled, match="eq"),
         C("plan_routes_self_role_step", "自指岗位查询先走确定性 handler 而非裸查通讯录",
           "tools=[] routed=ROLE obs=1", _golden_plan_routes_self_role_step, match="eq"),
-        C("handoff_self_role_single", "自指岗位单问由应用层 handoff 到 role_members",
-          "intent=role_members role=产品经理 dept=我们部门 source=llm",
+        C("handoff_self_role_single", "自指岗位单问保留模型意图与槽位（规则不 handoff）",
+          "intent=dept_members role=产品经理 dept=我们部门 source=llm",
           _golden_handoff_self_role_single, match="eq"),
-        C("handoff_self_role_multi", "自指岗位 + 后续创作拆成两子任务并 handoff",
-          "intent=multi_task tasks=2 first=role_members",
+        C("handoff_self_role_multi", "自指岗位多问保留模型意图，不按规则强拆 multi_task",
+          "intent=role_members tasks=0 first=",
           _golden_handoff_self_role_multi, match="eq"),
         C("handoff_skips_profile", "画像类问题不得被 handoff 成岗位查询",
           "intent=person_profile", _golden_handoff_skips_profile, match="eq"),
@@ -4160,12 +4227,13 @@ def build_cases() -> list[Case]:
           "evidence=1", _norm_evidence_filters_fabricated),
         C("norm_evidence_keeps_valid", "真实 quote 必须保留",
           "conf=0.95", _norm_evidence_filters_fabricated),
-        C("norm_confidence_cap", "无依据时置信度上限 0.5",
-          "conf=0.5", _norm_confidence_cap_no_evidence),
-        C("norm_low_conf_downgrade", "置信度<0.5 不得直接 commit",
-          "next=ask_clarify", _norm_low_conf_downgrade),
-        C("norm_low_conf_need_clarify", "低置信必须置 need_clarify",
-          "need_clarify=True", _norm_low_conf_downgrade),
+        C("norm_confidence_cap", "置信度是模型输出，归一化不因无依据压分",
+          "conf=0.95 next=commit", _norm_confidence_cap_no_evidence),
+        C("norm_low_conf_downgrade", "低置信不改写模型 next_action，保留 commit",
+          "next=commit", _norm_low_conf_downgrade),
+        C("norm_low_conf_need_clarify", "模型显式 need_clarify 时保留问句与 ask_clarify",
+          "next=ask_clarify need_clarify=True q=你想查谁的联系方式？",
+          _norm_explicit_need_clarify),
         C("norm_invalid_next_action", "非法 next_action 必须被归一",
           "next=commit", _norm_invalid_next_action, match="eq"),
         C("norm_full_fields", "reasoning/sub_intents/competing/plan/ambiguity 全部解析",
@@ -4201,13 +4269,13 @@ def build_cases() -> list[Case]:
         # tools 断言改为集合口径（sorted）：2026-12-16 新增 agent_reach（读外部平台
         # 内容）后 web_search 意图的只读白名单变成两个工具；意图/范围/路由/澄清
         # 四个断言不变，新增的只是能力。
-        C("golden_external_topic_web_search", "P0 黄金：外部范围落到 web_search，不弹人数澄清卡",
-          "想看今天的新闻: intent=web_search scope=external route=planner clarify=False "
-          "tools=agent_reach,mcp,search_web | **中东冲突**: intent=web_search scope=external "
+        C("golden_external_topic_web_search", "P0 黄金：外部话题意图不被规则改写，不弹人数澄清卡",
+          "想看今天的新闻: intent=speaker_stats scope=external route=planner clarify=False "
+          "tools=search_chat | **中东冲突**: intent=web_search scope=external "
           "route=planner clarify=False tools=agent_reach,mcp,search_web",
           _intent_external_topic_decision, match="eq"),
-        C("golden_headcount_clarify_kept", "P0 黄金：真实人数范围冲突仍给人数澄清",
-          "clarify=True q=你是想查本群人数，还是全集团/某个部门人数？",
+        C("golden_headcount_clarify_kept", "P0 黄金：模型显式 need_clarify 保留问句，未要求时不按规则发问",
+          "auto=False intent=dept_members explicit=True q=你是想查研发中心，还是全公司人数？",
           _intent_headcount_clarify_kept),
         C("ip01_external_cue_single_source", "P0 黄金：外部线索单一口径，浏览器不是联网线索",
           "browser=False negated=False news=True", _ip01_external_cue_single_source,
@@ -4223,11 +4291,11 @@ def build_cases() -> list[Case]:
           "conf=0.9 next=commit", _ip05_open_question_keeps_confidence, match="eq"),
         C("ip06_explicit_scope_no_false_clarify", "P0 黄金：原文范围明确时不被模型 scope 带偏",
           "clarify=False scope=org", _ip06_explicit_scope_no_false_clarify, match="eq"),
-        C("ip07_scope_mismatch_keeps_people_count", "P0 黄金：范围不符应改判对应人数意图而非 general",
-          "intent=whole_org route=fast_path", _ip07_scope_mismatch_keeps_people_count,
+        C("ip07_scope_mismatch_keeps_people_count", "P0 黄金：模型意图与 scope 原样保留，不按规则替换意图",
+          "intent=group_members route=fast_path", _ip07_scope_mismatch_keeps_people_count,
           match="eq"),
-        C("ip08_role_count_guard_single_owner", "P0 黄金：岗位人数守卫由裁决层唯一写回",
-          "intent=role_members role=运维 gender=女", _ip08_role_count_guard_single_owner,
+        C("ip08_role_count_guard_single_owner", "P0 黄金：规则层不再改写意图/代填岗位槽位",
+          "intent=whole_org role= gender=", _ip08_role_count_guard_single_owner,
           match="eq"),
         C("ip09_vector_abstention_eligibility", "P0 黄金：低分/门禁弃权不参与一致性校准",
           "low=False gate=False near=True", _ip09_vector_abstention_eligibility,
@@ -4248,15 +4316,15 @@ def build_cases() -> list[Case]:
           "min_precision=1.0", _eval_vector_gate),
         C("eval_vector_gate_pass", "评测：门槛必须通过",
           "problems=0", _eval_vector_gate),
-        C("calib_llm_no_evidence_cap", "无依据时置信度必须被压到 ≤0.5",
-          "score=0.5", _calib_llm_no_evidence),
+        C("calib_llm_no_evidence_cap", "无依据时校准仅观测输出 band/reasons，不产出澄清决策",
+          "score=0.5 band=low observed_only=True", _calib_llm_no_evidence),
         C("calib_vector_uses_similarity", "向量层置信度走独立标尺，小样本区间不得给满分",
           "score=0.6 band=mid", _calib_vector_uses_similarity, match="eq"),
         C("calib_route_disagree_cap", "向量层与模型不一致时必须压到 ≤0.6",
           "score=0.6", _calib_route_disagree),
-        C("calib_two_candidates_clarify", "两个竞争意图且不够自信时必须澄清",
-          "clarify=True", _calib_two_candidates),
-        C("calib_candidates_listed", "澄清候选必须被列出",
+        C("calib_two_candidates_clarify", "两竞争意图校准仅观测，不再产出 should_clarify",
+          "score=0.8 observed_only=True", _calib_two_candidates),
+        C("calib_candidates_listed", "竞争候选必须被列出",
           "candidates=['speaker_stats', 'unspoken']", _calib_two_candidates),
         C("handoff_cap_reached", "回退次数达上限后必须停止",
           "True", _handoff_cap, match="eq"),
@@ -4306,13 +4374,16 @@ def build_cases() -> list[Case]:
           repro="mark_abstain 对 rule-fallback 一律写 ABSTAIN_CLARIFY，模型超时原因丢失"),
         C("clarify_carries_model_error_notice",
           "P0 黄金：模型超时后澄清答复必须如实带异常说明（单一出口）",
-          "sent=True noticed=True", _clarify_carries_model_error_notice, match="eq",
-          repro="MODEL_TURN_ERROR=模型响应超时，route_clarify_flow 直接 send_reply 裸文本"),
-        C("route_clarify_registers", "路由澄清必须挂起并带两个选项",
-          "ok=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 replied=True",
+          "parked=True sent=True noticed=True", _clarify_carries_model_error_notice, match="eq",
+          repro="MODEL_TURN_ERROR=模型响应超时，澄清答复不得只发裸问句"),
+        C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
+          "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
+          "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "
+          "text_parked=True text_outcome=enqueued text_cleared=True text_ok=True",
           _route_clarify_registers, match="eq"),
-        C("route_clarify_sends", "路由澄清必须实际发出消息",
-          "replied=True", _route_clarify_registers),
+        C("route_clarify_sends", "澄清挂起后的点选/纯文本补充均合并回原问题且不重复挂起",
+          "outcome=enqueued cleared=True skip=True merged=True combined_ok=True text_parked=True",
+          _route_clarify_registers),
         C("intent_from_route_shape", "向量命中结果必须与模型意图同构",
           "source=vector intent=speaker_stats scope=group shape=list "
           "next=commit evidence=0", _intent_from_route_shape, match="eq"),

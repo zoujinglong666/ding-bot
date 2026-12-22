@@ -17,11 +17,22 @@ from app.runtime import reply_bot  # noqa: E402
 
 
 class TestClarifyFlow(unittest.TestCase):
-    def test_document_options_are_grounded(self) -> None:
-        opts = reply_bot._clarify_options(
-            "document_qa", ["web_search", "code_qa"], "找出车牌相关的文档")
-        self.assertIn("在钉盘/云文档按关键词搜索", opts)
-        self.assertNotIn("查前端组件用法", opts)
+    def test_park_clarify_registers_pending_state(self) -> None:
+        """统一挂起入口：记录原问题/选项/提问者/过期时间，不依赖卡片发送。"""
+        cid = "cid-park-clarify-test"
+        evt = {"conversation_id": cid, "sender": "张三",
+               "sender_open_dingtalk_id": "oid-1"}
+        try:
+            reply_bot._park_clarify(
+                cid, evt, "找出车牌相关的文档", ["联网搜索", "查某人的档案"], "biz-9")
+            pend = reply_bot.pending_clarifies[cid]
+            self.assertEqual(pend["original"], "找出车牌相关的文档")
+            self.assertEqual(pend["options"], ["联网搜索", "查某人的档案"])
+            self.assertEqual(pend["asker_id"], "oid-1")
+            self.assertEqual(pend["biz_id"], "biz-9")
+            self.assertGreater(pend["expires"], time.time())
+        finally:
+            reply_bot.pending_clarifies.pop(cid, None)
 
     def test_free_text_answer_from_quoted_message(self) -> None:
         content = ("[引用@智能小助手] 我不太确定你要问什么～\n"
@@ -62,7 +73,8 @@ class TestClarifyFlow(unittest.TestCase):
             reply_bot._clarify_reply_option(content, ["联网搜索", "查前端组件用法"]),
             "查前端组件用法")
 
-    def test_same_asker_new_message_drops_old_pending(self) -> None:
+    def test_same_asker_new_message_merges_old_pending(self) -> None:
+        """同一提问者下一句补充消费并清除旧挂起，合并回原问题重新入队。"""
         cid = "cid-clarify-storm-test"
         reply_bot.pending_clarifies[cid] = {
             "options": ["联网搜索", "查某人的档案"],
@@ -70,16 +82,18 @@ class TestClarifyFlow(unittest.TestCase):
             "asker_id": "asker-1",
             "expires": time.time() + 300,
         }
-        card = AsyncMock()
+        queue: asyncio.Queue = asyncio.Queue()
+        evt = {"conversation_id": cid, "sender_open_dingtalk_id": "asker-1",
+               "content": "新问题"}
         try:
-            with patch.object(reply_bot, "send_clarify_card", card), \
-                    patch.object(reply_bot, "send_reply", new_callable=AsyncMock):
-                handled = asyncio.run(reply_bot.route_clarify_flow(
-                    {"conversation_id": cid, "sender_open_dingtalk_id": "asker-1"},
-                    "新问题", ["web_search", "person_profile"], "general"))
-            self.assertFalse(handled)
+            outcome = reply_bot._consume_pending_clarify(evt, queue)
+            self.assertEqual(outcome, "enqueued")
             self.assertNotIn(cid, reply_bot.pending_clarifies)
-            card.assert_not_awaited()
+            enq_evt, combined = queue.get_nowait()
+            self.assertIn("旧问题", combined)
+            self.assertIn("新问题", combined)
+            self.assertTrue(enq_evt.get("_skip_clarify"))
+            self.assertTrue(enq_evt.get("_clarify_merged"))
         finally:
             reply_bot.pending_clarifies.pop(cid, None)
 

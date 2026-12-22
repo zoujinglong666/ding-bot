@@ -671,18 +671,7 @@ INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确�
 # 否则「查请假/建请假」「找文档/发文档」会被混成同一意图，只能靠正则补丁拦截。
 # 意图 → 工具白名单唯一来源在 app.agent_core.intent_layer.INTENT_TOOLS；
 # 这里保留别名供既有调用方与Prompt提示使用，不再维护第二份映射。
-INTENT_TOOL_MIN_CONF = float(os.getenv("INTENT_TOOL_MIN_CONF", "0.6"))
-# action 是最大的桶（私聊/构建/日程/待办/审批…），按问题里的动作词再收一层
-_ACTION_TOOL_HINTS = (
-    (r"(构建|build|jenkins|流水线|发布|部署|合并)", {"trigger_build", "jenkins_log"}),
-    (r"(私聊|私信|发消息|发送|通知|发给|告诉)", {"send_dm", "send_group_message"}),
-    (r"(日程|会议|约个|约会|日历)", {"search_calendar", "create_calendar_event"}),
-    (r"(待办|todo|任务)", {"create_todo"}),
-    (r"(审批|请假|报销|同意|拒绝)", {"list_approvals", "approval_detail",
-                                    "handle_approval", "submit_leave"}),
-    (r"(提醒|叫我|定时)", {"set_reminder"}),
-    (r"(记住|记一下|记下来|保存记忆)", {"memory_save"}),
-)
+# action 语义由意图模型的 slots 决定；这里不再维护关键词→工具子集映射。
 
 
 _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
@@ -1152,24 +1141,20 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
     confidence = max(0.0, min(1.0, confidence))
     evidence = _normalize_evidence(obj.get("evidence"), question, context)
     evidence_required = intent in _EVIDENCE_BOUND_INTENTS
-    # 硬规则只约束需要模型给出事实依据的意图；开放问题不因没逐字引用被降级。
-    if evidence_required and not evidence and confidence > 0.5:
-        confidence = 0.5
+    # 置信度是模型输出，归一化层不据此改写 next_action / need_clarify：
+    # 是否澄清只由模型结构化输出（need_clarify / clarify_question / next_action）决定。
     need_clarify = str(obj.get("need_clarify", "")).strip().lower() in {"true", "1"}
     clarify_question = str(obj.get("clarify_question") or "").strip()[:120]
     next_action = str(obj.get("next_action") or "").strip()
     if next_action not in _NEXT_ACTIONS:
         next_action = "ask_clarify" if need_clarify else "commit"
-    # 置信度低于 0.5 不允许直接提交判断
-    if confidence < 0.5 and next_action not in ("ask_clarify", "abort"):
-        next_action = "ask_clarify"
     if next_action == "ask_clarify":
         need_clarify = True
         if not clarify_question:
             clarify_question = "能补充一下具体对象或范围吗？"
     sub_intents = _normalize_sub_intents(obj.get("sub_intents"))
-    # 自指岗位 handoff 已上移到 app.agent_core.intent_layer.self_role_handoff；
-    # 这里只做意图 JSON 的字段归一，不再按问题文本改写意图。
+    # 自指岗位 handoff 不再由归一化层按问题文本改写模型意图；
+    # 这里只做意图 JSON 的字段归一，业务裁决归属 intent_layer。
     shape = str(obj.get("answer_shape") or "").strip()
     if shape not in ("list", "count", "yes_no", "profile", "relationship",
                      "advice", "action", "text"):

@@ -108,7 +108,6 @@ from app.agent_core.pipeline.degrade import (
 from app.agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
 from app.agent_core.semantic_router import route as semantic_route
 from app.agent_core.semantic_router import warmup as semantic_router_warmup
-from app.agent_core.jev import jev_choice
 from app.agent_core.preprocess import (
     PERMISSION_HINT, normalize_slots, permission_denied, strip_mentions)
 
@@ -116,40 +115,8 @@ from app.agent_core.preprocess import (
 TOOL_HANDLERS = HandlerRegistry("tool")
 INTENT_HANDLERS = HandlerRegistry("intent")
 
-# 意图标签：路由澄清卡片上给用户看的中文选项
-_INTENT_LABELS = {
-    "speaker_stats": "统计谁发言最多",
-    "unspoken": "找出没发言的人",
-    "group_members": "查本群成员/人数",
-    "whole_org": "查全集团人数",
-    "redpacket": "查红包记录",
-    "code_qa": "查前端组件用法",
-    "person_profile": "查某人的档案",
-    "role_members": "查某个岗位的人",
-    "dept_members": "查某个部门的人",
-    "executives": "查高管名单",
-    "leader": "查主管/汇报线",
-    "relationship": "判断上下级关系",
-    "contact_info": "查联系方式",
-    "document_qa": "查/总结文档",
-    "web_search": "联网搜索",
-    "build": "触发构建",
-    "calendar": "查日程",
-    "knowledge": "制度/流程问答",
-    "image_gen": "生成图片",
-    "chitchat": "闲聊",
-    "general": "其他",
-}
-
-# 路由不确定时的选项必须贴合用户问题，不能把模型 competing_intents 的
-# 通用标签直接摆给用户（例如「查车牌文档」给出「联网搜索/查前端组件用法」）。
-_CLARIFY_OPTIONS_BY_INTENT = {
-    "document_qa": ("在钉盘/云文档按关键词搜索", "总结指定文档", "联网搜索最新资料"),
-    "web_search": ("联网搜索最新信息", "查内部文档", "查知识库制度"),
-    "code_qa": ("查组件用法", "查接口文档", "联网搜报错"),
-    "general": ("按字面意思继续", "换个说法再问"),
-}
-
+# 意图标签与澄清选项由意图模型的结构化输出（clarify_question）唯一提供，
+# 规则层不再维护意图→中文选项映射。
 _URL_RE = re.compile(r"https?://[^\s<>'\"）】]+", re.I)
 _URL_SUMMARY_RE = SemanticPattern("url_summary", ("yes",), min_score=0.55)
 # 给出链接并指定按原文答题（可能含多个小问）时，也走抓取快路径，不能被 multi_task 澄清截走。
@@ -278,16 +245,15 @@ from app.intent.agent_intent import (
     ABSTAIN_CLARIFY, ABSTAIN_INTENT, mark_abstain,
     EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE,
     EXEC_TITLE_INCLUDE, INTENT_ACTION_PRIMITIVES,
-    INTENT_SYSTEM_PROMPT, INTENT_TOOLS,
-    INTENT_TOOL_MIN_CONF, is_robot_mention, MENTION_RE,
+    INTENT_SYSTEM_PROMPT, is_robot_mention, MENTION_RE,
     OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_LEADER_RE,
-    _ACTION_TOOL_HINTS, _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES,
+    _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES,
     _ask_text, _asks_about_self, _clauses_after, _extract_role_query,
     _fallback_sub_questions, _is_person_fact_question,
     _looks_like_web_search, _name_variants, _ngrams, _norm_text,
     _normalize_intent_result, _parse_json_obj, _planner_needed,
     _plausible_person_name, _title_is_executive, _title_is_top, _title_rank,
-    _web_query, classify_intent, SOCIAL_EXPRESSION_RE, strip_quoted,
+    _web_query, classify_intent, strip_quoted,
     verify_task_completion,
 )
 from app.intent.agent_planning import (
@@ -296,7 +262,7 @@ from app.intent.agent_planning import (
 from app.tools.agent_reach_tools import _tool_agent_reach, read_url_info
 from app.tools.mcp_tools import _tool_mcp
 from app.agent_core.casual_chat import (
-    CASUAL_MODE_PERSONA, PERSONA_RE, PERSONA_SOURCE_RE,
+    CASUAL_MODE_PERSONA,
     detect_casual_mode, persona_target, persona_target_is_group,
 )
 from app.agent_core.query_fragments import format_for_llm
@@ -316,7 +282,7 @@ from app.tools.chat_tools import (
     IMG_MEDIA_RE, MEDIA_TOKEN_RE, _card_option_from_ctx, _day_messages, _fetch_chat_msgs, _group_roster, _is_redpacket_msg,
     _resolve_dm_name, _tool_list_group_members, _tool_read_message_thread,
     _tool_search_chat, _tool_send_group_message, clean_text,
-    extract_question, maybe_answer_group_owner, resolve_full_cid, send_clarify_card,
+    extract_question, maybe_answer_group_owner, resolve_full_cid,
     with_quoted_context,
 )
 from app.tools.directory_tools import (
@@ -592,13 +558,8 @@ if isinstance(_proxy_saved, bool):
     PROXY_CHAT = _proxy_saved
 # 同群已有任务在处理时，新 @ 转入群队列并给出排队位置提示（见 worker）
 
-# 意图路由（PRD F19 §5.5）：clarify 且置信度达标时触发 A2UI 澄清卡片
-CLARIFY_CONFIDENCE_MIN = float(os.getenv("CLARIFY_CONFIDENCE_MIN", "0.6"))
-CLARIFY_EXPIRE = int(os.getenv("CLARIFY_EXPIRE", "900"))  # 挂起澄清 15 分钟超时失效
-ROUTE_TIMEOUT = float(os.getenv("ROUTE_TIMEOUT", "3.0"))  # 预判预算，超时降级原管线（保 P95）
-# Jev（System One 决策模型）三分类预判：高置信直接采纳，失败/低置信回落原 LLM
-JEV_ROUTE_ENABLED = os.getenv("JEV_ROUTE_ENABLED", "1") != "0"
-JEV_ROUTE_MIN_CONF = float(os.getenv("JEV_ROUTE_MIN_CONF", "0.85"))
+# 澄清挂起超时（卡片/纯文本共用）：pending_clarifies 15 分钟失效
+CLARIFY_EXPIRE = int(os.getenv("CLARIFY_EXPIRE", "900"))
 # 工具决策层（借鉴 Octop Decision Middleware）：先缩候选再交给规划器
 DECISION_ROUTER = os.getenv("DECISION_ROUTER", "1") != "0"
 DECISION_TIMEOUT = float(os.getenv("DECISION_TIMEOUT", "3.0"))
@@ -2923,98 +2884,6 @@ from app.agent_core.turn_state import StateDict
 pending_clarifies = StateDict("clarify")
 _card_expired_notice: dict[str, float] = {}  # 卡片失效提示的 60 秒节流表
 
-@_model_purpose("intent_route")
-async def route_intent(chat_id: str, question: str, sender: str = "") -> tuple[str, float] | None:
-    """三分类意图路由（复用主模型 agnes-3.0-flash）+ 置信度，10min 缓存。
-    任何失败/超时返回 None → 走原管线（不阻塞主链路）"""
-    hist = histories.get((chat_id, sender)) or []
-    ctx = "\n".join(f"群友{q} => {str(a)[:60]}" for q, a in list(hist)[-2:])
-    # 缓存键必须包含上下文摘要：prompt 的 state 用了 hist[-2:]，
-    # 否则上下文变化后命中旧缓存，会用过期上下文判断当前问题。
-    key = ("route", chat_id, sender, question.strip().lower(),
-           hashlib.sha256(ctx.encode("utf-8")).hexdigest()[:12])
-    cached = CACHE.get(key)
-    if cached is not None:
-        return cached
-    if _model_blocked(chat_id):
-        return None
-    state = (f"群内最近对话（仅参考）：\n{ctx}\n\n" if ctx else "") + f"群成员@助手说：{question}"
-    # Jev 快速预判：结构化三分类 + 校准概率，高置信直接采纳；失败/低置信回落原 LLM
-    if JEV_ROUTE_ENABLED:
-        jev = await jev_choice(
-            state, "这条群消息该如何响应？",
-            {"answer": "闲聊/知识/写作/画图，直接文字回答即可",
-             "tool": "需要检索钉钉数据或执行操作才能回答",
-             "clarify": "表述模糊、指代不明，无法确定要什么"},
-            name="route")
-        if jev and jev["choice"] in ("answer", "tool", "clarify") \
-                and jev["confidence"] >= JEV_ROUTE_MIN_CONF:
-            result = (jev["choice"], jev["confidence"])
-            print(f"[ROUTE] Jev {result[0]} conf={result[1]:.2f} q={question[:30]}")
-            CACHE.set(key, result, 600)
-            return result
-    system = ("你是意图路由。只输出 JSON：{\"choice\":\"answer|tool|clarify\",\"confidence\":0~1}。"
-              "answer=闲聊/知识/写作/画图，直接回复即可；"
-              "tool=需要检索钉钉数据（文档/日程/联系人/纪要/表格/群消息）或执行操作（构建/待办/提醒）；"
-              "clarify=表述模糊、指代不明，无法确定要什么。confidence 是你对该判断的把握。")
-    try:
-        content = await _langchain_text(
-            "route", system=system, user=state, timeout=ROUTE_TIMEOUT)
-        if content is None:
-            resp = await asyncio.wait_for(
-                ai_client.chat.completions.create(
-                    model=AGNES_MODEL,
-                    messages=[{"role": "system", "content": system},
-                              {"role": "user", "content": state}],
-                    max_tokens=80, temperature=0),
-                timeout=ROUTE_TIMEOUT)
-            content = resp.choices[0].message.content or ""
-        obj = _parse_json_obj(content) or {}
-        choice = str(obj.get("choice") or "")
-        conf = float(obj.get("confidence") or 0.0)
-    except Exception as e:
-        _note_model_error(e, chat_id)
-        print(f"[ROUTE] 预判失败降级: {type(e).__name__}: {e}")
-        return None
-    if choice not in ("answer", "tool", "clarify"):
-        return None
-    print(f"[ROUTE] {choice} conf={conf:.2f} q={question[:30]}")
-    result = (choice, conf)
-    CACHE.set(key, result, 600)
-    return result
-
-
-@_model_purpose("clarify")
-async def _gen_clarify_options(sender: str, question: str) -> dict | None:
-    """LLM 生成澄清问题与 2-4 个简短候选项；失败返回 None（走原管线如实回答）"""
-    prompt = (
-        f"群成员{sender}的提问表述模糊：「{question}」。"
-        "生成一个澄清问题与 2-4 个最可能的候选项（每项不超过 12 字）。"
-        '只输出 JSON：{"question":"想确认什么","options":["选项1","选项2"]}，不要输出其他内容'
-    )
-    try:
-        text = await _langchain_text("clarify", user=prompt, timeout=10)
-        if text is None:
-            resp = await ai_client.chat.completions.create(
-                model=AGNES_MODEL,
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=300, temperature=0.3,
-            )
-            text = resp.choices[0].message.content or ""
-        m = re.search(r"\{.*\}", text, re.S)
-        if not m:
-            return None
-        d = json.loads(m.group(0))
-        opts = [str(o).strip()[:12] for o in (d.get("options") or []) if str(o).strip()][:4]
-        q = str(d.get("question") or "").strip()[:80]
-        if len(opts) < 2 or not q:
-            return None
-        return {"question": q, "options": opts}
-    except Exception as e:
-        print(f"[CLARIFY] 选项生成失败: {e}")
-        return None
-
-
 def _park_clarify(chat_id: str, evt: dict, question: str,
                   options: list[str] | None, biz: object = "") -> None:
     """澄清挂起登记的唯一入口：卡片/路由候选/纯文本三种澄清共用这一处写状态。
@@ -3043,47 +2912,6 @@ def _park_text_clarify(evt: dict, question: str) -> None:
     options 为空：消费端 `_free_text_clarify_answer` 会把自由文本补充并入原问题。
     """
     _park_clarify(str(evt.get("conversation_id") or ""), evt, question, [], "")
-
-
-async def clarify_flow(evt: dict, question: str, deadline: float | None = None) -> bool:
-    """澄清子管线（F19）：生成选项 → A2UI 卡片/降级文本 → 登记挂起。
-    返回 True 表示提问已转为澄清挂起（处理结束）；False 则继续走原管线"""
-    chat_id = str(evt.get("conversation_id") or "")
-    budget = _remaining(deadline)
-    if budget <= 3:
-        return False
-    try:
-        gen = await asyncio.wait_for(
-            _gen_clarify_options(evt.get("sender", ""), question),
-            timeout=min(20.0, budget))
-    except TimeoutError:
-        print("[CLARIFY] 选项生成超时，降级原管线")
-        return False
-    if not gen:
-        return False
-    q, opts = gen["question"], gen["options"]
-    if not _clarify_slot_free(chat_id, evt):
-        return False
-    number_line = "\n".join(f"{i + 1}. {o}" for i, o in enumerate(opts))
-    biz = await send_clarify_card(chat_id, q, opts)
-    if biz:
-        await compose_turn(
-            Turn(chat_id, str(evt.get("sender") or ""),
-                 str(evt.get("sender_open_dingtalk_id") or ""), question,
-                 f"想跟你确认一下～\n{number_line}\n（点上方卡片按钮，或回复数字都可以）",
-                 "CLARIFY"),
-            send=send_reply, record=None, notice=lambda x: x,
-            safe_log=_safe_log_text, display_name=display_name)
-    else:
-        await compose_turn(
-            Turn(chat_id, str(evt.get("sender") or ""),
-                 str(evt.get("sender_open_dingtalk_id") or ""), question,
-                 f"{q}\n{number_line}\n（回复数字即可）", "CLARIFY"),
-            send=send_reply, record=None, notice=lambda x: x,
-            safe_log=_safe_log_text, display_name=display_name)
-    _park_clarify(chat_id, evt, question, opts, biz)
-    print(f"[CLARIFY] 挂起 {chat_id[-8:]}: {q} 选项={opts}")
-    return True
 
 
 def _clarify_slot_free(chat_id: str, evt: dict) -> bool:
@@ -3177,7 +3005,7 @@ async def _send_turn_answer(chat_id: str, answer: str, question: str,
     """一轮对话的唯一文本出口：异常说明 → 发送 → 成功后才写历史。
 
     编排逻辑在 app.agent_core.turn.compose_turn；这里只注入本项目的脱敏、展示名与日志。
-    澄清卡片是有意的显式旁路（卡片不是文本答复，见 route_clarify_flow）。
+    澄清卡片是有意的显式旁路（卡片不是文本答复）；澄清文本本身仍经本出口发出。
     """
     sent = await say(
         chat_id, answer, send=send_reply, record=record_history,
@@ -3248,37 +3076,6 @@ def _intent_actionable(intent: dict, question: str = "") -> bool:
     return need.mode == "transcript"
 
 
-async def route_clarify_flow(evt: dict, question: str, candidates: list[str],
-                             intent_name: str = "") -> bool:
-    """路由不确定时把贴题选项做成卡片让用户点选。"""
-    chat_id = str(evt.get("conversation_id") or "")
-    opts = _clarify_options(intent_name, candidates, question)
-    if len(opts) < 2 or not chat_id or chat_id.startswith("-"):
-        return False
-    existing = pending_clarifies.get(chat_id)
-    if existing and _is_clarify_asker(
-            evt.get("sender_open_dingtalk_id"), existing):
-        # 同一提问者在上一条澄清未答时又发新消息：撤销旧澄清，让新消息走正常管线，
-        # 不再叠加第二张卡片，避免群里出现多条互相错位的问题。
-        pending_clarifies.pop(chat_id, None)
-        print(f"[CLARIFY] 同提问者新消息，撤销旧澄清并继续处理: {chat_id[-8:]}")
-        return False
-    if not _clarify_slot_free(chat_id, evt):
-        return False
-    q = "你的意思更接近哪一个？"
-    number_line = "\n".join(f"{i + 1}. {o}" for i, o in enumerate(opts))
-    biz = await send_clarify_card(chat_id, q, opts)  # 显式旁路：卡片不是文本答复
-    text = (f"我不太确定你要问什么～\n{number_line}\n（点上方卡片按钮，或回复数字都可以）"
-            if biz else f"{q}\n{number_line}\n（回复数字即可）")
-    await _send_turn_answer(chat_id, text, question,
-                            str(evt.get("sender") or ""),
-                            str(evt.get("sender_open_dingtalk_id") or ""),
-                            "ROUTE-CLARIFY")
-    _park_clarify(chat_id, evt, question, opts, biz)
-    print(f"[ROUTE-CLARIFY] 挂起 {chat_id[-8:]}: 候选={opts}")
-    return True
-
-
 def _match_pending_chat(full_cid: str) -> str | None:
     """回调里的完整 openConversationId -> 挂起表 key（事件流 conversation_id）"""
     if full_cid in pending_clarifies:
@@ -3306,25 +3103,6 @@ def _clarify_reply_option(content: str, options: list[str]) -> str | None:
         if text == opt:
             return opt
     return None
-
-
-def _clarify_options(intent_name: str, candidates: list[str], question: str) -> list[str]:
-    """生成用户真正能理解的澄清选项。
-
-    优先使用按当前意图写死的贴题选项；没有时才退回模型候选，且过滤与问题
-    完全无关的意图标签，避免把「查前端组件用法」塞给一个文档检索问题。
-    """
-    fixed = _CLARIFY_OPTIONS_BY_INTENT.get(str(intent_name or ""))
-    if fixed:
-        return list(fixed)
-    opts = [_INTENT_LABELS.get(c, c) for c in candidates if c][:4]
-    if not opts:
-        return list(_CLARIFY_OPTIONS_BY_INTENT["general"])
-    q_grams = {question[i:i + 2] for i in range(max(0, len(question) - 1))} \
-        if question else set()
-    relevant = [o for o in opts
-                if any(o[i:i + 2] in q_grams for i in range(max(0, len(o) - 1)))]
-    return relevant[:4] or opts[:2]
 
 
 _CLARIFY_NOISE_RE = re.compile(
@@ -4973,28 +4751,11 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
 
 # ==================== 全量意图识别（大模型定意图/口径/输出形态） ====================
 
-# 低置信时仍然安全的「只读」意图：不查人员档案、不写数据，只做通用检索/问答。
-# 这类意图低置信时保持自身白名单，让 LLM 用 chat/web/knowledge 兜底长尾问题。
-LOW_CONF_SAFE_INTENTS = frozenset({
-    "chitchat", "knowledge", "document_qa", "code_qa",
-    "web_search", "speaker_stats", "unspoken", "minutes",
-})
-# 开放语义：意图无法归入具体领域时，不预设工具子集，交给 LLM 规划器
-# 从「只读工具目录」里自己决定查什么。规则只负责安全边界（不写、不越权），
-# 不再替模型决定「画像该查聊天记录还是查档案」这类语义选择。
-OPEN_SEMANTICS_INTENTS = frozenset({"general"})
-# 画像问句的收窄采用「任务域黑名单」：只有这些明确的任务意图可以保留原工具集，
-# 其余意图（general / person_profile / contact_info / calendar / minutes /
-# multi_task / role_members …）一旦命中画像词，都按闲聊域收窄。
-# 白名单式枚举曾漏掉 calendar，导致画像问句被判 calendar 时仍能拿到 search_contact。
-_PERSONA_KEEP_TASK_INTENTS = frozenset({
-    "knowledge", "document_qa", "document_send", "code_qa", "build",
-    "image_gen", "image_batch", "leave_query", "leave_create",
-})
-
-
+# 工具可见性只由「用户权限 + 工具契约」决定：写操作不进任何目录，非管理员
+# 不暴露 OWNER_ONLY_TOOLS。语义判断（该查什么）由模型从同一份只读目录自选，
+# 规则层不再按意图/画像/社交问法裁剪工具集合。
 def _open_semantics_tools(is_admin_user: bool) -> set[str]:
-    """开放语义（general）的只读工具目录：意图 prompt 与执行白名单共用这一处。"""
+    """唯一只读工具目录：意图 prompt、执行白名单与规划器共用这一处。"""
     allowed = set(TOOL_REGISTRY) - WRITE_TOOLS
     if not is_admin_user:
         allowed -= OWNER_ONLY_TOOLS
@@ -5003,96 +4764,20 @@ def _open_semantics_tools(is_admin_user: bool) -> set[str]:
 
 def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
                           question: str = "") -> set[str] | None:
-    """按意图收窄规划器可见工具；开放语义交给 LLM 自选只读工具。"""
+    """按用户权限与工具契约给出只读工具目录，不按意图/问法收窄。"""
     if not isinstance(intent, dict):
         return None
-    label = str(intent.get("intent") or "")
-    # 社交表达（吐槽/调侃/玩笑）先于所有 fail-open 分支拦截：
-    # 这类请求要的是情绪表达，不是查档案。即使模型误判意图、低置信或拆成多个
-    # 子问题，也绝不能把通讯录工具暴露给规划器（否则「吐槽某人」变成搜职位）。
-    if question and SOCIAL_EXPRESSION_RE.search(question):
-        social = {"memory_search", "search_chat", "search_web",
-                  "read_message_thread", "run_calculation"}
-        allowed = {n for n in social if n in TOOL_REGISTRY}
-        if not is_admin_user:
-            allowed -= OWNER_ONLY_TOOLS
-        return allowed or None
-    # 2026-12-08 反例修复：SOCIAL_EXPRESSION_RE 只覆盖吐槽/调侃，
-    # 「分析一下某人的性格画像」「看看某人的沟通风格」被误判成 general /
-    # person_profile 时仍能拿到 search_contact、user_detail，于是画像又去查档案。
-    # 画像与吐槽同属闲聊域，只允许用群聊/记忆证据，通讯录工具一律不暴露。
-    # 仅对易误判的意图生效，避免「为人处世的规范文档」这类知识问题被收窄。
-    if (label not in _PERSONA_KEEP_TASK_INTENTS and question
-            and (PERSONA_RE.search(question) or PERSONA_SOURCE_RE.search(question))):
-        persona = {"memory_search", "search_chat", "search_web",
-                   "read_message_thread", "run_calculation"}
-        allowed = {n for n in persona if n in TOOL_REGISTRY}
-        if not is_admin_user:
-            allowed -= OWNER_ONLY_TOOLS
-        return allowed or None
-    if label in OPEN_SEMANTICS_INTENTS:
-        # 开放语义不靠规则猜工具：把全部只读工具交给 LLM 规划器，由它按任务选择。
-        # 写操作、隐私与 owner 权限仍由 WRITE_TOOLS / OWNER_ONLY_TOOLS 门控；
-        # 具体怎么答（例如画像要先查群聊）由 PLANNER_SYSTEM 的任务规则引导。
-        allowed = _open_semantics_tools(is_admin_user)
-        print(f"[INTENT] 开放语义 {label}：LLM 自选只读工具 {len(allowed)} 个")
-        return allowed or None
-    # 别名改写（leave_query -> action）只影响 handler 选择，不能改变工具白名单。
-    tool_label = str(intent.get("intent_raw") or label)
-    tools = INTENT_TOOLS.get(tool_label)
-    if not tools:
-        return None
-    try:
-        conf = float(intent.get("confidence") or 0)
-    except (TypeError, ValueError):
-        conf = 0.0
-    if ((conf < INTENT_TOOL_MIN_CONF or intent.get("need_clarify"))
-            and tool_label not in LOW_CONF_SAFE_INTENTS):
-        # 低置信时不 fail-open 到全量工具：写操作/人员档案类先由澄清层问清对象，
-        # 只读类保持自身白名单，避免误执行和答非所问。
-        return None
-    if len(intent.get("sub_questions") or []) > 1:
-        return None  # 复合问题可能跨领域，保留全量
-    if tool_label == "action" and question:
-        family: set[str] = set()
-        for pat, names in _ACTION_TOOL_HINTS:
-            if re.search(pat, question, re.I):
-                family |= names
-        if family:
-            tools = family
-    allowed = {n for n in tools if n in TOOL_REGISTRY}
-    # 计算是通用只读能力：不受领域意图白名单限制，避免逻辑/枚举题被挡在门外
-    allowed.add("run_calculation")
-    if not is_admin_user:
-        allowed -= OWNER_ONLY_TOOLS
-    return allowed or None
+    return _open_semantics_tools(is_admin_user) or None
 
 def _recent_context(chat_id: str, sender: str, limit: int = 2) -> str:
     """近期原文保真，较早内容只保留约束/对象/未决项摘要。"""
     return compact_history(list(histories.get((chat_id, sender), [])), recent=limit)
 
 
-def _intent_prompt_tools(fallback: dict | None, question: str) -> set[str]:
-    """给意图模型看的只读工具子集；规则初判不能替模型裁掉正确领域。
-
-    开放/外部问题必须保留 search_web 等只读工具，否则「浏览器组件怎么调试」
-    被规则误判成 web_search 后，模型连 gitlab_search_code 都看不到。
-    """
-    from app.agent_core.intent_layer import has_external_scope, resolve_intent_decision
-
-    label = str((fallback or {}).get("intent") or "")
-    # 与执行层共用同一口径：开放语义（general）不是「只有 6 个工具」，
-    # 而是全部只读工具；否则规则初判成 general 时，模型连 search_contact
-    # 都看不到，只能反问用户（2026-12-21 百家姓事故）。
-    catalog = _open_semantics_tools(False)
-    if label in OPEN_SEMANTICS_INTENTS:
-        tools = set(catalog)
-    else:
-        tools = set(INTENT_TOOLS.get(label) or ()) or set(catalog)
-    if has_external_scope(question) or resolve_intent_decision(
-            question, fallback).scope == "external":
-        tools |= catalog
-    return tools & set(TOOL_REGISTRY)
+def _intent_prompt_tools(fallback: dict | None, question: str,
+                         is_admin_user: bool = False) -> set[str]:
+    """意图 prompt 展示的只读工具目录：与执行层同一来源，按用户权限裁剪。"""
+    return _open_semantics_tools(is_admin_user) & set(TOOL_REGISTRY)
 
 
 def _intent_static_head(tools: set[str] | None = None) -> tuple[str, str]:
@@ -5114,10 +4799,12 @@ def _intent_static_head(tools: set[str] | None = None) -> tuple[str, str]:
 
 async def classify_intent_llm(question: str, sender: str = "", sender_id: str = "",
                               deadline: float | None = None,
-                              context: str = "", chat_id: str = "") -> dict:
+                              context: str = "", chat_id: str = "",
+                              is_admin_user: bool = False) -> dict:
     """每条消息先让大模型理解意图；超时/失败才用规则兜底，不让模型直接编答案"""
     q = (question or "").strip()
     memo_key = ("intent_memo", chat_id, q.lower(), sender_id or sender,
+                bool(is_admin_user),
                 hashlib.sha256((context or "").encode("utf-8")).hexdigest()[:12])
     cached = CACHE.get(memo_key)
     if cached:
@@ -5145,11 +4832,9 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         hint = json.dumps({"intent": fallback["intent"], "slots": fallback["slots"],
                            "confidence": fallback["confidence"]}, ensure_ascii=False)
         ask = _ask_text(q) if q.startswith("[引用") else q
-        # 显式线索补丁已删：示例召回 + 规则初判提示足够，模型实测能自行判对这些领域。
-        # 降本：按规则初判只暴露该领域工具，不再把全量 30 个工具名塞进 prompt。
-        # 初判未命中（general）时给全部只读工具兜底，写操作/owner 工具不进 prompt：
-        # 真正要写时下游仍有独立闸门，模型不该靠「看到工具名」去猜写操作。
-        prior_tools = _intent_prompt_tools(fallback, q)
+        # 工具目录只由用户权限与工具契约决定；规则初判不裁剪模型可见工具，
+        # 否则语义判断会被规则先验带偏（2026-12-21 百家姓事故）。
+        prior_tools = _intent_prompt_tools(fallback, q, is_admin_user=is_admin_user)
         actions_text, constraints_text = _intent_static_head(prior_tools)
         # 用户身份是动态信息，放在静态段之后，避免污染供应商前缀缓存。
         constraints_text = (f"- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
@@ -8351,7 +8036,8 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
                   f"score={vr.get('score')} evidence={vec_verdict.evidence}")
         intent = await classify_intent_llm(
             ctx.question, ctx.sender, ctx.sender_id, ctx.deadline,
-            context=_recent_context(ctx.chat_id, ctx.sender), chat_id=ctx.chat_id)
+            context=_recent_context(ctx.chat_id, ctx.sender), chat_id=ctx.chat_id,
+            is_admin_user=bool(ctx.admin))
         # 校准资格唯一归属 intent_admission：准入层已 DEFER 的向量不可信，
         # 不能再拿它的 top 意图压低模型置信度（2026-12-14 审查修复）。
         if vr.get("intent") and intent_admission.agreement_eligible_after_admission(
@@ -8378,11 +8064,9 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
         intent = decision.apply_to(intent)
     # trace 只记最终执行的意图；模型原始意图在发生改写时另存 intent_raw。
     _trace_intent(decision, intent)
-    # 阶段 A-2/A-3：可信置信度校准；多候选且不够自信时用选项卡片问用户
+    # 阶段 A-2/A-3：置信度校准仅做观测（score/band/reasons），
+    # 不产出澄清/路由决策，也不回写 intent 的置信度。
     calib = calibrate_intent(intent, route_agreement=route_agreement)
-    # 校准分数必须回写：下游 _intent_allowed_tools 读 intent["confidence"]，
-    # 不回写则 route_disagree 压到 0.6 的判定形同虚设，仍按原始高置信放行。
-    intent["confidence"] = calib["score"]
     ctx.calib = calib
     print(f"[CONF] score={calib['score']} band={calib['band']} "
           f"reasons={calib['reasons']}")
@@ -8472,17 +8156,13 @@ async def _stage_plan(ctx: _TurnState) -> Decision:
     """
     intent = ctx.intent
     decision = ctx.decision
-    calib = ctx.calib
     # 点选卡片回灌的消息已经回答过一次澄清，任何层都不能再挂同一张卡，
     # 否则「收到你的选择…我继续处理～」之后立刻又问一遍，形成死循环。
-    # 字面已可执行（有 plan+关键槽位，或结构化动作如 mention_all）时同样跳过所有澄清层。
+    # 字面已可执行（有 plan+关键槽位，或结构化动作如 mention_all）时同样跳过澄清。
+    # 澄清决策只来自意图模型的结构化输出（decision.need_clarify / clarify_question），
+    # 置信度校准与二次路由不再另起裁决。
     clarify_answered = (bool(ctx.evt.get("_skip_clarify"))
                         or _clarify_is_executable(intent, ctx.question))
-    if (not clarify_answered and calib["should_clarify"]
-            and len(calib["candidates"]) >= 2
-            and await route_clarify_flow(ctx.evt, ctx.question, calib["candidates"],
-                                         str(intent.get("intent") or ""))):
-        return _stop()
     if not clarify_answered and decision.need_clarify:
         clarify_question = decision.clarify_question or str(intent.get("clarify_question") or "")
         if clarify_question:
@@ -8674,13 +8354,6 @@ async def _stage_plan(ctx: _TurnState) -> Decision:
     if faq_cached:
         return _reply(faq_cached + "\n\n（来自缓存）", "CACHE")
     ctx.faq_key = faq_key
-    # 意图路由（F19）：仅在意图分类已怀疑「需要澄清」时才二次确认，省一次模型调用
-    if (not ctx.evt.get("_skip_clarify") and not _intent_actionable(intent, ctx.question)
-            and intent.get("need_clarify")):
-        route = await route_intent(ctx.chat_id, ctx.question, ctx.sender)
-        if (route and route[0] == "clarify" and route[1] >= CLARIFY_CONFIDENCE_MIN
-                and await clarify_flow(ctx.evt, ctx.question, ctx.deadline)):
-            return _stop()
     try:
         answer, tool_used = await answer_with_tools(
             ctx.chat_id, ctx.sender, ctx.question, ctx.sender_id, ctx.deadline, admin=ctx.admin,

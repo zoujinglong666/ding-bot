@@ -30,15 +30,22 @@ class TestP0(unittest.TestCase):
         reply_bot._model_block_by_chat.clear()
 
     def test_route_cache_key_includes_context(self) -> None:
-        with patch.object(reply_bot, "JEV_ROUTE_ENABLED", False), \
-                patch.object(reply_bot, "_model_blocked", return_value=False), \
-                patch.object(reply_bot, "_langchain_text", new_callable=AsyncMock,
-                             side_effect=['{"choice":"answer","confidence":0.9}',
-                                          '{"choice":"tool","confidence":0.9}']) as llm:
-            self.run_async(reply_bot.route_intent("c1", "同样的问法", "u"))
-            reply_bot.histories[("c1", "u")] = [("群友X", "之前聊过别的")]
-            self.run_async(reply_bot.route_intent("c1", "同样的问法", "u"))
-        self.assertEqual(llm.await_count, 2)
+        fake = '{"intent":"general","confidence":0.9,"slots":{}}'
+        with patch.object(reply_bot, "_langchain_text", new_callable=AsyncMock,
+                          return_value=fake) as llm:
+            self.run_async(reply_bot.classify_intent_llm(
+                "同样的问法", "u", "u", context=""))
+            self.run_async(reply_bot.classify_intent_llm(
+                "同样的问法", "u", "u", context="之前聊过别的"))
+            self.run_async(reply_bot.classify_intent_llm(
+                "同样的问法", "u", "u", context="", is_admin_user=True))
+        self.assertEqual(llm.await_count, 3)
+        # 同样的上下文/权限命中缓存，不重复调用模型
+        with patch.object(reply_bot, "_langchain_text", new_callable=AsyncMock,
+                          return_value=fake) as cached:
+            self.run_async(reply_bot.classify_intent_llm(
+                "同样的问法", "u", "u", context=""))
+        self.assertEqual(cached.await_count, 0)
 
     def test_decision_memo_isolated_by_chat(self) -> None:
         with patch.object(reply_bot, "DECISION_ROUTER", True), \

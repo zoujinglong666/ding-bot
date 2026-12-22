@@ -18,7 +18,6 @@ CORE_KEYS = (
     "app/intent/agent_intent.py:<module>:INTENT_SYSTEM_PROMPT",
     "app/intent/agent_planning.py:<module>:PLANNER_SYSTEM",
     "app/runtime/bot.py:<module>:SYSTEM_PROMPT",
-    "app/runtime/reply_bot.py:_gen_clarify_options:prompt",
     "app/runtime/reply_bot.py:answer_with_tools:strict_prompt",
 )
 

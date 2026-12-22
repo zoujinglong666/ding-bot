@@ -50,21 +50,26 @@ class TestRoleCountBadcase(unittest.TestCase):
         self.assertEqual(classify_intent("我们公司有多少人")["intent"], "general")
 
     def test_llm_whole_org_is_corrected(self) -> None:
-        """LLM 高置信判成 whole_org 也要被确定性的岗位人数纠正。"""
+        """模型高置信判成 whole_org 时，裁决层原样保留模型结论，不按问法正则改写。"""
         raw = {"intent": "whole_org", "confidence": 0.95,
                "slots": {"category": "全员"}}
         out = resolve_intent_decision("我们公司有几个女运维", raw).apply_to(raw)
-        self.assertEqual(out["intent"], "role_members")
-        self.assertEqual(out["slots"].get("role"), "运维")
-        self.assertEqual(out["slots"].get("gender"), "女")
+        self.assertEqual(out["intent"], "whole_org")
+        self.assertEqual(out["slots"].get("role"), None)
+        self.assertEqual(out["slots"].get("gender"), None)
 
     def test_vector_whole_org_is_corrected(self) -> None:
-        """向量层直接放行 whole_org（跳过 LLM）时，裁决层仍要纠正。"""
+        """模型/向量输出的 role_members+岗位槽位原样保留；whole_org 不被规则改写。"""
         raw = {"intent": "whole_org", "slots": {}}
         fixed = resolve_intent_decision("我们公司有几个女运维", raw).apply_to(raw)
-        self.assertEqual(fixed["intent"], "role_members")
-        self.assertEqual(fixed["slots"].get("role"), "运维")
-        self.assertEqual(fixed["slots"].get("gender"), "女")
+        self.assertEqual(fixed["intent"], "whole_org")
+        model_raw = {"intent": "role_members",
+                     "slots": {"role": "运维", "gender": "女"}}
+        kept = resolve_intent_decision(
+            "我们公司有几个女运维", model_raw).apply_to(model_raw)
+        self.assertEqual(kept["intent"], "role_members")
+        self.assertEqual(kept["slots"].get("role"), "运维")
+        self.assertEqual(kept["slots"].get("gender"), "女")
 
     def test_guard_leaves_plain_headcount(self) -> None:
         raw = {"intent": "whole_org", "slots": {}}
@@ -98,20 +103,27 @@ class TestOpenSemanticsRouting(unittest.TestCase):
         for name in ("search_drive", "search_minutes", "send_dm", "trigger_build"):
             self.assertNotIn(name, allowed)
 
-    def test_social_expression_still_blocks_contact_tools(self) -> None:
-        """吐槽/调侃是情绪表达，即使判 general 也不能暴露通讯录工具。"""
-        allowed = reply_bot._intent_allowed_tools(
-            {"intent": "general", "confidence": 0.5}, True, "吐槽一下陈潘")
-        self.assertIsNotNone(allowed)
-        self.assertIn("search_chat", allowed)
-        self.assertNotIn("user_detail", allowed)
-        self.assertNotIn("search_contact", allowed)
+    def test_social_expression_visibility_follows_permission(self) -> None:
+        """工具可见性只由权限与工具契约决定，不再按社交/吐槽问法收窄。"""
+        for admin in (True, False):
+            expected = reply_bot._open_semantics_tools(admin)
+            allowed = reply_bot._intent_allowed_tools(
+                {"intent": "general", "confidence": 0.5}, admin, "吐槽一下陈潘")
+            self.assertIsNotNone(allowed)
+            self.assertEqual(allowed, expected)
+            self.assertIn("search_chat", allowed)
+            self.assertFalse(allowed & reply_bot.WRITE_TOOLS)
+            if not admin:
+                self.assertFalse(allowed & reply_bot.OWNER_ONLY_TOOLS)
 
-    def test_low_conf_write_intent_still_fail_open(self) -> None:
-        # 写操作低置信不能被白名单放行去执行，保持 fail-open 让澄清层先问清
+    def test_low_conf_intent_keeps_read_catalog_and_write_gate(self) -> None:
+        # 低置信不再改变工具目录；写操作由 WRITE_TOOLS/确认契约拦截。
         allowed = reply_bot._intent_allowed_tools(
             {"intent": "action", "confidence": 0.3}, True, "把文档发群里")
-        self.assertIsNone(allowed)
+        self.assertEqual(allowed, reply_bot._open_semantics_tools(True))
+        for name in ("send_dm", "send_group_message", "trigger_build",
+                     "create_todo", "submit_leave", "memory_save"):
+            self.assertNotIn(name, allowed)
 
 
 class TestPersonaBadcase(unittest.TestCase):

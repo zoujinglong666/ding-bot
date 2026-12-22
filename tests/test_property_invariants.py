@@ -10,9 +10,9 @@
 B1 模型给非空但非法的 casual_mode（"闲聊" / ["social"]）时，上一版用
    `dict.setdefault` 透传脏值，契约层「casual_mode 只能是受控枚举」被破坏。
    → test_chitchat_casual_mode_is_closed / test_normalize_drops_dirty_casual_mode
-B2 画像问句（"分析一下陈潘的性格画像"）被误判成 general / person_profile 时，
-   规划器仍拿到 search_contact、user_detail，于是「画像」又去查通讯录。
-   → test_persona_question_never_exposes_contact_tools
+B2 工具可见性曾按意图/画像/社交问法收窄（画像/吐槽拿不到或漏掉工具）。
+   现统一由「用户权限 + 工具契约」给出唯一只读目录，语义选择交回模型。
+   → test_tool_catalog_is_permission_based
 B3 群聊画像曾是独立意图 chat_profile，与通讯录档案混用。
    → test_chat_profile_is_merged_into_chitchat
 B4 闲聊正则曾在 agent_intent 与 casual_chat 各定义一份，改一处漏一处。
@@ -25,14 +25,16 @@ B7 门禁曾因 next_action 与 mode 冲突而误判；低置信闲聊曾被要�
    → test_gate_is_total_and_monotonic / test_casual_answer_is_never_interrupted
 B8 问候时段修正曾出现「夜里回早安」以及二次调用反复改写。
    → test_greeting_fix_is_idempotent_and_monotonic
-B9 「我们公司有几个女运维」曾被判 whole_org 并答成全集团人数。
-   → test_role_count_query_forces_role_members
-B10 置信度/证据/next_action 三条硬约束（无证据≤0.5、低置信必须澄清）曾各自实现。
-   → test_normalize_result_obeys_hard_constraints
+B9 「我们公司有几个女运维」曾被规则层按问法改写意图。
+   现规则只提取片段辅助，模型意图与槽位原样保留。
+   → test_role_count_query_is_not_rule_rewritten
+B10 归一化层曾按置信度/证据改写 next_action（低置信强制澄清、无证据压置信度）。
+   现澄清决策只来自模型结构化输出，归一化只做字段边界校验。
+   → test_normalize_result_preserves_model_decision
 B11 纯寒暄与带任务的句子曾被同一条正则混判。
    → test_pure_greeting_matches_but_task_tail_does_not
-B12 岗位人数守卫曾漏填 role 槽位，下游按空岗位查。
-   → test_role_guard_fills_slot
+B12 岗位人数模型的 role 槽位必须原样保留，规则层不再代填/改写。
+   → test_role_model_slot_is_preserved
 """
 from __future__ import annotations
 
@@ -160,38 +162,35 @@ _CONTACT_TOOLS = {"search_contact", "user_detail"}
 @given(intent=st.sampled_from(ALLOWED), admin=st.booleans(),
        q=st.sampled_from(PERSONA_QUESTIONS + _SOCIAL_QUESTIONS))
 @_SETTINGS
-def test_persona_question_never_exposes_contact_tools(intent, admin, q):
-    """无论模型把画像/吐槽判成哪个意图，都不能把通讯录工具交给规划器。"""
+def test_tool_catalog_is_permission_based(intent, admin, q):
+    """工具可见性只由用户权限与工具契约决定，不按意图/问法收窄。"""
     allowed = reply_bot._intent_allowed_tools(
         {"intent": intent, "confidence": 0.9}, admin, q)
-    if allowed is None:
-        return
-    assert not (allowed & _CONTACT_TOOLS), (intent, admin, q, sorted(allowed & _CONTACT_TOOLS))
+    assert allowed == reply_bot._open_semantics_tools(admin)
+    assert not (allowed & reply_bot.WRITE_TOOLS)
+    if not admin:
+        assert not (allowed & reply_bot.OWNER_ONLY_TOOLS)
 
 
 @given(intent=st.sampled_from(["general", "document_qa", "knowledge"]),
        q=st.sampled_from(["找一下排期文档", "总结一下这份需求文档", "报销流程是什么"]))
 @_SETTINGS
-def test_non_persona_knowledge_question_keeps_document_tools(intent, q):
-    """画像收窄不能误伤普通文档/知识问题（此前过度拦截的假想反例）。"""
+def test_knowledge_question_gets_same_permission_catalog(intent, q):
+    """知识/文档问题与其它意图共用同一权限目录，文档工具不会被误收窄。"""
     allowed = reply_bot._intent_allowed_tools(
         {"intent": intent, "confidence": 0.9}, True, q)
-    assert allowed is None or "search_drive" in allowed or "search_chat" in allowed
+    assert allowed == reply_bot._open_semantics_tools(True)
+    assert {"search_drive", "search_chat"} <= allowed
 
 
-def test_general_open_semantics_is_deliberate_boundary():
-    """记录一个有意的设计边界（曾怀疑是 bug）：
-
-    INTENT_TOOLS["general"] 注释写着「不开放 search_contact」，但 general 属于
-    OPEN_SEMANTICS_INTENTS，_intent_allowed_tools 会给它全部只读工具，其中包含
-    search_contact。两者不是矛盾：前者是「按意图收窄时的默认集合」，后者是
-    「意图不可判时的 fail-open」。真正需要禁止的是闲聊/画像场景，已由 B2 覆盖。
-    """
+def test_general_uses_same_permission_catalog():
+    """非管理员的 general 也走同一权限目录：含通用只读工具，不含写/owner 工具。"""
     allowed = reply_bot._intent_allowed_tools(
         {"intent": "general", "confidence": 0.9}, False, "帮我看看这个方案")
-    assert allowed is not None
+    assert allowed == reply_bot._open_semantics_tools(False)
     assert "search_contact" in allowed
     assert not (allowed & reply_bot.WRITE_TOOLS)
+    assert not (allowed & reply_bot.OWNER_ONLY_TOOLS)
 
 
 # --------------------------------------------------------------------------
@@ -241,9 +240,10 @@ def test_casual_regex_has_single_source():
                                "开个玩笑", "奚落一下他"]))
 @_SETTINGS
 def test_banter_regex_matches_from_both_entrypoints(sample):
-    """同一份正则，两个模块的判定必须一致。"""
+    """同一份正则（casual_chat 唯一来源），agent_intent 与语义检测一致。"""
+    assert agent_intent.SOCIAL_EXPRESSION_RE is casual_chat.BANTER_RE
     assert bool(agent_intent.SOCIAL_EXPRESSION_RE.search(sample)) is True
-    assert bool(reply_bot.SOCIAL_EXPRESSION_RE.search(sample)) is True
+    assert casual_chat.detect_casual_mode(sample) == casual_chat.CASUAL_MODE_BANTER
 
 
 # --------------------------------------------------------------------------
@@ -351,30 +351,41 @@ def test_greeting_fix_prefers_night_on_conflict():
 @pytest.mark.parametrize("role", ["运维", "前端", "产品经理", "测试专员", "法务", "后端"])
 @pytest.mark.parametrize("gender", ["", "女", "男"])
 @pytest.mark.parametrize("counter", ["有几个", "有多少个", "有几名", "有多少位"])
-def test_role_count_query_forces_role_members(role, gender, counter):
-    """岗位+人数句式不能被「我们公司」带偏成 whole_org。"""
+def test_role_count_query_is_not_rule_rewritten(role, gender, counter):
+    """岗位+人数片段可被提取辅助，但模型意图/槽位不得被规则层改写。"""
     q = f"我们公司{counter}{gender}{role}"
-    guard, _ = agent_intent._extract_role_count_query(q)
+    guard, got_gender = agent_intent._extract_role_count_query(q)
     assert guard, q
-    # 修复已上移到 intent_layer.role_count_repair 这个唯一裁决点，
-    # 不再由意图归一化层就地改写模型结论。
+    assert got_gender == gender, (q, got_gender)
     from app.agent_core.intent_layer import resolve_intent_decision
+    slots = {"role": guard}
+    if gender:
+        slots["gender"] = gender
     decision = resolve_intent_decision(
-        q, {"intent": "whole_org", "confidence": 0.99, "source": "llm"})
+        q, {"intent": "role_members", "confidence": 0.99, "source": "llm",
+            "slots": slots})
     assert decision.intent == "role_members", (q, decision.intent)
-    assert decision.repaired_slots.get("role") == guard
+    assert decision.repaired_slots == {}
+    other = resolve_intent_decision(
+        q, {"intent": "whole_org", "confidence": 0.99, "source": "llm", "slots": {}})
+    assert other.intent == "whole_org", (q, other.intent)
+    assert other.repaired_slots == {}
 
 
 @pytest.mark.parametrize("role", ["运维", "前端", "产品经理"])
-def test_role_guard_fills_slot(role):
-    """守卫识别到岗位后必须由 intent_layer 写进 repaired_slots。"""
+def test_role_model_slot_is_preserved(role):
+    """模型给出的 role 槽位必须原样保留，裁决层不再代填。"""
     q = f"公司有几个{role}"
     guard, _ = agent_intent._extract_role_count_query(q)
     assert guard
     from app.agent_core.intent_layer import resolve_intent_decision
     decision = resolve_intent_decision(
-        q, {"intent": "general", "confidence": 0.9, "source": "rule-fallback"})
-    assert decision.repaired_slots.get("role") == guard
+        q, {"intent": "role_members", "confidence": 0.9, "source": "llm",
+            "slots": {"role": guard}})
+    assert decision.intent == "role_members"
+    assert decision.repaired_slots == {}
+    applied = decision.apply_to({"intent": "role_members", "slots": {"role": guard}})
+    assert applied["slots"]["role"] == guard
 
 
 # --------------------------------------------------------------------------
@@ -410,15 +421,24 @@ def _intent_obj(draw):
 
 @given(obj=_intent_obj(), q=_ZH)
 @_SETTINGS
-def test_normalize_result_obeys_hard_constraints(obj, q):
+def test_normalize_result_preserves_model_decision(obj, q):
+    """归一化只做字段边界校验，不按置信度/证据改写 next_action 与 need_clarify。"""
     out = _quiet_normalize(obj, q)
     assert out["intent"] in agent_intent.ALLOWED_INTENTS
     confidence = float(out["confidence"])
     assert 0.0 <= confidence <= 1.0
-    if not out["evidence"] and out["intent"] in agent_intent._EVIDENCE_BOUND_INTENTS:
-        assert confidence <= 0.5, (obj, confidence)
-    if confidence < 0.5:
-        assert out["next_action"] in ("ask_clarify", "abort"), (obj, out["next_action"])
+    raw_next = obj.get("next_action")
+    if isinstance(raw_next, str) and raw_next in agent_intent._NEXT_ACTIONS:
+        assert out["next_action"] == raw_next, (obj, out["next_action"])
+        if raw_next != "ask_clarify":
+            expected_need = str(obj.get("need_clarify", "")).strip().lower() in {"true", "1"}
+            assert out["need_clarify"] is expected_need, (obj, out["need_clarify"])
+        else:
+            assert out["need_clarify"] is True
+            assert out["clarify_question"]
+    else:
+        expected = "ask_clarify" if out["need_clarify"] else "commit"
+        assert out["next_action"] == expected, (obj, out["next_action"])
     assert out["source"] in ("llm", "rule-fallback")
 
 
@@ -496,11 +516,11 @@ def test_route_alias_maps_to_legacy_handler(alias, target):
 # --------------------------------------------------------------------------
 @given(admin=st.booleans())
 @_SETTINGS
-def test_chitchat_never_exposes_contact_tools(admin):
+def test_chitchat_uses_same_permission_catalog(admin):
     for q in ("今天好累", "你好", "分析一下陈潘的性格画像", "吐槽一下陈潘"):
         allowed = reply_bot._intent_allowed_tools(
             {"intent": "chitchat", "confidence": 0.9}, admin, q)
-        assert allowed is None or not (allowed & _CONTACT_TOOLS)
+        assert allowed == reply_bot._open_semantics_tools(admin)
 
 
 # --------------------------------------------------------------------------

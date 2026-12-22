@@ -48,16 +48,19 @@ class TestIntentPrecision(unittest.TestCase):
         self.assertFalse(SOCIAL_EXPRESSION_RE.search("陈潘的部门是什么"))
 
     def test_social_expression_never_exposes_contact_tools(self) -> None:
-        """即使意图误判、低置信或复合问题，也不能给规划器通讯录工具。"""
-        for conf in (0.3, 0.6, 0.95):
-            intent = dict(BAD_INTENT, confidence=conf)
-            for subs in ([], [{"text": "吐槽"}, {"text": "评价"}]):
-                with self.subTest(conf=conf, subs=len(subs)):
-                    allowed = reply_bot._intent_allowed_tools(
-                        dict(intent, sub_questions=subs), True, QUESTION)
-                    self.assertIsNotNone(allowed)
-                    self.assertNotIn("search_contact", allowed)
-                    self.assertNotIn("user_detail", allowed)
+        """工具可见性只由权限与工具契约决定：社交问法/低置信不再收窄目录。"""
+        for admin in (True, False):
+            expected = reply_bot._open_semantics_tools(admin)
+            for conf in (0.3, 0.6, 0.95):
+                intent = dict(BAD_INTENT, confidence=conf)
+                for subs in ([], [{"text": "吐槽"}, {"text": "评价"}]):
+                    with self.subTest(admin=admin, conf=conf, subs=len(subs)):
+                        allowed = reply_bot._intent_allowed_tools(
+                            dict(intent, sub_questions=subs), admin, QUESTION)
+                        self.assertEqual(allowed, expected)
+                        self.assertFalse(allowed & reply_bot.WRITE_TOOLS)
+                        if not admin:
+                            self.assertFalse(allowed & reply_bot.OWNER_ONLY_TOOLS)
 
     def test_general_whitelist_is_read_only(self) -> None:
         """开放语义交给 LLM 自选工具：只读工具全量可见，写操作仍被挡住。"""
@@ -84,8 +87,9 @@ class TestIntentPrecision(unittest.TestCase):
                       slots={"time": "今天", "action": "query_leave"})
         out = calibrate(intent, route_agreement="disagree")
         self.assertIn("actionable_plan", out["reasons"])
-        self.assertFalse(out["should_clarify"])
+        self.assertNotIn("should_clarify", out)
         self.assertTrue(reply_bot._intent_actionable(intent))
+        self.assertTrue(reply_bot._clarify_is_executable(intent, QUESTION))
 
     def test_intent_prompt_defines_chitchat_and_social_rule(self) -> None:
         # 闲聊域在提示词里换过写法，判据是语义不漂移：寒暄/吐槽/画像都在

@@ -38,10 +38,6 @@
       "sha256": "e9444aa4e1bbd2fefc7b7b0a9746d11b1a3e69f92be7b6c1f0637ac700861e04",
       "chars": 249
     },
-    "app/runtime/reply_bot.py:_gen_clarify_options:prompt": {
-      "sha256": "58b83be6bf36b58eac2a2cdf46eea94809d24d1b987fdaf06734edb4d7bb605e",
-      "chars": 129
-    },
     "app/runtime/reply_bot.py:answer_with_tools:strict_prompt": {
       "sha256": "21d23f4582212d4c6eda8a6cb81c098baadda807f68f1600f4083e3dbddcbc79",
       "chars": 102

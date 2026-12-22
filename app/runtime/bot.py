@@ -145,9 +145,11 @@ async def _answer_dm(question: str, sender: str, sender_id: str, chat_id: str) -
             if not rb.is_admin(sender_id, sender):
                 return "构建需要管理员权限。"
             return await rb._tool_trigger_build({}, {"question": question})
+        admin = rb.is_admin(sender_id, sender)
         intent = await rb.classify_intent_llm(
             question, sender, sender_id,
-            context=rb._recent_context(chat_id, sender))
+            context=rb._recent_context(chat_id, sender),
+            is_admin_user=admin)
         decision = resolve_intent_decision(question, intent, {"chat_id": chat_id})
         if decision.intent != decision.raw_intent or decision.conflicts:
             print(f"[DM][INTENT-LAYER] {decision.as_log_dict()}")
