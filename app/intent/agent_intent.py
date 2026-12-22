@@ -620,10 +620,10 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。按需求语义填。
 15b2 地理/生活服务必给 slots.poi_geo=true；有中心地标（大厦/商圈/景区，带城市如「深圳市龙华区创通新科大厦」）填 slots.poi_center，poi_query 给品类词；无地标时 poi_query 给「区域 品类」（如「信丰 火锅店」）、poi_center 留空；系统自动走高德。
 15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
-16 关键槽位缺失且无法可靠推出 → next_action=ask_clarify、need_clarify=true，clarify_question 只问一个点。
+16 只有用户私有、工具也无法查到的关键槽位缺失且无法可靠推出时才 ask_clarify、need_clarify=true，clarify_question 只问一个点；公开常识、外部信息或可由工具检索到的未知项（如百家姓排序、天气、通讯录）不得反问用户，应在 plan 中用工具查证后再执行。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
 18 写操作（发消息/创建/删除/触发构建）直接 commit，系统挂起；不要自己问「确认吗」。
-19 需要外部数据的意图必须在 plan 给工具步骤；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
+19 需要外部数据或内部工具取证的意图必须在 plan 给工具步骤；公开常识/可检索信息也必须先用工具查证，不得把已知或可查事实反问用户；多步依赖用 $1 引用上一步结果；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 </rules>
 
 <confidence>
@@ -654,6 +654,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 {"intent":"web_search","goal":"查大厦周边美食","slots":{"poi_geo":"true","poi_center":"深圳市龙华区创通新科大厦","poi_query":"美食"},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"定位在龙华区创通新科大厦","supports":"地标+品类词→POI 查询，必填 poi_geo/poi_center/poi_query"}],"next_action":"commit"}
 问：生成一张赛博朋克城市的海报，要求只要一个人，并且要求真实，无AI拼接感，要求4K高清
 {"intent":"image_gen","goal":"生成赛博朋克海报","slots":{"count":"1"},"sub_questions":[{"text":"生成一张赛博朋克城市的海报，要求只要一个人，要求真实，无AI拼接感，要求4K高清","answer_type":"text"}],"answer_shape":"action","confidence":0.95,"evidence":[{"quote":"生成一张…海报","supports":"单一生成请求；「并且要求…」后的画质/风格约束属于同一请求，不是独立子问题"}],"next_action":"commit"}
+问：查询百家姓中的第1个和第3个姓氏的人员。各查5个。
+{"intent":"general","goal":"按百家姓第1/第3姓氏各查5人","slots":{},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"百家姓中的第1个和第3个姓氏","supports":"姓氏与人数是明确约束，姓氏可查、人员可查通讯录；不得把姓氏曲解成性别"}],"plan":[{"step":1,"action":"probe_data","purpose":"按第1个姓氏赵查人并取前5","input":{"tool":"search_contact","name":"赵"}},{"step":2,"action":"probe_data","purpose":"按第3个姓氏孙查人并取前5","input":{"tool":"search_contact","name":"孙"}}],"next_action":"commit"}
 </examples>"""
 INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确定意图所必需的最小动作）：
 - retrieve_context：取更多上下文

@@ -135,6 +135,11 @@ def model_allows_fast_path(
             or intent_decision.get("clarify_question")
             or intent_decision.get("abstain_kind")):
         return False
+    # 澄清合并后的问题是「原任务 + 用户补充」的复合诉求，单点快路径只懂其中
+    # 一类，直接执行会丢掉原约束（2026-12-21 whole_org 答成 708 人）。
+    # 统一交回规划器按完整问题取证（I2 覆盖必达 / I5 快路径不越权）。
+    if intent_decision.get("_clarify_merged"):
+        return False
     if not is_trusted_source(intent_decision.get("source")):
         return _untrusted_allowed(spec, question)
     if str(intent_decision.get("intent") or "") not in spec.intents:

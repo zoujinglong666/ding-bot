@@ -249,6 +249,18 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
   快路径只看 source/intent/scope         → fast_path 门禁同时拒绝 need_clarify/abstain 决策
   写操作「确认吗」只是模型话术（无状态）  → pending_action.park 挂起 + 契约 requires_confirmation
                                             + 确认后 confirmed=True 重放同一次调用
+  纯文本澄清只发问句不落状态、补充被当新问题 → _park_clarify / _park_text_clarify 统一挂起，
+                                            下一轮补充合并回原任务（黄金用例 context_clarify_merge）
+  general+ask_clarify 被 normalize_mode 吞成 answer/continue → normalize_mode 不再吞
+                                             general/knowledge 的明确 ask_clarify/abort
+  INTENT-GATE/卡片/补投各自消费澄清挂起     → _peek_pending_clarify / _consume_pending_clarify
+                                            统一校验 asker/超时/合并（补投不再绕过挂起）
+  general 意图 prompt 只见 6 个工具导致反问  → _open_semantics_tools 统一只读目录
+                                            （意图 prompt 与执行白名单共用）
+  澄清合并后的问题被单点快路径抢答          → _clarify_merged 标记 + fast_path 门禁统一拒绝
+  chat_messages 重复投递同 messageId 多行    → log_store._write_chat_message 按 message_id
+                                            幂等，保留首条/原始消息时间
+
   私聊/群聊各自判「是不是确认」           → pending_action.ack_kind 唯一解释 + 入口 accepts_reply 放行
   intent_layer 用整句 scope 改写 multi_task（含外部话题的子句）
                                         → _COMPOSITE_INTENTS 豁免；范围下沉到 _subtask_routing_intent

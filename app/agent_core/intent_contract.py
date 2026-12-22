@@ -125,9 +125,15 @@ def normalize_mode(result: dict[str, Any]) -> str:
     # 原因：影子日志发现 old next_action=commit 会把「用一句话说明你能做什么」
     # 的 chitchat 推成 execute，统一门禁因此错误地要求澄清。
     intent = str(data.get("intent") or "")
-    if intent in {"chitchat", "general", "knowledge"}:
-        return "answer"
     legacy = str(data.get("next_action") or "").strip().lower()
+    # 2026-12-21 修复：general/knowledge 的「默认 answer」只是兜底，
+    # 不能吞掉模型明确给出的 ask_clarify/abort。此前 general + ask_clarify
+    # 在门禁里被归一成 continue，而 intent_layer 又按 need_clarify 判 clarify，
+    # 两套裁决互相矛盾（百家姓事故：门禁放行、下游又发澄清且未挂起）。
+    if intent in {"chitchat", "general", "knowledge"}:
+        if legacy in ("ask_clarify", "abort"):
+            return NEXT_ACTION_TO_MODE[legacy]
+        return "answer"
     if legacy in NEXT_ACTION_TO_MODE:
         return NEXT_ACTION_TO_MODE[legacy]
     if data.get("plan") or data.get("need_tools"):

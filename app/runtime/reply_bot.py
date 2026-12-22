@@ -3015,6 +3015,36 @@ async def _gen_clarify_options(sender: str, question: str) -> dict | None:
         return None
 
 
+def _park_clarify(chat_id: str, evt: dict, question: str,
+                  options: list[str] | None, biz: object = "") -> None:
+    """澄清挂起登记的唯一入口：卡片/路由候选/纯文本三种澄清共用这一处写状态。
+
+    只保存「原问题 + 可选项 + 提问者 + 过期时间」，不含任何发送副作用。
+    统一由此登记，下一轮用户回复才能被解释为「对原问题的补充」而不是新问题。
+    """
+    if not chat_id or str(chat_id).startswith("-"):
+        return
+    pending_clarifies[chat_id] = {
+        "options": [str(o) for o in (options or [])],
+        "original": str(question or ""),
+        "asker_id": evt.get("sender_open_dingtalk_id", ""),
+        "asker_uid": evt.get("sender_id") or evt.get("sender_user_id") or "",
+        "asker_name": evt.get("sender", ""),
+        "biz_id": biz,
+        "expires": time.time() + CLARIFY_EXPIRE,
+    }
+
+
+def _park_text_clarify(evt: dict, question: str) -> None:
+    """纯文本澄清（模型 need_clarify 时直接发一句问句）也必须登记挂起。
+
+    没有这块状态，用户的下一句补充会被当成全新问题，多轮上下文断链：
+    2026-12-21「百家姓第1/第3姓氏」→ 反复纯文本澄清 → 最后被答成部门人数。
+    options 为空：消费端 `_free_text_clarify_answer` 会把自由文本补充并入原问题。
+    """
+    _park_clarify(str(evt.get("conversation_id") or ""), evt, question, [], "")
+
+
 async def clarify_flow(evt: dict, question: str, deadline: float | None = None) -> bool:
     """澄清子管线（F19）：生成选项 → A2UI 卡片/降级文本 → 登记挂起。
     返回 True 表示提问已转为澄清挂起（处理结束）；False 则继续走原管线"""
@@ -3051,15 +3081,7 @@ async def clarify_flow(evt: dict, question: str, deadline: float | None = None) 
                  f"{q}\n{number_line}\n（回复数字即可）", "CLARIFY"),
             send=send_reply, record=None, notice=lambda x: x,
             safe_log=_safe_log_text, display_name=display_name)
-    pending_clarifies[chat_id] = {
-        "options": opts,
-        "original": question,
-        "asker_id": evt.get("sender_open_dingtalk_id", ""),
-        "asker_uid": evt.get("sender_id") or evt.get("sender_user_id") or "",
-        "asker_name": evt.get("sender", ""),
-        "biz_id": biz,
-        "expires": time.time() + CLARIFY_EXPIRE,
-    }
+    _park_clarify(chat_id, evt, question, opts, biz)
     print(f"[CLARIFY] 挂起 {chat_id[-8:]}: {q} 选项={opts}")
     return True
 
@@ -3252,15 +3274,7 @@ async def route_clarify_flow(evt: dict, question: str, candidates: list[str],
                             str(evt.get("sender") or ""),
                             str(evt.get("sender_open_dingtalk_id") or ""),
                             "ROUTE-CLARIFY")
-    pending_clarifies[chat_id] = {
-        "options": opts,
-        "original": question,
-        "asker_id": evt.get("sender_open_dingtalk_id", ""),
-        "asker_uid": evt.get("sender_id") or evt.get("sender_user_id") or "",
-        "asker_name": evt.get("sender", ""),
-        "biz_id": biz,
-        "expires": time.time() + CLARIFY_EXPIRE,
-    }
+    _park_clarify(chat_id, evt, question, opts, biz)
     print(f"[ROUTE-CLARIFY] 挂起 {chat_id[-8:]}: 候选={opts}")
     return True
 
@@ -3362,6 +3376,78 @@ def _combined_question(pend: dict, opt: str) -> str:
     if marker in base:
         base = base[:base.rfind(marker)]
     return f"{base}{marker}{opt}）"
+
+
+def _peek_pending_clarify(chat_id: str, sender_id: str) -> tuple[str, dict | None]:
+    """校验挂起澄清：返回 ("ok"/"none"/"expired"/"not_asker", pend)。
+
+    超时由这里统一清理并提示；非提问者静默忽略；不修改有效挂起。
+    群消息流、卡片回调、补偿补投共用这一处 asker/超时裁决。
+    """
+    pend = pending_clarifies.get(chat_id)
+    if not pend:
+        return "none", None
+    try:
+        expires = float(pend.get("expires") or 0)
+    except (TypeError, ValueError):
+        expires = 0.0
+    if time.time() > expires:
+        pending_clarifies.pop(chat_id, None)
+        spawn(_say(chat_id, "澄清已超时失效，请重新 @ 我描述一下～"))
+        return "expired", None
+    if not _is_clarify_asker(sender_id, pend):
+        # 其他人的回复（含误点卡片带出的引用文本）直接忽略，
+        # 不回消息、不消费挂起。
+        print(f"[CLARIFY] 非原提问者回复，静默忽略: {sender_id or '空'}")
+        return "not_asker", None
+    return "ok", pend
+
+
+def _take_pending_clarify(chat_id: str, sender_id: str) -> dict | None:
+    """校验并取出挂起澄清：超时/非提问者一律不消费，通过后才 pop（防重放）。"""
+    status, pend = _peek_pending_clarify(chat_id, sender_id)
+    if status != "ok":
+        return None
+    pending_clarifies.pop(chat_id, None)
+    return pend
+
+
+def _consume_pending_clarify(evt: dict, queue: asyncio.Queue,
+                             answer: str | None = None) -> str:
+    """消费本群挂起澄清并把补充并入原问题重新入队。
+
+    返回值：
+      "enqueued" —— 已合并并重新入队；
+      "ignored"  —— 有挂起且像回答，但超时/非提问者，调用方应停止正常处理；
+      ""         —— 没有挂起或不是补充，调用方继续正常处理。
+    事件流、卡片回调、补偿补投共用此入口（补投的消息不一定 @ 机器人）。
+    """
+    cid = str(evt.get("conversation_id") or "")
+    pend = pending_clarifies.get(cid)
+    if not pend:
+        return ""
+    if answer is None:
+        content = evt.get("content") or ""
+        options = pend.get("options") or []
+        answer = (_clarify_reply_option(content, options)
+                  or _free_text_clarify_answer(content, options))
+    if not answer:
+        return ""
+    pend = _take_pending_clarify(
+        cid, str(evt.get("sender_open_dingtalk_id") or ""))
+    if not pend:
+        return "ignored"
+    combined = _combined_question(pend, answer)
+    print(f"[CLARIFY] 文本点选({cid[-8:]}) -> {combined}")
+    enqueue_event(queue, ({
+        "sender": evt.get("sender", ""),
+        "conversation_id": cid,
+        "sender_open_dingtalk_id": evt.get("sender_open_dingtalk_id", ""),
+        "content": combined,
+        "_skip_clarify": True,
+        "_clarify_merged": True,
+    }, combined))
+    return "enqueued"
 
 
 def _resolve_card_selection(ctx: dict, pend: dict, opt: str | None) -> tuple[str | None, str | None]:
@@ -3491,12 +3577,8 @@ async def run_card_listener(queue: asyncio.Queue):
                             conv, "收到你的点选了，但这条澄清已失效（超时或我重启过）。"
                                   "请重新 @ 我描述一下问题，我再给你出选项～"))
                     continue
-                if not _is_clarify_asker(operator, pend):
-                    print(f"[CARD] 非原提问者点选（{(operator or '空')[-8:]}），静默忽略")
-                    continue
-                if time.time() > pend["expires"]:
-                    pending_clarifies.pop(pend_chat, None)
-                    spawn(_say(pend_chat, "澄清已超时失效，请重新 @ 我描述一下～"))
+                status, pend = _peek_pending_clarify(pend_chat, operator)
+                if status != "ok":
                     continue
                 opt, combined = _resolve_card_selection(
                     ctx if isinstance(ctx, dict) else {}, pend, opt)
@@ -3517,7 +3599,8 @@ async def run_card_listener(queue: asyncio.Queue):
                 enqueue_event(queue, ({"sender": pend.get("asker_name", ""),
                                        "conversation_id": pend_chat,
                                        "sender_open_dingtalk_id": pend.get("asker_id", ""),
-                                       "content": combined, "_skip_clarify": True}, combined))
+                                       "content": combined, "_skip_clarify": True,
+                                       "_clarify_merged": True}, combined))
         except Exception as e:
             print(f"[ERROR] 卡片回调监听异常: {e}")
         finally:
@@ -4910,6 +4993,14 @@ _PERSONA_KEEP_TASK_INTENTS = frozenset({
 })
 
 
+def _open_semantics_tools(is_admin_user: bool) -> set[str]:
+    """开放语义（general）的只读工具目录：意图 prompt 与执行白名单共用这一处。"""
+    allowed = set(TOOL_REGISTRY) - WRITE_TOOLS
+    if not is_admin_user:
+        allowed -= OWNER_ONLY_TOOLS
+    return allowed
+
+
 def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
                           question: str = "") -> set[str] | None:
     """按意图收窄规划器可见工具；开放语义交给 LLM 自选只读工具。"""
@@ -4943,9 +5034,7 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
         # 开放语义不靠规则猜工具：把全部只读工具交给 LLM 规划器，由它按任务选择。
         # 写操作、隐私与 owner 权限仍由 WRITE_TOOLS / OWNER_ONLY_TOOLS 门控；
         # 具体怎么答（例如画像要先查群聊）由 PLANNER_SYSTEM 的任务规则引导。
-        allowed = set(TOOL_REGISTRY) - WRITE_TOOLS
-        if not is_admin_user:
-            allowed -= OWNER_ONLY_TOOLS
+        allowed = _open_semantics_tools(is_admin_user)
         print(f"[INTENT] 开放语义 {label}：LLM 自选只读工具 {len(allowed)} 个")
         return allowed or None
     # 别名改写（leave_query -> action）只影响 handler 选择，不能改变工具白名单。
@@ -4992,11 +5081,17 @@ def _intent_prompt_tools(fallback: dict | None, question: str) -> set[str]:
     from app.agent_core.intent_layer import has_external_scope, resolve_intent_decision
 
     label = str((fallback or {}).get("intent") or "")
-    tools = set(INTENT_TOOLS.get(label) or ()) or (
-        set(TOOL_REGISTRY) - WRITE_TOOLS - OWNER_ONLY_TOOLS)
+    # 与执行层共用同一口径：开放语义（general）不是「只有 6 个工具」，
+    # 而是全部只读工具；否则规则初判成 general 时，模型连 search_contact
+    # 都看不到，只能反问用户（2026-12-21 百家姓事故）。
+    catalog = _open_semantics_tools(False)
+    if label in OPEN_SEMANTICS_INTENTS:
+        tools = set(catalog)
+    else:
+        tools = set(INTENT_TOOLS.get(label) or ()) or set(catalog)
     if has_external_scope(question) or resolve_intent_decision(
             question, fallback).scope == "external":
-        tools |= set(TOOL_REGISTRY) - WRITE_TOOLS - OWNER_ONLY_TOOLS
+        tools |= catalog
     return tools & set(TOOL_REGISTRY)
 
 
@@ -8325,6 +8420,9 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
                 if not text:
                     text = ("请补充：" + "、".join(parts)) if parts else "能再说明一下你的具体需求吗？"
                 answer = f"{display_name(ctx.sender, ctx.sender_id)}，{text}"
+                # 纯文本澄清与 _stage_plan 的 CLARIFY 分支共用同一挂起入口：
+                # 不登记 pending，用户下一句补充会被当成全新问题（多轮上下文断链）。
+                _park_text_clarify(ctx.evt, ctx.question)
                 await compose_turn(
                     Turn(ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, answer, "INTENT-GATE"),
                     send=send_reply, record=record_history,
@@ -8351,6 +8449,10 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
         # trace.intent 跟着写最终 handler 名，alias 前后不再各记一份。
         _trace_set("intent", str(intent.get("intent") or ""))
     ctx.intent = intent
+    if ctx.evt.get("_clarify_merged"):
+        # 合并补充的问题 = 原任务 + 用户补充，任何单点快路径都只能答一半；
+        # 标记进入 intent_decision，由 fast_path 门禁统一拒绝（I2/I5）。
+        intent["_clarify_merged"] = True
     # 2026-12-08 新增：闲聊域统一入口；吐槽继续走主对话，画像走群聊证据链路。
     if str(intent.get("intent") or "") == "chitchat":
         casual = await maybe_answer_casual_chat(
@@ -8384,6 +8486,9 @@ async def _stage_plan(ctx: _TurnState) -> Decision:
     if not clarify_answered and decision.need_clarify:
         clarify_question = decision.clarify_question or str(intent.get("clarify_question") or "")
         if clarify_question:
+            # 纯文本澄清也要登记挂起：否则用户下一句补充会被当成全新问题，
+            # 多轮上下文断链（2026-12-21「百家姓第1/第3姓氏」反复澄清→答成部门人数）。
+            _park_text_clarify(ctx.evt, ctx.question)
             return _reply(f"{display_name(ctx.sender, ctx.sender_id)}，{clarify_question}",
                           "CLARIFY")
     # 艾特全群：模型判成 action/mention_all，必须真的构造全员@消息；
@@ -8941,36 +9046,10 @@ def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
     if stream_mid and not mark_message_seen(stream_mid):
         # 补偿任务已先处理过这条（事件流晚到），不能重复入队。
         return
-    # 澄清挂起（F19 §5.8）：本群有挂起澄清时，数字或选项文本优先解释为点选答案。
+    # 澄清挂起（F19 §5.8）：本群有挂起澄清时，数字/选项/自由文本都解释为补充。
     # 必须在触发词过滤前：用户可能直接回「1」，也可能带 @机器人 回。
-    pend = pending_clarifies.get(cid)
-    pend_ans = _clarify_reply_option(
-        evt.get("content") or "", pend["options"]) if pend else None
-    if pend and not pend_ans:
-        # 用户常用「去云文档搜」这类自由文本回答澄清，
-        # 不能因为没点数字/没复述选项就再次挂起。
-        pend_ans = _free_text_clarify_answer(
-            evt.get("content") or "", pend["options"])
-    if pend and pend_ans:
-        # 先校验超时与提问者，校验通过后再移除挂起，避免误销毁他人状态
-        if time.time() > pend["expires"]:
-            pending_clarifies.pop(cid, None)
-            spawn(_say(cid, "澄清已超时失效，请重新 @ 我描述一下～"))
-            return
-        sender_oid = str(evt.get("sender_open_dingtalk_id") or "")
-        if not _is_clarify_asker(sender_oid, pend):
-            # 其他人的回复（含误点卡片带出的引用文本）直接丢弃，
-            # 不回消息、不消费挂起，也不当成新问题处理。
-            print(f"[CLARIFY] 非原提问者文本回复，静默忽略: "
-                  f"{(sender_oid or evt.get('sender') or '空')}")
-            return
-        pending_clarifies.pop(cid, None)  # 防重放
-        combined = _combined_question(pend, pend_ans)
-        print(f"[CLARIFY] 文本点选({cid[-8:]}) -> {combined}")
-        enqueue_event(queue, ({"sender": evt.get("sender", ""),
-                               "conversation_id": cid,
-                               "sender_open_dingtalk_id": evt.get("sender_open_dingtalk_id", ""),
-                               "content": combined, "_skip_clarify": True}, combined))
+    # 统一入口同时服务事件流、卡片回调与补偿补投。
+    if _consume_pending_clarify(evt, queue):
         return
     ok, question = fast_path_ok(evt)
     if not ok:
@@ -9703,6 +9782,67 @@ CATCHUP_LOOKBACK_SECONDS = max(45, int(os.getenv("MISSED_MSG_LOOKBACK_SECONDS", 
 _CATCHUP_START_TS = time.time()
 
 
+def _process_catchup_messages(cid: str, messages: list, queue: asyncio.Queue) -> None:
+    """处理一批补偿拉取的群历史消息。
+
+    与事件流共用同一处澄清挂起消费入口：pending 存在时，非 @ 的补充消息
+    也必须并入原问题，否则补偿补投会把补充当成全新问题（2026-12-21 百家姓事故）。
+    只有 @机器人 的消息或已消费的澄清补充才标记 messageId 去重；其他消息留给事件流。
+    """
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        mid = str(msg.get("messageId") or "").strip()
+        text = str(msg.get("text") or "").strip()
+        # 补偿拉到的群消息在过滤前先结构化落库：撤回取原话按 message_id
+        # 精确命中，不能只覆盖 @机器人 的消息。
+        if mid and text:
+            msg_ts = str(_pick(msg, "createdAt", "createTime", "sendTime",
+                               "time") or "").strip()
+            record = {
+                "conversation_id": cid,
+                "sender": str(msg.get("sender") or ""),
+                "sender_id": str(msg.get("senderId") or ""),
+                "message_id": mid,
+                "content": text,
+            }
+            if msg_ts:
+                record["ts"] = msg_ts
+            log_store.append_chat_message(record)
+        if not mid or not text:
+            continue
+        if mid in _processed_message_ids:
+            continue
+        sender = str(msg.get("sender") or "")
+        sender_oid = str(msg.get("senderId") or "")
+        evt = {
+            "event_id": f"catchup:{mid}",
+            "message_id": mid,
+            "conversation_id": cid,
+            "sender": sender,
+            "sender_open_dingtalk_id": sender_oid,
+            "sender_id": sender_oid,
+            "content": text,
+        }
+        consumed = _consume_pending_clarify(evt, queue)
+        if consumed == "enqueued":
+            # 已合并入队，标记已见防止事件流晚到重复处理。
+            mark_message_seen(mid)
+            print(f"[CATCHUP] 补投澄清补充 {sender}@{cid[-8:]}: {text[:50]}")
+            continue
+        if not is_robot_mention(text):
+            continue
+        if not mark_message_seen(mid):
+            continue
+        ok, question = fast_path_ok(evt)
+        if not ok or not question:
+            continue
+        if not mark_content_seen(cid, sender, question):
+            continue
+        print(f"[CATCHUP] 补投漏投消息 {sender}@{cid[-8:]}: {text[:50]}")
+        enqueue_event(queue, (evt, question))
+
+
 async def missed_message_catchup_loop(queue: asyncio.Queue) -> None:
     """DWS 事件流偶发漏投时，从群历史补齐 @机器人 消息；messageId 去重防双投。"""
     await asyncio.sleep(8)
@@ -9724,41 +9864,7 @@ async def missed_message_catchup_loop(queue: asyncio.Queue) -> None:
                 continue
             if not isinstance(data, dict) or data.get("error"):
                 continue
-            for msg in data.get("messages") or []:
-                if not isinstance(msg, dict):
-                    continue
-                mid = str(msg.get("messageId") or "").strip()
-                text = str(msg.get("text") or "").strip()
-                # 补偿拉到的群消息在过滤前先结构化落库：撤回取原话按 message_id
-                # 精确命中，不能只覆盖 @机器人 的消息。
-                if mid and text:
-                    log_store.append_chat_message({
-                        "conversation_id": cid,
-                        "sender": str(msg.get("sender") or ""),
-                        "sender_id": str(msg.get("senderId") or ""),
-                        "message_id": mid,
-                        "content": text,
-                    })
-                if not mid or not text or not is_robot_mention(text):
-                    continue
-                if not mark_message_seen(mid):
-                    continue
-                sender = str(msg.get("sender") or "")
-                evt = {
-                    "event_id": f"catchup:{mid}",
-                    "message_id": mid,
-                    "conversation_id": cid,
-                    "sender": sender,
-                    "sender_open_dingtalk_id": str(msg.get("senderId") or ""),
-                    "content": text,
-                }
-                ok, question = fast_path_ok(evt)
-                if not ok or not question:
-                    continue
-                if not mark_content_seen(cid, sender, question):
-                    continue
-                print(f"[CATCHUP] 补投漏投消息 {sender}@{cid[-8:]}: {text[:50]}")
-                enqueue_event(queue, (evt, question))
+            _process_catchup_messages(cid, data.get("messages") or [], queue)
         await asyncio.sleep(CATCHUP_POLL_SECONDS)
 
 

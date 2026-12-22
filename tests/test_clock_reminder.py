@@ -16,7 +16,7 @@ import json
 import re
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -86,27 +86,35 @@ class LedgerTest(unittest.TestCase):
     def test_persist_across_instances(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "clock_reminder.json"
-            key = ReminderLedger.key("2026-12-15", "08:55", "cid-a")
+            now = datetime.now()
+            key = ReminderLedger.key(now.date(), "08:55", "cid-a")
             first = ReminderLedger(path)
             self.assertFalse(first.has(key))
-            first.mark(key, datetime(2026, 12, 15, 8, 55))
+            first.mark(key, now)
             self.assertTrue(first.has(key))
             # 新实例（模拟进程重启）读回来仍然是已发
             self.assertTrue(ReminderLedger(path).has(key))
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))[key][:10],
-                             "2026-12-15")
+                             now.date().isoformat())
 
     def test_broken_file_does_not_crash(self) -> None:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "clock_reminder.json"
             path.write_text("{不是 json", encoding="utf-8")
+            now = datetime.now()
+            key = ReminderLedger.key(now.date(), "08:55", "cid-a")
             ledger = ReminderLedger(path)
             self.assertFalse(ledger.has("x"))
-            ledger.mark("2026-12-15#08:55#cid-a")
-            self.assertTrue(ledger.has("2026-12-15#08:55#cid-a"))
+            ledger.mark(key, now)
+            self.assertTrue(ledger.has(key))
 
 
 class ClockReminderTickTest(unittest.TestCase):
+    @staticmethod
+    def _today_at(hour: int, minute: int) -> datetime:
+        """用当天日期，避免硬编码日期超出 ledger 保留窗口（测试随真实日期运行）。"""
+        return datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+
     def setUp(self) -> None:
         self._old_ledger = getattr(reply_bot, "_CLOCK_LEDGER", None)
         self._tmp = TemporaryDirectory()
@@ -131,7 +139,7 @@ class ClockReminderTickTest(unittest.TestCase):
         return asyncio.run(go()), sent
 
     def test_sends_once_to_every_group(self) -> None:
-        got, sent = self._tick(datetime(2026, 12, 15, 8, 55))
+        got, sent = self._tick(self._today_at(8, 55))
         self.assertEqual(sorted(got), ["cid-a", "cid-b"])
         self.assertEqual(len(sent), 2)
         for _, text in sent:
@@ -142,20 +150,20 @@ class ClockReminderTickTest(unittest.TestCase):
             self.assertNotIn("http", _visible(text))
 
     def test_second_tick_same_slot_is_idempotent(self) -> None:
-        self._tick(datetime(2026, 12, 15, 8, 55))
-        got, sent = self._tick(datetime(2026, 12, 15, 8, 58))
+        self._tick(self._today_at(8, 55))
+        got, sent = self._tick(self._today_at(8, 58))
         self.assertEqual(got, [])
         self.assertEqual(sent, [])
 
     def test_evening_wording(self) -> None:
-        _, sent = self._tick(datetime(2026, 12, 15, 18, 30), chats=("cid-a",))
+        _, sent = self._tick(self._today_at(18, 30), chats=("cid-a",))
         self.assertEqual(len(sent), 1)
         self.assertIn("下班", sent[0][1])
 
     def test_not_due_does_nothing(self) -> None:
-        for now in (datetime(2026, 12, 15, 8, 54),
-                    datetime(2026, 12, 15, 9, 6),
-                    datetime(2026, 12, 15, 12, 0)):
+        for now in (self._today_at(8, 54),
+                    self._today_at(9, 6),
+                    self._today_at(12, 0)):
             got, sent = self._tick(now)
             self.assertEqual((got, sent), ([], []), now)
 
@@ -166,10 +174,10 @@ class ClockReminderTickTest(unittest.TestCase):
         async def go():
             with patch.object(reply_bot, "send_reply", failing_send):
                 return await reply_bot.clock_reminder_tick(
-                    now=datetime(2026, 12, 15, 8, 55), chats=["cid-a"])
+                    now=self._today_at(8, 55), chats=["cid-a"])
 
         self.assertEqual(asyncio.run(go()), [])
-        got, sent = self._tick(datetime(2026, 12, 15, 8, 56), chats=("cid-a",))
+        got, sent = self._tick(self._today_at(8, 56), chats=("cid-a",))
         self.assertEqual(got, ["cid-a"])
         self.assertEqual(len(sent), 1)
 

@@ -8,7 +8,9 @@ PLANNER_SYSTEM = (
     "</role>\n"
     "<protocol>\n"
     "1) 复述真实诉求：连隐含条件一起写进 goal（时间范围、对象、是否要全量、是否要对比）。\n"
-    "2) 列出未知项：要答准还缺哪些信息，写进 unknowns；每个未知项都要有对应查询步骤。\n"
+    "2) 列出未知项：要答准还缺哪些信息，写进 unknowns；每个未知项都要有对应查询步骤。"
+    "公开信息、外部常识或内部通讯录/群聊里能查到的未知项一律排步骤用工具解决，"
+    "禁止反问用户「你想查哪个」；只有用户私有且工具查不到的信息才向用户确认。\n"
     "3) 判断题型：事实查询→必须查；统计/集合/对比（谁没/最多/全部/占比/名单）→必须先取全量再计算，"
     "禁止用少量样本下结论；可枚举/可验证/精确计算（排列组合、真假约束、排名推理、计数、数值运算、"
     "日期间隔）→必须调用 run_calculation 写代码穷举求解，禁止心算或凭直觉给数字；"
@@ -68,6 +70,9 @@ PLANNER_SYSTEM = (
     "第一次只返回方案（不提交）；用户确认后再用 confirm=1 提交；"
     "缺少职务代理人/入职日期时按工具提示向用户追问\n"
     "- 多步依赖：先搜索拿 nodeId/userId/id，再读取；参数可用 \"$1\"、\"$1.nodeId\"、\"$1.userId\" 引用上一步结果\n"
+    "- 「百家姓第N个姓氏的人员各查M个」：先确定第N个姓氏（百家姓依次赵/钱/孙/李…，不确定先用 search_web 查），"
+    "再用 search_contact{name:姓氏} 分别查人并从结果取前 M 个；姓氏是明确约束，不得解释成性别，"
+    "也不得因为「不知道姓氏」就反问用户\n"
     "- 查人/主管优先 user_detail；查文档/表格先 search_drive；查纪要先 search_minutes；查群消息用 search_chat\n"
     "- 问 example_repo 公共组件/指令/hook 用法（PlusTable、PlusPage、DataSelect、v-hasPermi、组件 props 等）："
     "必须用 gitlab_search_code 搜组件名/关键字定位文件，必要时 gitlab_tree 列目录，再用 gitlab_read_file "
@@ -114,7 +119,7 @@ PLANNER_TOOL_HINTS = {
     "search_drive": '查钉盘/文档空间文件；参数 query（文件名关键词）',
     "read_doc": '读在线文档正文；参数 node（nodeId）',
     "search_chat": '查群消息；参数 keyword、days。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论',
-    "search_contact": '查人/部门成员/某职位的人；参数 name、dept 或 role。只用于身份/组织信息，不用于性格/画像/行为评价',
+    "search_contact": '查人/部门成员/某职位的人；参数 name（姓名或单个姓氏）、dept、role、gender。只用于身份/组织信息，不用于性格/画像/行为评价',
     "user_detail": '查档案/部门/职位/直属主管；参数 name 或 user_id；不传=提问者本人。只用于身份/组织信息，不用于性格/画像/群聊行为分析',
     "search_calendar": '查日程；参数 days',
     "search_minutes": '查会议纪要；参数 query、days',

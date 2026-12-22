@@ -71,8 +71,11 @@ def _run(coro):
 # ---------------------------------------------------------------- MR 命令解析
 
 def _mr_variants_actual() -> str:
-    cases = ("合并 develop 到 uat", "帮我把 develop 合并至 uat",
-             "把 develop 合并进 uat", "创建 mr develop -> uat",
+    cases = ("合并 develop 到 uat", "合并 develop 到 uat。",
+             "帮我把 develop 合并到 uat", "帮我把 develop 合并至 uat",
+             "把 develop 合并进 uat",
+             "创建 mr develop -> uat", "MR develop -> uat",
+             "创建 develop 到 uat 的合并请求",
              "merge request develop into uat", "develop 到 uat",
              "@智能小助手 合并 develop 到 uat")
     got = {analyze_content(t).command for t in cases}
@@ -81,7 +84,8 @@ def _mr_variants_actual() -> str:
 
 def _mr_ambiguous_actual() -> str:
     cases = ("合并请求 1 的状态是什么", "develop 是哪个分支",
-             "把代码合并到 uat", "合并 develop 到 uat 吗")
+             "把代码合并到 uat", "合并 develop 到 uat 吗",
+             "PlusTable 怎么用")
     got = {analyze_content(t).command for t in cases}
     return "ALL_EMPTY" if got == {""} else f"实际集合={got}"
 
@@ -378,9 +382,11 @@ def _clock_reminder_actual() -> str:
 
     with TemporaryDirectory() as tmp:
         reply_bot._CLOCK_LEDGER = ReminderLedger(Path(tmp) / "clock.json")
+        # 用「当天」日期：ledger 按真实 now 清理旧键，硬编码历史日期会被立刻剪掉。
+        today = datetime.now()
         try:
-            first = _run(go(datetime(2026, 12, 15, 8, 55)))
-            second = _run(go(datetime(2026, 12, 15, 8, 58)))
+            first = _run(go(today.replace(hour=8, minute=55, second=0, microsecond=0)))
+            second = _run(go(today.replace(hour=8, minute=58, second=0, microsecond=0)))
         finally:
             reply_bot._CLOCK_LEDGER = old
     if sorted(first) != ["cid-a", "cid-b"] or second:
@@ -413,7 +419,8 @@ def _clock_reminder_evening_actual() -> str:
     async def go():
         with patch.object(reply_bot, "send_reply", fake_send):
             return await reply_bot.clock_reminder_tick(
-                now=datetime(2026, 12, 15, 18, 30), chats=["cid-a"])
+                now=datetime.now().replace(hour=18, minute=30, second=0, microsecond=0),
+                chats=["cid-a"])
 
     with TemporaryDirectory() as tmp:
         reply_bot._CLOCK_LEDGER = ReminderLedger(Path(tmp) / "clock.json")
@@ -440,7 +447,8 @@ def _mr_create_success() -> str:
         result = _run(gitlab_tools.create_merge_request("develop", "uat"))
     payload = api.call_args.kwargs.get("payload") or {}
     return (f"ok={result.get('ok')} created={result.get('created')} url={result.get('web_url')} "
-            f"title={payload.get('title')} squash={payload.get('squash')} "
+            f"title={payload.get('title')} source={payload.get('source_branch')} "
+            f"squash={payload.get('squash')} "
             f"remove_source={payload.get('remove_source_branch')}")
 
 
@@ -1029,6 +1037,29 @@ def _route_clarify_registers() -> str:
             f"biz={pend.get('biz_id')} replied={send.called}")
 
 
+def _context_clarify_merge_actual() -> str:
+    """P0 黄金（2026-12-21）：纯文本澄清后用户补充必须合并回原任务，不得当新问题。
+
+    事故：查百家姓第1/第3姓氏的人员 → 机器人纯文本反问 → 用户答「公司人员姓氏」
+    却被当成全新问题反复澄清、最后答成部门人数（多轮上下文断链）。
+    """
+    cid = "cid-clarify-merge"
+    original = "查询百家姓中的第1个和第3个姓氏的人员。各查5个。"
+    evt = {"conversation_id": cid, "sender": "邹京龙",
+           "sender_open_dingtalk_id": "oid-zjl", "sender_id": "uid-zjl"}
+    reply_bot.pending_clarifies.pop(cid, None)
+    reply_bot._park_text_clarify(evt, original)
+    pend = reply_bot.pending_clarifies.get(cid)
+    parked = bool(pend and pend.get("original") == original
+                  and pend.get("options") == [])
+    ans = (reply_bot._free_text_clarify_answer("公司人员姓氏", pend["options"])
+           if pend else None)
+    merged = (reply_bot._combined_question(pend, ans) if (pend and ans) else "")
+    merged_ok = merged.startswith(original) and "公司人员姓氏" in merged
+    reply_bot.pending_clarifies.pop(cid, None)
+    return f"parked={parked} merged_ok={merged_ok}"
+
+
 def _admission_gate_matrix() -> str:
     """P0 黄金：准入层保留高置信正常命中，拦下动作模式冲突/范围冲突。"""
     from app.agent_core.intent_admission import AdmissionVerdict, check
@@ -1505,9 +1536,10 @@ def _intent_prompt_compact_contract() -> str:
     # 加 POI few-shot 示例（trace t8d627882 slots 全缺根因）后放宽到 6460；
     # 2026-12-17 加「修饰性要求不拆独立子问题」规则 15 修正与事故反例
     # （t019cfa99 image_gen 被兜底切分硬拆 multi_task）后放宽到 6860；
-    # 加「逐人汇总 answer_shape=list」规则 14 扩展（t3ce5652c 形态锁）后放宽到 6910。
-    # 仍用于防止无意识膨胀：prompt 只能因明确的新能力而变长，改其他规则须先压缩。
-    compact = len(prompt) < 6910
+    # 加「逐人汇总 answer_shape=list」规则 14 扩展（t3ce5652c 形态锁）后放宽到 6910；
+    # 2026-12-21 加「可查未知项不反问用户 + 外部/内部跨步取证」规则与百家姓组合示例
+    # （t230d67fb 多轮澄清/答成部门人数事故）后放宽到 7550。
+    compact = len(prompt) < 7550
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -3800,12 +3832,12 @@ def build_cases() -> list[Case]:
           "gitlab:mr:develop:uat",
           lambda: analyze_content("合并 develop 到 uat").command,
           match="eq", repro="python -c \"from app.agent_core.content_semantics import analyze_content; print(analyze_content('合并 develop 到 uat').command)\""),
-        C("mr_cmd_variants", "7 种说法都识别成同一命令",
+        C("mr_cmd_variants", "11 种说法都识别成同一命令",
           "ALL_OK", _mr_variants_actual, match="eq",
-          repro="见 tests/run_verified.py 中 _mr_variants_actual 的 7 条输入"),
-        C("mr_cmd_reject_ambiguous", "4 条易误判语句必须返回空命令",
+          repro="见 tests/run_verified.py 中 _mr_variants_actual 的 11 条输入"),
+        C("mr_cmd_reject_ambiguous", "5 条易误判语句必须返回空命令",
           "ALL_EMPTY", _mr_ambiguous_actual, match="eq",
-          repro="见 _mr_ambiguous_actual 的 4 条输入"),
+          repro="见 _mr_ambiguous_actual 的 5 条输入"),
         C("clock_cmd_variants", "「打卡」7 种说法都识别为打卡入口命令",
           "ALL_OK", _clock_cmd_actual, match="eq",
           repro="python -c \"from app.agent_core.content_semantics import analyze_content; print(analyze_content('帮我打卡').command)\""),
@@ -3836,6 +3868,9 @@ def build_cases() -> list[Case]:
         C("clarify_before_fast_path", "要澄清的决策必须带问句，快路径不得抢答「确认」",
           "OK", _clarify_before_fast_path_actual, match="eq",
           repro="见 _clarify_before_fast_path_actual：need_clarify 时 pipeline_log 必须被拒"),
+        C("context_clarify_merge", "纯文本澄清后用户补充必须合并回原任务，不被当成新问题",
+          "parked=True merged_ok=True", _context_clarify_merge_actual, match="eq",
+          repro="见 _context_clarify_merge_actual：2026-12-21 百家姓第1/第3姓氏多轮断链事故"),
         C("pending_write_confirm_flow", "写操作先挂起，回「确认」才执行且不重复执行",
           "OK", _pending_write_flow_actual, match="eq",
           repro="见 _pending_write_flow_actual（mock run_dws，不发真消息）"),
@@ -3850,6 +3885,8 @@ def build_cases() -> list[Case]:
           repro="见 _mr_create_success（模拟 GitLab 返回）"),
         C("mr_create_title_from_commit", "未指定标题时用源分支最新提交标题",
           "title=fix(wms): 修 bug", _mr_create_success),
+        C("mr_create_source_branch", "创建 MR 时必须带正确的源分支",
+          "source=develop", _mr_create_success),
         C("mr_create_no_squash", "创建 MR 时不开启 squash",
           "squash=False", _mr_create_success),
         C("mr_create_keep_source_branch", "创建 MR 时不删除源分支",
@@ -4320,7 +4357,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=6900 compact=True sparse_schema=True no_ignored=True "
+          "chars=7477 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",
