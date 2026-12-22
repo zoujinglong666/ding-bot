@@ -271,12 +271,27 @@ def _write_console(conn: sqlite3.Connection, line: str) -> None:
 
 def _write_chat_message(conn: sqlite3.Connection, record: dict) -> None:
     conv = str(record.get("conversation_id") or "")
+    mid = str(record.get("message_id") or "").strip()
+    # 2026-12-21：chat_messages 写入按 messageId 幂等。
+    # 事件流与历史补偿会先后投递同一条消息，旧实现无条件 INSERT 导致同一条消息
+    # 落库多行（一次事故 18 条唯一 message_id 写出 85 行）；首条记录的时间是
+    # 最接近原始消息时间的，重复投递直接忽略，不覆盖原 ts。
+    if mid:
+        exists = conn.execute(
+            "SELECT 1 FROM chat_messages WHERE message_id=? LIMIT 1",
+            (mid,)).fetchone()
+        if exists:
+            return
+    raw_ts = record.get("ts")
+    parsed = _parse_log_time(raw_ts) if raw_ts else None
+    ts = (parsed.isoformat(timespec="milliseconds") if parsed
+          else (str(raw_ts) if raw_ts else _ts()))
     conn.execute(
         "INSERT INTO chat_messages(ts,conversation_id,conv_suffix,sender,sender_id,"
         "message_id,content) VALUES(?,?,?,?,?,?,?)",
-        (record.get("ts") or _ts(), conv, conv[-8:],
+        (ts, conv, conv[-8:],
          str(record.get("sender") or ""), str(record.get("sender_id") or ""),
-         str(record.get("message_id") or ""), str(record.get("content") or "")[:4000]),
+         mid, str(record.get("content") or "")[:4000]),
     )
 
 
