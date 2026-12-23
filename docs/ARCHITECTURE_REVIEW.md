@@ -345,6 +345,23 @@ B 版＝切换候选（`<intents>` 改 `<capabilities>`，顶层只输出 `capab
   需要模型槽位支持才能把判据从工程侧拿掉，本轮只做了**词表归一**（一把手/副职判据改读 `words.py`），没动判断归属。
 - `agent_intent._GUARD_FILTER_WORDS`（子问题是否凭空多出筛选词）：判断归属在覆盖阶段，属跨层重构，另批做。
 
+### P8｜把「没清掉的」逐项查清并修掉（2026-12-23）
+
+上一轮（P6/P7）留了 5 项「明确没清」的清单。这一轮按 AGENTS.md 的规矩，一项一个不变量、
+一个独立提交，逐项查清**到底该归哪一层**，而不是照着清单直接删。
+
+| 项 | 查清后的结论 | 处置 |
+|---|---|---|
+| `tests/properties` 两条 AST 守卫失败 | 守卫只写在 `--ignore=tests/properties` 目录里 → **标准回归根本跑不到**，两条在 HEAD 上就已失败（长时段导出自建后台任务、8 处 `zip` 未声明 `strict`） | 修代码 + 把扫描实现抽到 `tests/ast_guards.py`（唯一一份）+ 黄金用例 `ast_invariants_enforced` 接进标准回归 |
+| `_GUARD_FILTER_WORDS`（子问题编造筛选词） | 归属点**不是覆盖层**：multi_task 升级（intent_layer）也消费同一份子问题清单，且发生在覆盖阶段**之前**；放覆盖层的话，被编造的子问题会先变成一个独立待答任务，答复里就会出现用户从没提过的条件 | 归**意图契约层**（`intent_contract.invents_filter` / `quotes_only`），意图层删本地副本；黄金用例 `sub_question_validity_owner` |
+| `_ASK_LIST_RE` / `_ASK_COUNT_RE` / `_GENDER_RE` / `_ORG_NOISE_RE` | 查清了：它们**已经只在降级路径生效**（规则初判 / 向量路由补槽 / 多任务子意图兜底 / 提示词素材）；模型路径的 `answer_shape`/`gender`/`role` 一律以模型为准（`intent_layer.repaired_slots` 只带 `subtasks`） | 不能直接删（删了降级路径上的「有几个人」会失答）。本轮把「已确认是兜底」写进 AGENTS.md §6，迁移动作留到「模型槽位在降级路径也可用」之后 |
+| `content_semantics` 角色语义 | 词表已归一（P7），但「这是不是角色问句」仍由工程侧拍板 | 留在待清理（需模型 `slots.role` 支持） |
+| `fast_path_guards` 4 条判据 | 逐条看了：`guard_group_owner` / `guard_unspoken` / `guard_whole_org` / `guard_redpacket` **已经只读模型槽位**；仍有问法语义的是 `guard_product_link` / `guard_top_leader` / `guard_pipeline_log` / `guard_pipeline_status` | 收敛到模型槽位需要先在意图提示词里给出可区分的槽位，而提示词体积守卫余量只有几十字符 → 属另一批（P3 续），本轮只把结论写进 AGENTS.md §6 |
+
+**教训（值得写进 AGENTS.md）**：清单上写着「→ 归 X 层」不等于那个层就是对的归属点——
+`_GUARD_FILTER_WORDS` 就差点被搬到一个更晚的层，而那里根本来不及保护 multi_task 升级。
+先问「谁消费这个判断、谁最早消费它」，再定归属。
+
 ### 验证
 
 ```powershell

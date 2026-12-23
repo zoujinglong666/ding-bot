@@ -4011,6 +4011,105 @@ def _ast_invariants_enforced() -> str:
     return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
 
 
+def _sub_question_validity_owner() -> str:
+    """P8 黄金：子问题合法性只有一个归属点（意图契约层）。
+
+    背景：模型偶尔把示例里的筛选词搬进子问题（用户问「我们部门有哪些运维」，
+    子问题却写成「我们部门有哪些女运维」），答复与未答提示就会复述一个用户
+    从没提过的条件。
+
+    归属点为什么是契约层而不是覆盖层（2026-12-23 修正此前「归覆盖阶段」的笔记）：
+    multi_task 升级（intent_layer）也在消费同一份子问题清单，而它发生在覆盖阶段
+    **之前** —— 判断若放在覆盖层，被编造的子问题会先变成一个独立待答任务。
+    契约层（intent_contract）校验后的清单被两处共同消费 → 判断只有一处。
+
+    本用例守住：
+      1) 编造的子问题被丢弃，且不会升级成 multi_task 任务、也不会变成覆盖缺口；
+      2) 用户真说过的筛选词不能被误杀；
+      3) 这条判断全仓只有一份实现（旧副本不得复活）。
+    """
+    import io
+    import contextlib
+
+    from app.agent_core import intent_contract
+    from app.agent_core.delivery import coverage
+    from app.agent_core.intent_layer import resolve_intent_decision
+    from app.intent import agent_intent
+
+    problems: list[str] = []
+
+    def _decision(model: dict, question: str) -> dict:
+        fallback = {"intent": "general", "slots": {}, "source": "llm"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            return agent_intent._normalize_intent_result(model, fallback, question, "")
+
+    # 1) 编造筛选词的子问题被丢弃
+    invented = {"intent": "role_members", "confidence": 0.9, "source": "llm",
+                "slots": {"role": "运维"},
+                "sub_questions": [{"text": "我们部门有哪些女运维",
+                                   "answer_type": "list"}]}
+    dec = _decision(invented, "我们部门有哪些运维")
+    texts = [str(sq.get("text") or "") for sq in dec.get("sub_questions") or []]
+    if any("女" in t for t in texts):
+        problems.append(f"invented_kept:{texts}")
+
+    # 2) 编造的子问题不得升级成 multi_task（否则会变成一个独立待答任务）
+    with contextlib.redirect_stdout(io.StringIO()):
+        routed = resolve_intent_decision("我们部门有哪些运维", dec)
+    if routed.intent == "multi_task":
+        problems.append(f"invented_promoted:{routed.intent}")
+
+    # 3) 编造的子问题不得变成覆盖缺口（用户没提的条件不该被要求答复）
+    gaps = coverage.resolve_gaps("我们部门有哪些运维", dec, "运维共 3 人")
+    if any("女" in g for g in gaps):
+        problems.append(f"invented_gap:{gaps}")
+
+    # 4) 用户真说过的筛选词不能被误杀
+    real = {"intent": "role_members", "confidence": 0.9, "source": "llm",
+            "slots": {"role": "运维", "gender": "女"},
+            "sub_questions": [{"text": "我们部门有哪些女运维",
+                               "answer_type": "list"}]}
+    dec_real = _decision(real, "我们部门有哪些女运维")
+    texts_real = [str(sq.get("text") or "") for sq in dec_real.get("sub_questions") or []]
+    if not any("女" in t for t in texts_real):
+        problems.append(f"real_dropped:{texts_real}")
+
+    # 5) 两条真诉求仍按原样升级 multi_task（不能因为这次收敛而退化）
+    two = {"intent": "general", "confidence": 0.9, "source": "llm", "slots": {},
+           "sub_questions": [{"text": "查一下陈潘的职位", "answer_type": "text"},
+                             {"text": "再查一下李四的部门", "answer_type": "text"}]}
+    dec_two = _decision(two, "查一下陈潘的职位，再查一下李四的部门")
+    with contextlib.redirect_stdout(io.StringIO()):
+        routed_two = resolve_intent_decision("查一下陈潘的职位，再查一下李四的部门", dec_two)
+    if routed_two.intent != "multi_task":
+        problems.append(f"multi_task_lost:{routed_two.intent}")
+
+    # 6) 判断只有一份实现
+    retired = {"_GUARD_FILTER_WORDS", "_sub_invents_filter", "_in_quote_only"}
+    owners = {"INVENTED_FILTER_WORDS", "invents_filter", "quotes_only"}
+    for path in (Path(ROOT) / "app").rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if target.id in retired:
+                    problems.append(f"retired_def:{target.id}:{rel}")
+                if target.id in owners and rel != "app/agent_core/intent_contract.py":
+                    problems.append(f"owner_split:{target.id}:{rel}")
+    if not intent_contract.invents_filter("我们部门有哪些女运维", "我们部门有哪些运维"):
+        problems.append("invents_filter_broken")
+
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
@@ -5359,6 +5458,12 @@ def build_cases() -> list[Case]:
           _ast_invariants_enforced, match="eq",
           repro="两条守卫只写在 tests/properties，而默认 pytest 带 --ignore=tests/properties，"
                 "标准回归跑不到 → 守卫形同虚设（HEAD 上两条就已失败：长时段导出自建任务、8 处 zip 未声明 strict）"),
+        C("sub_question_validity_owner",
+          "P8 黄金：子问题合法性只有一个归属点（意图契约层），编造条件不得升级成任务或缺口",
+          "problems=0 [] ok=true",
+          _sub_question_validity_owner, match="eq",
+          repro="模型把示例里的「女运维」搬进子问题：用户没问的条件会出现在答复里；"
+                "判断若放覆盖层，multi_task 升级（更早发生）会先把它变成独立待答任务"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "

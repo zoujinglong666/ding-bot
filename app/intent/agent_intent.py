@@ -14,7 +14,8 @@ from app.agent_core.query_fragments import (
     ORG_SUFFIX_RE, extract_fragments, merge_into_slots,
 )
 from app.agent_core.intent_contract import (
-    apply_intent_contract, decide_gate, prompt_version, shadow_line,
+    apply_intent_contract, decide_gate, invents_filter, prompt_version,
+    quotes_only, shadow_line,
 )
 from app.agent_core.intent_exemplars import ALLOWED_INTENTS
 from app.agent_core.intent_source import is_trusted_source
@@ -715,15 +716,9 @@ def _clauses_after(question: str, matched_re: re.Pattern) -> str:
     return "，".join(p for p in clauses if not matched_re.search(p))
 
 
-# 模型偶尔把示例里的筛选词搬进子问题：用户没问「女运维」，子问题却写成
-# 「我们部门有哪些女运维」，未答提示就会向用户复述一个从没提过的条件。
-_GUARD_FILTER_WORDS = ("男", "女", "今天", "昨天", "本周", "上周", "本月")
-
-
-def _sub_invents_filter(text: str, question: str) -> bool:
-    """子问题凭空多出原文没有的强筛选词 → 判定为编造。"""
-    q = str(question or "")
-    return any(w in str(text or "") and w not in q for w in _GUARD_FILTER_WORDS)
+# 「模型给的这条子问题是不是用户真要的」由契约层唯一裁决
+# （app.agent_core.intent_contract：编造筛选词 / 只在引用块里），
+# 这里不再自带第二份判断——意图层只负责产出模型的理解。
 
 
 def _model_sub_questions(raw, question: str) -> list[dict]:
@@ -743,9 +738,9 @@ def _model_sub_questions(raw, question: str) -> list[dict]:
                 at = ""
             else:
                 continue
-            if not text or _sub_invents_filter(text, question):
+            if not text or invents_filter(text, question):
                 continue
-            if _in_quote_only(text, question):
+            if quotes_only(text, question):
                 # 模型把引用内容当成了本轮诉求：引用只是上下文，不能变成子问题。
                 continue
             if at not in _ALLOWED_ANSWER_TYPES:
@@ -1232,17 +1227,6 @@ def _name_query(name: str) -> str:
 from app.agent_core.common.text import QUOTED_BLOCK_RE  # noqa: F401
 from app.agent_core.common.text import ask_text as _ask_text  # noqa: F401
 from app.agent_core.common.text import strip_quoted  # noqa: F401
-
-
-def _in_quote_only(text: str, question: str) -> bool:
-    """子问题只出现在引用块里、本轮诉求没提 → 那是被引用内容的诉求，不是本轮的。"""
-    text = str(text or "").strip()
-    if not text:
-        return False
-    ask = strip_quoted(question)
-    if ask == str(question or "").strip():
-        return False  # 没有引用块
-    return text in str(question or "") and text not in ask
 
 
 # 职级从高到低；钉钉职位字段里没有 CEO，用中文职务兜底

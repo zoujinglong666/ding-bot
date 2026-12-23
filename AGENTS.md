@@ -150,6 +150,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 能力直出验收（2026-12-23） | `evals/capability_cutover_eval.py`：跑「双写 vs 能力直出」两版意图提示词，比较路由结论；判据与结论见 `docs/ARCHITECTURE_REVIEW.md` §7「P2 续切换验收」 |
 | 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
+| 子问题合法性（唯一归属点） | `app/agent_core/intent_contract.py`：`invents_filter`（子问题凭空多出原文没有的强筛选词 → 编造）/ `quotes_only`（子问题只出现在引用块里 → 不是本轮诉求）。multi_task 升级与覆盖缺口读的是同一份校验后清单，意图层不得再自带副本 |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
 | 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）/ `SLOT_TIME_WORDS`（宿槽归一抽 slots.time 用的措辞词表）/ `TIME_WORDS` + `match_word`（内容语义层观测字段 time_ref）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
 | 词表/正则的归属口径 | 协议与格式解析（表单、固定命令、字段行）**必须留**；领域受控词表**允许存在但要有唯一定义处**；规则层拍板语义的（猜题型/枚举性别/范围词/泛词）**属遗留，要迁到模型**——清单见 §6「待清理」 |
@@ -395,16 +396,31 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           黄金用例 lexicon_single_source（口径逐字冻结 + AST 扫描旧副本不许复活 + 单一出处不许分家）。
           回放差分：P1 夹具 34 回合与改动前逐条一致（仅耗时抖动）。
   待清理（需迁移后清；一条不变量一条黄金用例，禁止打包）：
-          规则层仍在拍板语义的：query_fragments._ASK_LIST_RE/_ASK_COUNT_RE（按措辞猜题型 →
-          模型 answer_shape）、_GENDER_RE（性别 → 模型 slots.gender）、
-          query_fragments._ORG_NOISE_RE（范围/泛词剔除 → 模型 scope/target_name）、
-          content_semantics 的角色语义（_ROLE_RE 的**词表**已归一，但「这是不是角色问句」
-          仍由工程侧拍板 → 归模型 slots.role）、
-          fast_path_guards 4 条 guard 判据（P3 续）、agent_intent._GUARD_FILTER_WORDS。
-          迁移前提：模型失败/超时时规则层必须仍有兜底口径，迁之前先确认兜底路径不会被掏空。
-          （_ASK_LIST_RE/_ASK_COUNT_RE/_GENDER_RE 是模型失败时的兜底口径与提示词素材，
-            直接删会掏空兜底路径；高管 criteria（reply_bot._exec_criteria）同理——
-            大模型定口径失败时必须退回确定性口径，这两条词表不是「多余」，是兜底。）
+          已收敛（2026-12-23 P8）：子问题合法性判断归**意图契约层**——
+          「模型给的这条子问题是不是用户真要的」只有一处实现
+          （app/agent_core/intent_contract：`invents_filter` 编造筛选词 /
+          `quotes_only` 只在引用块里），意图层不再自带副本。
+          归属点为什么不是覆盖层：multi_task 升级（intent_layer）也消费同一份
+          子问题清单，且发生在覆盖阶段**之前**——判断若放覆盖层，被编造的子问题
+          会先变成一个独立待答任务，答复里就会出现用户从没提过的条件。
+          黄金用例 sub_question_validity_owner（编造条件不升级成任务、不变成缺口；
+          用户真说过的条件不误杀；两条真诉求仍升级 multi_task）。
+          仍待清理：
+          · query_fragments._ASK_LIST_RE/_ASK_COUNT_RE（按措辞猜题型 → 模型 answer_shape）、
+            _GENDER_RE（性别 → 模型 slots.gender）、_ORG_NOISE_RE（范围/泛词剔除 →
+            模型 scope/target_name）：这三处**已确认只在降级路径生效**
+            （规则初判 classify_intent / 向量路由补槽 / 多任务子意图兜底 / 提示词素材），
+            模型路径的 answer_shape/gender/role 一律以模型为准（intent_layer 的
+            repaired_slots 只带 subtasks，不改这三个槽位）。
+            因此不能直接删：模型失败/超时时它们是唯一兜底，删了「有几个人」这类问题
+            在降级路径上会直接失答。真正的迁移动作是「模型 answer_shape/slots.gender
+            在降级路径也可用」之后，再删规则口径。
+          · content_semantics 的角色语义（_ROLE_RE 的**词表**已归一，但「这是不是角色问句」
+            仍由工程侧拍板 → 归模型 slots.role）。
+          · fast_path_guards 4 条 guard 判据（P3 续）：guard_product_link / guard_top_leader /
+            guard_pipeline_log / guard_pipeline_status 仍按问法形态判「问的是不是这类问题」，
+            收敛到模型槽位需要先在意图提示词里给出可区分的槽位（提示词体积余量见
+            evals/prompt_baseline.py 的长度守卫），属另一批。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

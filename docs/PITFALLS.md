@@ -1591,7 +1591,7 @@ python -c "from app.agent_core import embeddings; print(embeddings.available())"
 |---|---|---|
 | 引用只当上下文 | `agent_intent.strip_quoted` / `_ask_text` | 新增剥离引用块的唯一口径；`_fallback_sub_questions`、`_clauses_after`、`_ask_text` 全部改读它 |
 | 引用必须进问题 | `chat_tools.with_quoted_context(question, evt)` | 群聊网关 + 私聊入口共用同一拼接函数；私聊入口补上引用；`_quoted_context` 把引用压成一行，保证可剥离 |
-| 引用不是诉求 | `agent_intent._in_quote_only` | 模型给的子问题若只出现在引用块里、本轮诉求没提，直接丢弃 |
+| 引用不是诉求 | `app.agent_core.intent_contract.quotes_only` | 模型给的子问题若只出现在引用块里、本轮诉求没提，直接丢弃 |
 | 要澄清必须先有问句 | `app/agent_core/intent_layer.py` | `need_clarify` 且无 `clarify_question` 时补默认问句，杜绝「澄清分支被空字符串跳过」 |
 | 要澄清就没人能抢答 | `app/agent_core/fast_path.py::model_allows_fast_path` | `need_clarify` / `clarify_question` / `abstain_kind` 任一为真 → 所有快路径 deny |
 | 日志问法必须够具体 | `pipeline_service._is_log_question` | embedding 兜底阈值 0.55→0.62（「确认」0.56、「执行」0.554 被挡；真日志问法 ≥0.65） |

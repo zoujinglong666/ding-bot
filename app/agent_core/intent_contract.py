@@ -16,6 +16,7 @@ from typing import Any
 from app.agent_core import capabilities
 from app.agent_core.casual_chat import CASUAL_MODES, as_slots_dict, detect_casual_mode
 from app.agent_core.capabilities import MODES, definitions_view
+from app.agent_core.common.text import strip_quoted
 from app.agent_core.intent_exemplars import INTENT_EXEMPLARS, INTENT_HINTS
 
 INTENT_CONTRACT_VERSION = "2026-12-22.2"
@@ -166,6 +167,37 @@ class IntentContract:
     missing_slots: tuple[str, ...] = ()
     source: str = ""
     confidence: float = 0.0
+
+
+# ── 子问题合法性（契约层唯一裁决点）──────────────────────────────────────
+# 模型偶尔把示例里的筛选词搬进子问题（用户没问「女运维」，子问题却写成
+# 「我们部门有哪些女运维」），或把引用块里别人的诉求当成本轮诉求。
+# 这两类都是同一个判断：**模型给的这条子问题是不是用户真要的**。
+#
+# 归属契约层（而不是意图层或覆盖层）：
+#   · 意图层只负责产出模型的理解，不自己再判一次语义；
+#   · multi_task 升级（intent_layer）与覆盖缺口（delivery/coverage）读的
+#     都是契约层校验后的子问题清单 → 这条判断全仓只有一处。
+# 放覆盖层不行：覆盖阶段在 multi_task 升级之后，被编造的子问题会先变成一个
+# 独立待答任务，答复里就会出现用户从没提过的条件（「女运维」被当成本轮诉求）。
+INVENTED_FILTER_WORDS = ("男", "女", "今天", "昨天", "本周", "上周", "本月")
+
+
+def invents_filter(text: str, question: str) -> bool:
+    """子问题凭空多出原文没有的强筛选词 → 判定为编造。"""
+    q = str(question or "")
+    return any(w in str(text or "") and w not in q for w in INVENTED_FILTER_WORDS)
+
+
+def quotes_only(text: str, question: str) -> bool:
+    """子问题只出现在引用块里、本轮诉求没提 → 那是被引用内容的诉求，不是本轮的。"""
+    text = str(text or "").strip()
+    if not text:
+        return False
+    ask = strip_quoted(question)
+    if ask == str(question or "").strip():
+        return False  # 没有引用块
+    return text in str(question or "") and text not in ask
 
 
 def parse_intent_contract(raw: dict[str, Any], question: str = "") -> IntentContract:
