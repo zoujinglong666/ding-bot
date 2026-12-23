@@ -147,6 +147,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 请求包装/trace | `reply_bot.handle_event` |
 | 快路径门禁 | `app/agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny）；每条快路径的准入条件（槽位/固定命令/问法形态）挂在 `FastPathSpec.guard`，实现见 `app/agent_core/fast_path_guards.py`（**唯一调用点是门禁本身**，handler 不许再自带正则/槽位二次裁决） |
 | 能力注册表（2026-12-22） | `app/agent_core/capabilities.py` `CAPABILITIES`：一个能力 = 工具 + 确定性 route + 可靠性元数据（risk/必填槽位/覆盖/快路径）；`INTENT_ROUTES`/`INTENT_TOOLS`/`FAST_PATHS.intents`/`INTENT_DEFINITIONS`/`ANSWER_COMPLETE_INTENTS` 都是它的派生视图；新增能力只改这一处 |
+| 能力直出验收（2026-12-23） | `evals/capability_cutover_eval.py`：跑「双写 vs 能力直出」两版意图提示词，比较路由结论；判据与结论见 `docs/ARCHITECTURE_REVIEW.md` §7「P2 续切换验收」 |
 | 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
@@ -345,6 +346,13 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           影子日志 [INTENT-SHADOW] 增加 cap/cap_mismatch/cap_conflict，trace 与 turn.completed 同步。
           待办：影子数据达标后从提示词删掉 32 个 tag 枚举（需要真实流量样本）。
           黄金用例 p2_capability_direct_output
+  已验收（2026-12-23）：「删掉 tag 枚举」的切换验收 → 结论暂不切
+          evals/capability_cutover_eval.py 对真实意图模型跑「双写 vs 能力直出」两版提示词，
+          750 次调用：capability 有效率 100%、双写期 capability==tag 375/375；
+          但去掉标签输出会让 5–8% 真实流量路由漂移（chitchat↔general 兜底桶上约 2% 实质退化），
+          且 C5 答复质量未验证 → 保留双写；能力目录描述需按「能力语义」逐条改写
+          （已验证 knowledge/general 两条有效：分歧 14→10 条、准确率差 -1.03pp→+0.51pp）。
+          黄金用例 p2_capability_cutover_harness（保护验收工具的提示词转换）
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

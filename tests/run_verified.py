@@ -1654,6 +1654,48 @@ def _p3_fast_path_gate_owns_judgement() -> str:
     return (f"mismatch={len(mismatch)} {mismatch[:3]} dirty={len(dirty)} "
             f"{dirty[:3]} wired={len(wired)}/{len(guard_names)} ok={str(ok).lower()}")
 
+def _p2_capability_cutover_harness() -> str:
+    """P2 续黄金：切换验收工具本身必须可信。
+
+    验收结论（能不能去掉意图标签）全部来自 evals/capability_cutover_eval.py，
+    所以这个工具的「提示词转换」必须精确：只改该改的地方，能力清单一个字不少。
+    """
+    from app.agent_core.intent_exemplars import ALLOWED_INTENTS
+    from app.intent.agent_intent import INTENT_SYSTEM_PROMPT as prompt
+    from evals.capability_cutover_eval import capability_only_prompt, capability_oriented
+
+    problems: list[str] = []
+    candidate = capability_only_prompt(prompt)
+    # 切换候选：顶层不再输出 intent、段落改名、示例改字段、规则说清只输出能力
+    if '"intent":"","capability":""' in candidate:
+        problems.append("top_intent_kept")
+    if "<capabilities>" not in candidate or "<intents>" in candidate:
+        problems.append("section")
+    if "只输出 capability" not in candidate:
+        problems.append("rule")
+    examples = candidate.split("<examples>")[-1]
+    if any(line.startswith('{"intent":"') for line in examples.splitlines()):
+        problems.append("examples")
+
+    def _cap_names(text: str) -> list[str]:
+        block = text.split("<intents>")[-1].split("</intents>")[0] if "<intents>" in text \
+            else text.split("<capabilities>")[-1].split("</capabilities>")[0]
+        return [line.split(" ")[0] for line in block.splitlines()
+                if line and not line.startswith("（")]
+
+    # 转换必须「只改该改的」：能力清单一个都不能少、不能多
+    if _cap_names(candidate) != _cap_names(prompt):
+        problems.append("cap_list_changed")
+    # 能力化描述改写必须真的改到了（否则「描述能力化」这一步是空转）
+    fixed = capability_oriented(prompt)
+    if fixed == prompt:
+        problems.append("description_noop")
+    if len(fixed) <= len(prompt):
+        problems.append("description_shrank")
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
 def _p2_capability_direct_output() -> str:
     """P2 续黄金（2026-12-22）：模型可以直接输出能力，意图标签退为观测。
 
@@ -4907,6 +4949,11 @@ def build_cases() -> list[Case]:
           _p2_capability_direct_output, match="eq",
           repro="意图标签同时承担「选能力」与「语义分类」两件事，"
                 "模型想表达「用哪个能力」时只能猜标签，且没有地方记录分歧"),
+        C("p2_capability_cutover_harness",
+          "P2 续黄金：切换验收工具的提示词转换必须精确（能力清单一个字不少）",
+          "problems=0 [] ok=true",
+          _p2_capability_cutover_harness, match="eq",
+          repro="验收结论全靠这个工具；转换写错会把「切/不切」的结论带偏"),
         C("p3_fast_path_gate_owns_judgement",
           "P3 黄金：快路径「要不要执行」只在门禁裁决，handler 只负责怎么执行",
           "mismatch=0 [] dirty=0 [] wired=9/9 ok=true",
