@@ -2,10 +2,6 @@
   "version": 1,
   "algorithm": "sha256",
   "items": {
-    "app/agent_core/casual_chat.py:<module>:CASUAL_SYSTEM_PROMPT": {
-      "sha256": "14c6ed47cac68bd870a522ed19fde6baee2b12edc5bb123baab2eb7a146c8b44",
-      "chars": 188
-    },
     "app/intent/agent_intent.py:<module>:INTENT_SYSTEM_PROMPT": {
       "sha256": "926d5df05cd9c0ae0dbadeb93653b3c7e06321ce934de711df4470a65a79b642",
       "chars": 7626

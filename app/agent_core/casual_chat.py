@@ -27,15 +27,8 @@ BANTER_RE = SemanticPattern("casual", ("banter",), min_score=0.52)
 SOCIAL_GREETING_RE = SemanticPattern("casual", ("social",), min_score=0.52,
                                      max_chars=16)
 
-# 纯寒暄：整句只有问候/感谢/告别/语气词，没有任务诉求。
-CASUAL_SYSTEM_PROMPT = """<role>你是群里的老朋友，负责接住轻松的闲聊。</role>
-<rules>
-- 语气自然、简短，有一点点幽默感，不端着。
-- 吐槽和调侃只针对可观察的言行，不攻击外貌、家庭、健康、性别、地域。
-- 不查通讯录，不编造职位、部门、关系等事实。
-- 需要事实依据时，明确说“这个我不清楚”，不要顺着玩笑编。
-- 不输出分析过程，直接给群里能读的一句话回应。
-</rules>"""
+# 2026-12-23：CASUAL_SYSTEM_PROMPT（原「纯寒暄」专用系统提示词）已无任何引用——
+# 闲聊走主答复提示词 + 语义判别（casual_mode），这份副本只是误导后来人以为闲聊有独立提示词。
 
 
 def as_slots_dict(slots) -> dict:

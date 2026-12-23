@@ -152,6 +152,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
 | 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
+| 词表/正则的归属口径 | 协议与格式解析（表单、固定命令、字段行）**必须留**；领域受控词表**允许存在但要有唯一定义处**；规则层拍板语义的（猜题型/枚举性别/范围词/泛词）**属遗留，要迁到模型**——清单见 §6「待清理」 |
 | 工具参数装配（契约点） | `app/agent_core/tools/registry.py` `ToolRegistry.fill_slot_params`：契约里 `params.<name>.slot` 声明「这个参数来自哪个意图槽位」，调用方没给就补上（用户语义不能因参数名对不上被静默丢弃） |
 | 策略分发 | `app/agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
 | 覆盖校验（I2 唯一入口） | `app/agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
@@ -368,6 +369,24 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           黄金用例 calendar_time_range_owner（唯一归属 + 契约完整 + 槽位补位 + 端到端区间 + 收敛性）
   待收敛：意图阶段可见的工具清单只有名字（参数说明只在契约里），模型只能猜参数名；
           下一步应从 TOOL_REGISTRY 派生参数说明进意图 prompt（本次只把时间范围这条链路补齐）
+  已收敛（2026-12-23）：第一批词表/死代码清理（零行为变更）
+          全仓含中文的词表/正则 65 处，按「它在判断什么」分三类：
+          协议与格式解析（请假表单/禅道命令/审批动作/提醒取消/字段行解析 → 必须留）、
+          领域受控词表（时间措辞/机器人后缀/群主别名/高管 criteria → 允许，但必须各有唯一定义处）、
+          规则层仍在拍板语义的遗留（→ 迁到模型）。
+          本批清掉：零引用死代码 `_RELATION_RE3` / `CASUAL_SYSTEM_PROMPT` / `FEEDBACK_TAGS`；
+          重复实现「代聊开关」命令正则（删 reply_bot 那份，命令只在 content_semantics 判）；
+          重复实现「组织后缀」表（删 agent_intent 那份，统一为 query_fragments.ORG_SUFFIX_RE）。
+          黄金用例 legacy_lexicon_removed（死代码与重复实现不许复活）；提示词基线随删除更新（12 条）。
+  待清理（需迁移后清；一条不变量一条黄金用例，禁止打包）：
+          规则层仍在拍板语义的：query_fragments._ASK_LIST_RE/_ASK_COUNT_RE（按措辞猜题型 →
+          模型 answer_shape）、_GENDER_RE（性别 → 模型 slots.gender）、_ORG_NOISE_RE 与
+          agent_intent.GENERIC_PERSON_WORDS（范围/泛词枚举 → 模型 scope/target_name）、
+          content_semantics._ROLE_RE（角色词表）、content_semantics._TIME_RE（时间措辞第二份
+          → time_range）、memory_guard._CLAIM_RE 与 tool_evidence._CLAIM_RE（字段解析两份）、
+          agent_intent._SEARCH_STOPWORDS 与 chat_analytics_tools._NAME_STOPWORDS（泛词两份）、
+          fast_path_guards 4 条 guard 判据（P3 续）、agent_intent._GUARD_FILTER_WORDS。
+          迁移前提：模型失败/超时时规则层必须仍有兜底口径，迁之前先确认兜底路径不会被掏空。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

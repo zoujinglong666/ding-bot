@@ -31,7 +31,10 @@ _ROLE_RESIDUE_RE = re.compile(
 # 组织/范围词不是岗位名；去掉后剩下的才是岗位片段。
 _ORG_NOISE_RE = re.compile(
     r"(?:全?公司|集团|全集团|全企业|总部|咱们|我们|本人|全员|全部|所有|当前|本群|群里)")
-_ROLE_DEPT_SUFFIX_RE = re.compile(r"(?:部|部门|中心|组|科|室)$")
+# 组织后缀（部/部门/中心/组/科/室）：判断「这是不是一个组织名」的唯一出处。
+# 宿槽归一（这里）与岗位短语校验（agent_intent._valid_role_phrase）都读这一份，
+# 不再各自维护一份同内容的后缀表（2026-12-23 收敛）。
+ORG_SUFFIX_RE = re.compile(r"(?:部|部门|中心|组|科|室)$")
 
 # 具名部门：以 部/部门/中心/组/科/室 结尾，长度 2-40，不吞前面的动词
 _NAMED_DEPT_RE = re.compile(
@@ -183,7 +186,7 @@ def extract_fragments(question: str) -> QueryFragments:
         candidates = [re.sub(r"^(?:有|是|的)+|(?:有|是|的)+$", "", token.strip())
                       for token in _ROLE_RESIDUE_RE.findall(residue)]
         candidates = [token for token in candidates
-                      if len(token) >= 2 and not _ROLE_DEPT_SUFFIX_RE.search(token)]
+                      if len(token) >= 2 and not ORG_SUFFIX_RE.search(token)]
         if candidates:
             role = max(candidates, key=len)
             start = raw.find(role)

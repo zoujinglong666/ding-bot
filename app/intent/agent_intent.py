@@ -6,7 +6,9 @@ from app.agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_
 from app.agent_core.capabilities import resolve_capability
 from app.agent_core.semantic_labels import SemanticPattern, classify
 from app.agent_core.intent_layer import INTENT_TOOLS, has_external_scope
-from app.agent_core.query_fragments import extract_fragments, merge_into_slots
+from app.agent_core.query_fragments import (
+    ORG_SUFFIX_RE, extract_fragments, merge_into_slots,
+)
 from app.agent_core.intent_contract import (
     apply_intent_contract, decide_gate, prompt_version, shadow_line,
 )
@@ -210,7 +212,7 @@ _ROLE_Q_IS = re.compile(
 # 「我们部门的运维」里的「部门的」是定语，不是岗位名。
 # 只剥「部门+的」这种组合，避免把「部门经理」误剥成「经理」。
 _ROLE_DEPT_PREFIX_RE = re.compile(r"^(?:我们|本|我所在|咱们)?\s*部门(?:里|中)?的\s*")
-_DEPT_SUFFIX_RE = re.compile(r"(?:部|部门|中心|组|科|室)$")
+# 组织后缀表只在 query_fragments 一处维护（2026-12-23 收敛，原为逐字相同的第二份）。
 
 
 def _clean_role_name(role: str) -> str:
@@ -224,7 +226,7 @@ def _valid_role_phrase(role: str) -> bool:
     value = str(role or "").strip()
     if len(value) < 2 or len(value) > 20:
         return False
-    if _DEPT_SUFFIX_RE.search(value):
+    if ORG_SUFFIX_RE.search(value):
         return False
     return True
 
@@ -325,10 +327,8 @@ _RELATION_RE = re.compile(
 _RELATION_RE2 = re.compile(
     r"(?:我|你|他|她)\s*(?:是不是|是|算不算)\s*"
     r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:的)?\s*(?:直属)?(?:上级|主管|领导|下属|老板)")
-# 第三人称对第三人称：「赵六是不是王五的上司」
-_RELATION_RE3 = re.compile(
-    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:是不是|是|算不算)\s*"
-    r"([\u4e00-\u9fa5A-Za-z·（）()]{2,10}?)\s*(?:的)?\s*(?:直属)?(?:上级|主管|领导|下属|老板|上司)")
+# 2026-12-23：第三人称对第三人称（「赵六是不是王五的上司」）原走 _RELATION_RE3，
+# 该正则已无任何引用（模型化的 relationship 意图接管了这类问法），删除死代码。
 
 
 def _extract_dept_query(question: str) -> str:

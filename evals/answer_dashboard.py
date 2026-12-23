@@ -32,7 +32,8 @@ HERE = Path(__file__).resolve().parent
 HTML_FILE = HERE / "answer_dashboard.html"
 DB_PATH = state_path("agent_logs.sqlite", "AGENT_LOG_DB")
 FEEDBACK_DB = state_path("answer_feedback.sqlite", "ANSWER_FEEDBACK_DB")
-FEEDBACK_TAGS = ("跑题", "编造", "事实错", "缺证据", "太长", "太短", "语气差", "其他")
+# 2026-12-23：FEEDBACK_TAGS（人工反馈分类枚举）已无引用——反馈标签目前由前端自由填写，
+# 这里留着只会让人以为有一份受控标签表在生效。
 
 
 def _feedback_key(row: dict) -> str:

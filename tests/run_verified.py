@@ -3742,6 +3742,52 @@ def _calendar_time_range_owner() -> str:
     return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
 
 
+def _legacy_lexicon_removed() -> str:
+    """P6 黄金（2026-12-23）：清掉的死代码与重复词表不许复活。
+
+    背景：全仓含中文的词表/正则共 65 处，其中一部分是「同一个判断两份实现」或
+    零引用死代码。本次先清零行为变更的第一批，本用例守住收敛结果：
+
+    - 死代码：`_RELATION_RE3` / `CASUAL_SYSTEM_PROMPT` / `FEEDBACK_TAGS` 不得再被定义；
+    - 重复实现：「代聊开关」命令正则只能剩内容语义层一份；
+    - 重复实现：组织后缀表（部|部门|中心|组|科|室）只能剩宿槽归一层一份。
+    """
+    problems: list[str] = []
+    roots = [Path(ROOT) / "app", Path(ROOT) / "evals"]
+    defs: list[tuple[str, str, str]] = []
+    for root in roots:
+        for path in root.rglob("*.py"):
+            try:
+                text = path.read_text(encoding="utf-8")
+                tree = ast.parse(text)
+            except (OSError, SyntaxError, ValueError):
+                continue
+            for node in tree.body:
+                if not isinstance(node, ast.Assign):
+                    continue
+                src = ast.get_source_segment(text, node) or ""
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        defs.append((str(path.relative_to(ROOT)), target.id, src))
+
+    dead = {"_RELATION_RE3", "CASUAL_SYSTEM_PROMPT", "FEEDBACK_TAGS"}
+    for path, name, _src in defs:
+        if name in dead:
+            problems.append(f"dead_code:{name}:{path}")
+
+    proxy = [path for path, name, _src in defs if name.endswith("PROXY_CMD_RE")]
+    if len(proxy) != 1 or "content_semantics" not in proxy[0]:
+        problems.append(f"proxy_cmd_dup:{proxy}")
+
+    suffix = [path for path, _name, src in defs
+              if "(?:部|部门|中心|组|科|室)$" in src]
+    if len(suffix) != 1:
+        problems.append(f"org_suffix_dup:{suffix}")
+
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
@@ -5071,6 +5117,12 @@ def build_cases() -> list[Case]:
           _calendar_time_range_owner, match="eq",
           repro="问「我最近有什么日程」：slots.time=最近 在契约点被当幻觉丢弃，"
                 "工具只查今天，答「今天没有日程，需要我帮你查明天吗」"),
+        C("legacy_lexicon_removed",
+          "P6 黄金：死代码与重复词表清掉后不许复活（代聊命令/组织后缀各只留一份）",
+          "problems=0 [] ok=true",
+          _legacy_lexicon_removed, match="eq",
+          repro="同一个判断两份实现：代聊开关命令、组织后缀表；"
+                "外加三处零引用死代码（_RELATION_RE3/CASUAL_SYSTEM_PROMPT/FEEDBACK_TAGS）"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "

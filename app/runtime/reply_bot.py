@@ -6774,28 +6774,16 @@ async def ensure_answer_complete(chat_id: str, sender: str, question: str,
         sender_id, deadline, on_gap=_record_gap)
 
 
-PROXY_CMD_RE = re.compile(
-    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?(?:"
-    r"(?P<act>开启|打开|启用|关闭|关掉|禁用)\s*(?:一下)?\s*代聊(?:模式)?"
-    r"|代聊(?:模式)?\s*(?P<act2>开启|打开|启用|关闭|关掉|禁用)"
-    r"|代聊(?:模式)?\s*(?P<ask>状态|开没开|开了吗)"
-    r")\s*[!！。.]?\s*$", re.I)
-
-
 async def maybe_handle_proxy_command(chat_id: str, sender: str, sender_id: str,
                                      question: str, admin: bool,
                                      semantics: ContentSemantics | None = None) -> bool:
-    """代聊模式开关：优先消费内容语义层，兼容无语义对象的旧调用。"""
+    """代聊模式开关：命令识别只在内容语义层（content_semantics.fixed_group_command）。
+
+    2026-12-23：删掉这里那份并行的 PROXY_CMD_RE 与兜底分支——同一个「代聊开关」判断
+    当时有两份实现，口径迟早漂移。生产唯一调用方（_handle_event_impl）总会先
+    analyze_content 产出 semantics，命令由内容语义层判定即可。
+    """
     command = semantics.command if semantics else ""
-    if not command and not command.startswith("proxy:"):
-        m = PROXY_CMD_RE.match(_ask_text(question))
-        if not m:
-            return False
-        if m.group("ask"):
-            command = "proxy:status"
-        else:
-            act = m.group("act") or m.group("act2") or ""
-            command = "proxy:on" if act in ("开启", "打开", "启用") else "proxy:off"
     if not command.startswith("proxy:"):
         return False
 
