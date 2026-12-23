@@ -53,23 +53,28 @@ def _normalize_leave_agent(args: dict, ctx: dict) -> str:
 
 
 async def _tool_search_calendar(args: dict, ctx: dict) -> str:
-    """F11 日程查询（只读，5min 缓存）"""
-    from datetime import date as _date, timedelta as _td
-    today = _date.today()
-    raw = (args.get("date") or "today").strip().lower()
-    days = max(1, min(int(args.get("days") or 1), 14))
-    if raw in ("today", "今天", "今日"):
-        start_day = today
-    elif raw in ("tomorrow", "明天", "次日"):
-        start_day = today + _td(days=1)
-    elif raw in ("后天",):
-        start_day = today + _td(days=2)
-    else:
-        try:
-            start_day = _date.fromisoformat(raw[:10])
-        except ValueError:
-            return f"日期「{raw}」无效，请用 today/tomorrow/YYYY-MM-DD"
-    end_day = start_day + _td(days=days - 1)
+    """F11 日程查询（只读，5min 缓存）
+
+    时间口径由 `app.agent_core.time_range` 一处裁决（唯一归属点）：这里只把解析出的
+    区间发给日历，不再自带 today/tomorrow/后天 的解析分支——那会让同一个「最近」
+    在不同工具里有不同口径（2026-12-23 线上缺陷：用户问「最近」，这里只查了今天）。
+    """
+    from app.agent_core import time_range
+    raw_time = str((args or {}).get("time") or "").strip()
+    raw_date = str((args or {}).get("date") or "").strip()
+    raw_days = (args or {}).get("days")
+    # time 承载用户的时间说法，优先于 date 锚点；两者都没有就是「今天」。
+    expr = raw_time or raw_date
+    try:
+        days_hint = int(raw_days) if raw_days not in (None, "") else None
+    except (TypeError, ValueError):
+        days_hint = None
+    rng = time_range.resolve(expr, days=days_hint)
+    if rng is None:
+        return (f"日期「{expr}」无法识别，请用 今天/明天/最近/本周/未来3天/YYYY-MM-DD "
+                f"这类说法")
+    start_day = rng.start
+    end_day = rng.end
     s = f"{start_day.isoformat()}T00:00:00+08:00"
     e = f"{end_day.isoformat()}T23:59:59+08:00"
     data = await run_dws_json(["calendar", "+agenda", "--start", s, "--end", e, "-f", "json"], timeout=45)
@@ -93,10 +98,13 @@ async def _tool_search_calendar(args: dict, ctx: dict) -> str:
             continue
         summary = _pick(ev, "summary", "title") or "（无主题）"
         lines.append(f"- {st} ~ {et} {summary}")
+    rng_text = rng.text()
+    # 区间被单次查询上限裁剪时必须说出来：否则「没查到」会被当成「这段时间没有」。
+    note = (f"（用户要的区间超过单次查询上限，这里只查了前 {rng.days} 天）"
+            if rng.truncated else "")
     if not lines:
-        return f"{start_day.isoformat()}" + (f" 至 {end_day.isoformat()}" if days > 1 else "") + "没有日程安排"
-    rng = start_day.isoformat() + (f" 至 {end_day.isoformat()}" if days > 1 else "")
-    return f"{rng}的日程：\n" + "\n".join(lines)
+        return f"{rng_text}没有日程安排{note}"
+    return f"{rng_text}的日程：\n" + "\n".join(lines) + note
 
 
 async def _tool_search_minutes(args: dict, ctx: dict) -> str:

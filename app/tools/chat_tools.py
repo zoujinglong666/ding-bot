@@ -12,6 +12,7 @@ from app.intent.agent_intent import (
 from app.agent_core.bot_identity import (
     bot_names_from_roster, is_bot_message, is_bot_sender,
 )
+from app.agent_core import time_range
 from app.agent_core.rag_lite import (
     LLM_TOP_N, RankedMessage, llm_rerank, score_messages,
 )
@@ -135,22 +136,10 @@ async def rag_lite_retrieve(query: str, chat_id: str, days: int = 7,
 # 机器人识别统一走 app.agent_core.bot_identity：从 DWS 群成员分桶 + 消息元数据
 # 自动识别，不再在代码里写死 bot 名字。
 
-# 统计类问题的日期偏移：slot/原文里出现「昨天」等措辞时必须按该日统计，
-# 不能一律按「今天」。只识别明确措辞，识别不到就按今天（与旧行为一致）。
-_DAY_OFFSET_RULES = (
-    ("前天", -2), ("昨天", -1), ("昨日", -1), ("今天", 0), ("今日", 0),
-    ("当天", 0), ("本周", 0), ("最近", 0),
-)
+# 统计类问题的日期偏移口径统一在 app.agent_core.time_range.day_offset：
+# slot/原文里出现「昨天」等措辞时必须按该日统计，不能一律按「今天」。
+# 只识别明确措辞，识别不到就按今天（与旧行为一致）。
 _DAY_LABELS = {-2: "前天", -1: "昨天", 0: "今天"}
-
-
-def _day_offset_from_text(text: str) -> int | None:
-    """从文本里识别明确日期措辞，返回相对今天的偏移；识别不到返回 None。"""
-    q = str(text or "")
-    for word, offset in _DAY_OFFSET_RULES:
-        if word in q:
-            return offset
-    return None
 
 
 async def _tool_count_speakers(ctx: dict) -> str:
@@ -170,9 +159,9 @@ async def _tool_count_speakers(ctx: dict) -> str:
     question = str(ctx.get("question") or "")
     # 以用户原文为准：向量路由层填的 slots.time 是硬编码「今天」，
     # 若优先用 slot，「昨天谁发言最多」会得到今天的统计。
-    day_offset = _day_offset_from_text(question)
+    day_offset = time_range.day_offset(question)
     if day_offset is None:
-        day_offset = _day_offset_from_text(slot_time) or 0
+        day_offset = time_range.day_offset(slot_time) or 0
     target = today + timedelta(days=day_offset)
     start = datetime.combine(target, datetime.min.time(), tzinfo=now.tzinfo)
     end = start + timedelta(days=1)

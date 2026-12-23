@@ -266,14 +266,49 @@ B 版＝切换候选（`<intents>` 改 `<capabilities>`，顶层只输出 `capab
 - 黄金用例 `p4_trace_intent_never_empty` + pytest `TestTraceIntentCoverage`。
 - **未做**：`reply_bot.py`（9150 行）继续下沉到 `agent_core/pipeline/`。
 
+### P5｜时间范围只有一个归属点（2026-12-23，线上缺陷修复）
+
+**症状**：用户问「我最近有什么日程」，bot 答「今天（2026年12月23日）没有日程安排。需要我帮你查明天或本周其他日期的日程吗？」。
+
+**取证**（trace `t335e94f9`）：
+
+```
+[INTENT]  source=llm intent=calendar slots={'time': '最近', ...}
+[TOOL]    search_calendar 丢弃未声明参数（模型幻觉）: ['time']   ← 时间语义在这一步被丢掉
+[TOOL]    search_calendar -> 2026-12-23没有日程安排             ← 工具默认只查今天
+```
+
+**根因不是关键词写漏，而是「用户的时间说法 → 具体日期区间」这个判断没有归属层**：
+换算散在三处且口径不一致——工具实现里的分支（`today`/`tomorrow`/`后天`）、
+提示词里的参数说明（`PLANNER_TOOL_HINTS['search_calendar']` 只写「参数 days」）、
+契约 desc（「查询日程（today/tomorrow/YYYY-MM-DD）」）。契约只声明 `date`/`days`，
+模型写的 `time=最近` 在契约校验点被当幻觉丢掉，工具按默认口径只查今天 → 用户要的区间被**静默窄化**（漏答，违反 I2）。
+
+**改动（判断上移，不加关键词补丁）**：
+
+| 层 | 改动 | 归属点 |
+|---|---|---|
+| 时间归一 | 新增 `app/agent_core/time_range.py`：`resolve`（时间措辞→区间，「最近」= 今天起 7 天，含今天与明天）/ `day_offset`（单日锚点） | 唯一实现 |
+| 契约 | `search_calendar` 声明 `time` 参数，并用 `params.time.slot` 绑定意图槽位；desc 写清 date/days/time 语义 | 参数口径唯一声明处 |
+| 装配 | `ToolRegistry.fill_slot_params`：契约声明了 slot 的参数，调用方没给就用意图槽位补上 | 契约点（覆盖计划与 ReAct 两条链路） |
+| 工具 | `_tool_search_calendar` 只调 `time_range.resolve`，删除本地日期解析分支 | 只执行，不裁决 |
+| 收敛 | 群发言统计 / 谁没发言 / 红包统计 三处日期词表 → `time_range.day_offset`；`PLANNER_TOOL_HINTS` 的 search_calendar 参数副本删除 | 同类判断少一处 |
+| 词表 | `query_fragments._TIME_RE` 补 `明天/明日/后天/近期`；`merge_into_slots` 对所有意图补 time 片段 | 槽位词表唯一出处 |
+
+**口径**：「最近」= 今天起 7 天（含今天与明天）；区间措辞自带窗口，**不被更小的 days 静默收窄**；
+单日措辞可叠加显式 days；跨度超过单次查询上限（14 天）时工具输出会写明「只查了前 N 天」，不把「没查到」说成「没有」。
+
+**验证**：黄金用例 `calendar_time_range_owner`（唯一归属 + 契约完整 + 槽位补位 + 端到端区间 + 收敛性）；
+`count_speakers_day_offset` 改指向新归属点（行为等价）。
+
 ### 验证
 
 ```powershell
-python -X utf8 tests/run_verified.py --kinds unit      # 246 例全 PASS（新增 4 条黄金用例）
+python -X utf8 tests/run_verified.py --kinds unit      # 248 例全 PASS（新增 calendar_time_range_owner）
 python -X utf8 -m pytest tests --ignore=tests/properties -q   # 1147 passed
 python -X utf8 evals/run_answer_evals.py selftest      # ok=True
 python -X utf8 evals/intent_badcase_eval.py            # failed=0
-python -X utf8 evals/prompt_baseline.py --check        # 提示词基线一致（P2 续改了意图提示词，已 --update）
+python -X utf8 evals/prompt_baseline.py --check        # 提示词基线一致（本轮未改提示词）
 ```
 
 - `p1_replay_equivalence`（黄金录音回放差分零阻断）通过，说明本轮改动没有改变已录制回合的对外行为。
@@ -289,6 +324,8 @@ python -X utf8 evals/prompt_baseline.py --check        # 提示词基线一致�
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
+| **P5 时间范围** | 「用户的时间说法 → 具体日期区间」收敛到单一归属点，契约声明 + 槽位补位 | **已落地**（2026-12-23）：`app/agent_core/time_range.py` + 契约 `slot` 绑定 + `fill_slot_params`；黄金用例 `calendar_time_range_owner` |
+| **P5 续** | 意图阶段可见的工具清单只有名字，模型只能猜参数名 | 未做：应从 `TOOL_REGISTRY` 派生参数说明进意图 prompt（本次只把时间范围这条链路补齐） |
 | **P2 续 切换** | 影子数据积累到「能力与标签一致率」达标后，从提示词里删掉 32 个 tag 枚举、只留能力清单 | **已验收，暂不切**：能力通道 750 次调用 100% 有效、双写期与标签 375/375 一致；但去掉标签输出会让 5–8% 真实流量路由漂移（兜底桶上约 2% 实质退化），C5 答复质量未验证。详见 §7「P2 续切换验收」 |
 | **P3 续** | 快路径的 guard 判定里还剩「模型语义」类判据（`is_log_question` 的示例相似度、`_is_log_question` 的 intent 优先） | 半做：已归位到门禁层，但仍属工程侧的语义近似 |
 | **P4 续** | `reply_bot.py` 按阶段继续下沉 | 未做 |

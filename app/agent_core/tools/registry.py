@@ -174,6 +174,40 @@ class ToolRegistry(Mapping):
             args = {k: v for k, v in args.items() if k in declared}
         return True, "", args
 
+    def fill_slot_params(self, name: str, raw_args: object,
+                        decision: dict | None) -> dict:
+        """按契约声明的槽位绑定，把意图槽位补进工具参数。
+
+        契约里 `params.<name>.slot` 声明「这个参数的值来自哪个意图槽位」；
+        调用方（计划/ReAct）没给这个参数时，用槽位值补上。
+
+        为什么需要（2026-12-23 线上缺陷）：用户问「我最近有什么日程」，模型把时间
+        措辞写进参数 `time=最近`，但契约没声明 `time` → 在契约校验点被当幻觉丢掉 →
+        工具按默认口径只查今天 → 用户要的区间被静默窄化（漏答，违反 I2）。
+        契约是参数的唯一声明处，槽位绑定也写在这里，执行层只按声明装配。
+
+        只补「调用方没给」的参数，不覆盖模型显式给出的值；槽位缺失时不做任何事。
+        """
+        args = dict(raw_args) if isinstance(raw_args, dict) else {}
+        spec = self.get(name) or {}
+        slots = (decision or {}).get("slots") if isinstance(decision, dict) else None
+        if not isinstance(slots, dict) or not slots:
+            return args
+        for pname, rule in (spec.get("params") or {}).items():
+            if not isinstance(rule, dict):
+                continue
+            slot = str(rule.get("slot") or "").strip()
+            if not slot:
+                continue
+            if args.get(pname) not in (None, ""):
+                continue
+            value = slots.get(slot)
+            if value in (None, ""):
+                continue
+            args[pname] = value
+            print(f"[TOOL] {name} 参数补位（契约声明 slot={slot}）: {pname}={value}")
+        return args
+
     def __getitem__(self, name: str) -> dict:
         return self.registry[name]
 

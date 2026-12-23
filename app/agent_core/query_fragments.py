@@ -44,7 +44,8 @@ _ASK_LIST_RE = re.compile(
     r"名单|人员列表|都有哪些人)")
 _ASK_COUNT_RE = re.compile(
     r"(几个|几位|几名|多少位|多少名|多少人|多少个|人数|多少)")
-_TIME_RE = re.compile(r"(今天|昨天|前天|本周|这周|上周|本月|这个月|上个月|今年|去年|最近)")
+_TIME_RE = re.compile(r"(今天|昨天|前天|明天|明日|后天|本周|这周|上周|本月|这个月|"
+                      r"上个月|今年|去年|最近|近期)")
 
 _ASK_BOTH, _ASK_COUNT, _ASK_LIST = "both", "count", "list"
 
@@ -216,6 +217,11 @@ def merge_into_slots(slots: dict, frags: QueryFragments, intent: str = "") -> di
     """把片段补进已有 slots：只补空、只纠正被性别污染的岗位名。"""
     if not isinstance(slots, dict):
         return slots
+    # 时间片段对所有意图都成立（日程/纪要/群聊统计都要时间口径）：
+    # 用户说了「今天/明天/最近」就得带进 slots.time，否则工具层无从知道该查哪段时间
+    # （2026-12-23：slots.time 丢了，日程只查了今天）。
+    if frags.time and not str(slots.get("time") or "").strip():
+        slots["time"] = frags.time
     if intent and intent not in _PEOPLE_INTENTS:
         return slots
     current_role = str(slots.get("role") or "").strip()

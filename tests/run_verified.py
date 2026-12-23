@@ -2503,13 +2503,17 @@ def _ip12_link_pattern_not_definition() -> str:
 
 
 def _count_speakers_day_offset() -> str:
-    """回归：统计日期必须按问题原文，「昨天」不得算成今天。"""
-    from app.tools.chat_tools import _day_offset_from_text
+    """回归：统计日期必须按问题原文，「昨天」不得算成今天。
+
+    时间口径已上移到 app.agent_core.time_range.day_offset（唯一归属点）：
+    群发言计数、谁没发言、红包统计都读这一份，不再各写一份词表。
+    """
+    from app.agent_core.time_range import day_offset
 
     bad = []
     for q, want in (("昨天谁发言最多", -1), ("今天谁发言最多", 0),
                     ("前天谁发言最多", -2), ("谁发言最多", None)):
-        got = _day_offset_from_text(q)
+        got = day_offset(q)
         if got != want:
             bad.append(f"{q}={got}!={want}")
     return f"mismatch={len(bad)} {bad}"
@@ -3641,6 +3645,101 @@ def _golden_unknown_tool_params_dropped() -> str:
     return (f"ok={ok and ok2} time_dropped={'time' not in args} "
             f"alias_kept={'keyword' in alias_args} "
             f"plan_clean={'time' not in plan_args}")
+
+
+def _calendar_time_range_owner() -> str:
+    """P5 黄金（2026-12-23）：日程时间范围只有一个归属点，用户的区间不会被静默窄化成今天。
+
+    线上缺陷（trace t335e94f9）：问「我最近有什么日程」→ 意图给出 slots.time=最近、
+    计划参数写 time=最近，但工具契约只声明了 date/days → time 在契约点被当幻觉丢弃 →
+    工具按默认口径只查今天 → 答「今天没有日程，需要我帮你查明天吗」。
+    用户要的区间被漏答（违反 I2），根因是「时间措辞→日期区间」这个判断没有归属层。
+
+    四条断言：
+    1. 唯一归属：time_range 是「时间措辞→区间」的唯一实现，工具实现里不再自带日期分支；
+    2. 契约完整：契约声明 time 参数，用户的时间说法不会再被当幻觉丢弃；
+    3. 装配归位：意图槽位 time=最近 → 工具参数补上（契约点统一装配，不散落在 handler）；
+    4. 区间正确：解析结果覆盖今天起 7 天（含明天），端到端真的按 7 天去查日历。
+    """
+    from datetime import date, timedelta
+    from app.agent_core import time_range
+    from app.agent_core.tools.registry import ToolRegistry
+    from app.tools import office_tools
+
+    today = date.today()
+    problems: list[str] = []
+
+    # 1) 唯一归属：工具实现里不再自带日期解析分支（判断已上移；文档里提到不算）
+    src = Path(ROOT) / "app" / "tools" / "office_tools.py"
+    source = src.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    fn = next((n for n in ast.walk(tree)
+               if isinstance(n, ast.AsyncFunctionDef)
+               and n.name == "_tool_search_calendar"), None)
+    code = ""
+    if fn is not None:
+        lines = source.splitlines()
+        body = fn.body
+        has_doc = (bool(body) and isinstance(body[0], ast.Expr)
+                   and isinstance(body[0].value, ast.Constant)
+                   and isinstance(body[0].value.value, str))
+        head_end = (body[0].lineno - 1) if has_doc else fn.lineno - 1
+        tail_start = body[0].end_lineno if has_doc else fn.lineno - 1
+        code = "\n".join(lines[fn.lineno - 1:head_end] + lines[tail_start:fn.end_lineno])
+    if "tomorrow" in code or "后天" in code or "次日" in code or "fromisoformat" in code:
+        problems.append("tool_has_local_date_branch")
+
+    # 1b) 收敛性：别处不再自带一份时间措辞词表（同一判断只留一处）
+    chat_src = (Path(ROOT) / "app" / "tools" / "chat_tools.py").read_text(encoding="utf-8")
+    if "_DAY_OFFSET_RULES" in chat_src or "def _day_offset_from_text" in chat_src:
+        problems.append("chat_tools_has_own_time_table")
+    bot_src = (Path(ROOT) / "app" / "runtime" / "reply_bot.py").read_text(encoding="utf-8")
+    if 'time_ref == "昨天"' in bot_src or 'time_ref == "前天"' in bot_src:
+        problems.append("reply_bot_has_own_time_table")
+
+    # 2) 契约完整：time 是声明过的参数，不再被当幻觉丢弃
+    reg = ToolRegistry(reply_bot.TOOL_REGISTRY)
+    ok, _msg, args = reg.validate_params("search_calendar", {"time": "最近"})
+    if not (ok and args.get("time") == "最近"):
+        problems.append("contract_drops_time")
+
+    # 3) 装配归位：意图槽位补进工具参数
+    filled = reg.fill_slot_params("search_calendar", {}, {"slots": {"time": "最近"}})
+    if filled.get("time") != "最近":
+        problems.append("slot_not_filled")
+
+    # 4) 区间正确：「最近」= 今天起 7 天（含明天），不是只有今天
+    rng = time_range.resolve("最近", today=today)
+    if rng is None or rng.start != today or rng.days != time_range.RECENT_DAYS:
+        problems.append("recent_window_wrong")
+    elif rng.end < today + timedelta(days=1):
+        problems.append("tomorrow_not_covered")
+
+    # 5) 端到端：工具真的按该区间去查日历
+    captured: list[list[str]] = []
+
+    async def fake_run(argv, timeout=None):
+        captured.append(list(argv))
+        return {"data": {"events": []}}
+
+    with patch.object(office_tools, "run_dws_json", fake_run):
+        out = _run(office_tools._tool_search_calendar({"time": "最近"}, {"chat_id": "c"}))
+    want_end = (today + timedelta(days=time_range.RECENT_DAYS - 1)).isoformat()
+    if not captured:
+        problems.append("calendar_not_queried")
+    else:
+        argv = captured[0]
+        start_flag = argv[argv.index("--start") + 1] if "--start" in argv else ""
+        end_flag = argv[argv.index("--end") + 1] if "--end" in argv else ""
+        if not start_flag.startswith(today.isoformat()):
+            problems.append("wrong_start")
+        if want_end not in end_flag:
+            problems.append("wrong_end")
+    if "没有日程安排" not in out:
+        problems.append("empty_result_misreported")
+
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
 
 
 def _golden_plan_bounded_replan() -> str:
@@ -4966,6 +5065,12 @@ def build_cases() -> list[Case]:
           _p4_trace_intent_never_empty, match="eq",
           repro="13.4% 的 request_traces.intent 为空：准入阶段的确定性出口"
                 "（禅道/MR/代聊/打卡/拒答）从不进意图阶段，事后无法解释"),
+        C("calendar_time_range_owner",
+          "P5 黄金：日程时间范围只有一个归属点，用户的区间不被静默窄化成今天",
+          "problems=0 [] ok=true",
+          _calendar_time_range_owner, match="eq",
+          repro="问「我最近有什么日程」：slots.time=最近 在契约点被当幻觉丢弃，"
+                "工具只查今天，答「今天没有日程，需要我帮你查明天吗」"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "

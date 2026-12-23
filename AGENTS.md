@@ -151,6 +151,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
+| 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
+| 工具参数装配（契约点） | `app/agent_core/tools/registry.py` `ToolRegistry.fill_slot_params`：契约里 `params.<name>.slot` 声明「这个参数来自哪个意图槽位」，调用方没给就补上（用户语义不能因参数名对不上被静默丢弃） |
 | 策略分发 | `app/agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
 | 覆盖校验（I2 唯一入口） | `app/agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
 | 覆盖兜底补答 | `app/agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
@@ -353,6 +355,19 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           且 C5 答复质量未验证 → 保留双写；能力目录描述需按「能力语义」逐条改写
           （已验证 knowledge/general 两条有效：分歧 14→10 条、准确率差 -1.03pp→+0.51pp）。
           黄金用例 p2_capability_cutover_harness（保护验收工具的提示词转换）
+  已收敛（2026-12-23）：时间范围只有一个归属点 → app/agent_core/time_range.py
+          线上缺陷：问「我最近有什么日程」→ slots.time=最近 在契约点被当幻觉丢弃 →
+          工具默认只查今天 → 答「今天没有日程，需要我帮你查明天吗」（区间被静默窄化，违反 I2）。
+          根因不是关键词写漏，而是「用户的时间说法 → 具体日期区间」没有归属层：
+          换算散在工具实现分支、提示词参数说明、契约 desc 三处，口径还不一致。
+          现在：time_range.resolve（区间；「最近」= 今天起 7 天）/ time_range.day_offset（单日锚点）
+          是唯一实现；工具契约声明 time 参数并用 params.time.slot 绑定意图槽位，
+          ToolRegistry.fill_slot_params 在契约点把槽位补进参数（用户语义不再被静默丢弃）；
+          群发言统计/谁没发言/红包统计三处日期词表一并收敛到 time_range.day_offset；
+          PLANNER_TOOL_HINTS 里的 search_calendar 参数副本删除，参数口径只留契约一处。
+          黄金用例 calendar_time_range_owner（唯一归属 + 契约完整 + 槽位补位 + 端到端区间 + 收敛性）
+  待收敛：意图阶段可见的工具清单只有名字（参数说明只在契约里），模型只能猜参数名；
+          下一步应从 TOOL_REGISTRY 派生参数说明进意图 prompt（本次只把时间范围这条链路补齐）
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

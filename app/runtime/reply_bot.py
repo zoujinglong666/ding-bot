@@ -2073,11 +2073,17 @@ TOOL_REGISTRY = ToolRegistry({
         "requires_confirmation": False,
     },
     "search_calendar": {
-        "desc": "查询日程（today/tomorrow/YYYY-MM-DD）",
+        # 参数口径的唯一声明处：date/days 是锚点与跨度，time 承载用户的时间说法
+        # （今天/明天/最近/本周/未来3天…），slot 声明它来自意图槽位 slots.time。
+        "desc": "查询日程；date=起始日（today/tomorrow/本周/YYYY-MM-DD），"
+                "days=天数（从 date 起算，1-14），"
+                "time=用户的时间说法（今天/明天/最近/本周/未来3天…）；不传=今天",
         "params": {"date": {"required": False, "type": "str"},
-                   "days": {"required": False, "type": "int"}},
+                   "days": {"required": False, "type": "int"},
+                   "time": {"required": False, "type": "str", "slot": "time"}},
         "run": _tool_search_calendar,
-        "cache": lambda a, c: (("cal", a.get("date", "today"), a.get("days", 1)), 300),
+        "cache": lambda a, c: (("cal", a.get("date", "today"), a.get("days", 1),
+                                a.get("time", "")), 300),
         "requires_confirmation": False,
     },
     "search_minutes": {
@@ -2395,7 +2401,12 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
               f"({ctx.get('sender_id') or '-'}): {denied[:40]}")
         return denied, None
     # ② 参数校验：工具层统一处理，不合法带错误原因回喂 LLM 修正
-    valid, param_error, args = ToolRegistry(TOOL_REGISTRY).validate_params(name, args)
+    reg = ToolRegistry(TOOL_REGISTRY)
+    # ②' 槽位补位：契约里声明了 slot 的参数，调用方没给时用意图槽位补上。
+    #     用户的语义不能因为参数名对不上被静默丢弃（2026-12-23：slots.time=最近
+    #     被当幻觉丢掉，日程只查了今天）。装配口径在契约里声明，这里只执行。
+    args = reg.fill_slot_params(name, args, ctx.get("intent_decision"))
+    valid, param_error, args = reg.validate_params(name, args)
     if not valid:
         return param_error, None
     # ③ 写操作闸门：内容必须是最终确定值，条件/占位文本一律不发
@@ -6360,8 +6371,10 @@ async def maybe_answer_unspoken(chat_id: str, sender: str, question: str,
     if not chat_id:
         return None
     from datetime import timedelta
+    from app.agent_core import time_range
+    # 时间口径统一在 app.agent_core.time_range.day_offset（前天/昨天/今天这一份词表）。
     time_ref = str(slots.get("time") or "").strip()
-    offset = 1 if time_ref == "昨天" else (2 if time_ref == "前天" else 0)
+    offset = -(time_range.day_offset(time_ref) or 0)   # 往前推几天
     day = (_current_dt() - timedelta(days=offset)).strftime("%Y-%m-%d")
     label = {0: "今天", 1: "昨天", 2: "前天"}.get(offset, day)
     full = await resolve_full_cid(chat_id)
@@ -6529,8 +6542,10 @@ async def maybe_answer_redpacket(chat_id: str, sender: str, question: str,
     if not chat_id:
         return None
     from datetime import timedelta
+    from app.agent_core import time_range
+    # 时间口径统一在 app.agent_core.time_range.day_offset（前天/昨天/今天这一份词表）。
     time_ref = str(slots.get("time") or "").strip()
-    offset = 1 if time_ref == "昨天" else (2 if time_ref == "前天" else 0)
+    offset = -(time_range.day_offset(time_ref) or 0)   # 往前推几天
     day = (_current_dt() - timedelta(days=offset)).strftime("%Y-%m-%d")
     full = await resolve_full_cid(chat_id)
     msgs, all_failed = await _fetch_chat_msgs(full, "红包", max(1, offset + 1))

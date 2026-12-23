@@ -116,12 +116,14 @@ PLANNER_SYSTEM = (
 )
 
 PLANNER_TOOL_HINTS = {
+    # 说明：工具的参数口径以 TOOL_REGISTRY 契约 desc 为唯一声明处（_planner_catalog 会
+    # 渲染契约里的参数名）。这里只补契约 desc 讲不清的用法细节，不再重复写参数表；
+    # search_calendar 的参数说明已全部收进契约 desc（date/days/time），此处不再留副本。
     "search_drive": '查钉盘/文档空间文件；参数 query（文件名关键词）',
     "read_doc": '读在线文档正文；参数 node（nodeId）',
     "search_chat": '查群消息；参数 keyword、days。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论',
     "search_contact": '查人/部门成员/某职位的人；参数 name（姓名或单个姓氏）、dept、role、gender。只用于身份/组织信息，不用于性格/画像/行为评价',
     "user_detail": '查档案/部门/职位/直属主管；参数 name 或 user_id；不传=提问者本人。只用于身份/组织信息，不用于性格/画像/群聊行为分析',
-    "search_calendar": '查日程；参数 days',
     "search_minutes": '查会议纪要；参数 query、days',
     "read_minutes": '读纪要摘要与行动项；参数 id',
     "read_sheet": '读表格；参数 node、sheet（可选）',
