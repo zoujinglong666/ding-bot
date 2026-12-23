@@ -243,8 +243,7 @@ from app.langchain_bridge.config import flow_enabled, prompt_version, tracing_en
 from app.langchain_bridge.graphs import run_v2_build_graph
 from app.intent.agent_intent import (
     ABSTAIN_CLARIFY, ABSTAIN_INTENT, mark_abstain,
-    EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE,
-    EXEC_TITLE_INCLUDE, INTENT_ACTION_PRIMITIVES,
+    INTENT_ACTION_PRIMITIVES,
     INTENT_SYSTEM_PROMPT, is_robot_mention, MENTION_RE,
     OTHER_LEADER_RE, PROFILE_RE, ROBOT_NAME, ROBOT_NAME_ALIASES, SELF_LEADER_RE,
     _RELATION_RE, _RELATION_RE2, _TOP_LEADER_ROLES,
@@ -255,6 +254,10 @@ from app.intent.agent_intent import (
     _plausible_person_name, _title_is_executive, _title_is_top, _title_rank,
     _web_query, classify_intent, strip_quoted,
     verify_task_completion,
+)
+# 高管口径词表来自词表唯一出处（app.agent_core.common.words），不从意图模块转手。
+from app.agent_core.common.words import (
+    EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE, EXEC_TITLE_INCLUDE,
 )
 from app.intent.agent_planning import (
     PLANNER_SYSTEM, PLANNER_TOOL_HINTS, rewrite_poi_steps,

@@ -7,26 +7,17 @@ from collections import Counter
 
 from app.agent_core.semantic_labels import SemanticPattern
 from app.agent_core.tool_result import ToolResult
-
-_NAME_STOPWORDS = {
-    "花名", "昵称", "名字", "叫什么", "什么", "查询", "查一下", "查下", "群消息",
-    "记录", "消息", "的", "了", "是", "谁", "最近", "近期", "近", "天", "一下",
-    "帮我", "请问", "有没有", "是否", "关于", "相关", "性格", "画像", "分析",
-    "总结", "评价", "成员", "群友", "大家", "所有人", "每个人", "群聊", "聊天",
-    "聊天记录", "30天", "近30天", "最近30天", "全部", "所有", "发言", "记录里",
-    "部门", "公司", "团队", "我们", "哪", "这个", "那个", "主管", "老板", "领导",
-    "上级", "负责人", "同事", "高管", "高层", "管理层", "领导班子",
-}
-_BAD_NAME_CHARS = set("是不的了吗呢吧啊谁哪什怎为这那我你他她它咱")
+# 人名排除词（泛词/停用词/代词/非法字）来自词表唯一出处，本模块不再自带副本。
+from app.agent_core.common.words import BAD_NAME_CHARS, NAME_STOPWORDS, PRONOUN_WORDS
 
 
 def _plausible_name(name: str) -> bool:
     name = (name or "").strip()
     if not name or len(name) > 20:
         return False
-    if any(ch in _BAD_NAME_CHARS for ch in name):
+    if any(ch in BAD_NAME_CHARS for ch in name):
         return False
-    return name not in _NAME_STOPWORDS and name not in {"我", "你", "他", "她", "TA", "ta", "谁"}
+    return name not in NAME_STOPWORDS and name not in PRONOUN_WORDS
 
 
 QUESTION_RE = SemanticPattern("mention_question", ("yes",), min_score=0.55)
@@ -94,7 +85,7 @@ def render_outsider_ranking(roster_text: str, chat_text: str,
         if not match:
             continue
         for name in _mentioned_names(match.group(1)):
-            if name in members or name in _NAME_STOPWORDS:
+            if name in members or name in NAME_STOPWORDS:
                 continue
             if not _plausible_name(name):
                 continue

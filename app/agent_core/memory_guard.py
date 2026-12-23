@@ -12,8 +12,21 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-_CLAIM_RE = re.compile(r"(姓名|职位|部门|角色|直属主管|工号|组织|负责人)\s*[:：]?\s*([^\n，。；、]{2,24})")
+from app.agent_core.common.text import (
+    CLAIM_VALUE_STOP, MEMORY_CLAIM_FIELDS, iter_claims,
+)
+
 _NUMBER_RE = re.compile(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{3,}元|\d{3,}人|\b\d{5,}\b")
+
+
+def _claims(text: str) -> list[tuple[str, str]]:
+    """抽出「字段名: 取值」断言。
+
+    字段断言行的解析只有一份实现（app.agent_core.common.text.iter_claims）；
+    记忆门禁的口径是：字段名后冒号可有可无，取值 2~24 字，遇 ，。；、 截断。
+    """
+    return iter_claims(text, fields=MEMORY_CLAIM_FIELDS, require_colon=False,
+                       value_min=2, value_max=24, value_stop=CLAIM_VALUE_STOP)
 
 
 @dataclass(frozen=True)
@@ -57,7 +70,7 @@ def check_memory_write(content: str, kind: str, question: str,
         return MemoryGuardResult(False, "内容为空", [], "unverified", "empty")
 
     if str(kind or "").strip().capitalize() == "Fact":
-        claims = [m.group(2).strip() for m in _CLAIM_RE.finditer(content)]
+        claims = [value for _key, value in _claims(content)]
         numbers = [m.group(0) for m in _NUMBER_RE.finditer(content)]
         unsupported = [c for c in claims + numbers if _norm(c) and _norm(c) not in basis_norm]
         if unsupported:
@@ -72,7 +85,7 @@ def check_memory_write(content: str, kind: str, question: str,
         if claims:
             extra = _norm(content)
             removable = list(claims) + list(numbers) + [
-                m.group(1) for m in _CLAIM_RE.finditer(content)]
+                key for key, _value in _claims(content)]
             for token in sorted(set(removable), key=len, reverse=True):
                 if token:
                     extra = extra.replace(_norm(token), "")
@@ -119,17 +132,17 @@ def detect_memory_conflicts(memories: list[dict], evidence: list[dict] | None) -
         if str(mem.get("kind") or "") not in {"Fact", "Preference"}:
             continue
         content = str(mem.get("content") or "")
-        for key, val in ((m.group(1), m.group(2).strip())
-                         for m in _CLAIM_RE.finditer(content)):
+        for key, val in _claims(content):
             val_norm = _norm(val)
             if not val_norm or val_norm in ev_text:
                 continue
             # 同类字段在证据里出现了不同的值 → 冲突
-            key_pat = re.compile(re.escape(key) + r"\s*[:：]\s*([^\n，。；、]{2,24})")
-            for m in key_pat.finditer(ev_text):
-                if _norm(m.group(1)) != val_norm:
+            for _ekey, evalue in iter_claims(
+                    ev_text, fields=re.escape(key), require_colon=True,
+                    value_min=2, value_max=24, value_stop=CLAIM_VALUE_STOP):
+                if _norm(evalue) != val_norm:
                     conflicts.append(
                         f"长期记忆「{content[:40]}」中的{key}={val} 与本轮工具结果"
-                        f"{key}={m.group(1)} 冲突，请以工具结果为准")
+                        f"{key}={evalue} 冲突，请以工具结果为准")
                     break
     return list(dict.fromkeys(conflicts))

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from app.agent_core.context import prune_tool_result
 from app.agent_core.semantic_labels import classify
+from app.agent_core.common.text import DEFAULT_CLAIM_FIELDS, iter_claims
 from app.intent.agent_intent import (
     MENTION_RE, _name_variants, _norm_text,
 )
@@ -642,7 +643,8 @@ _ASKER_DEPT_RE = re.compile(
     r"(?:你|您)[^，。；\n]{0,8}?(?:所在|所在的|属于|在|是)\s*"
     r"([\u4e00-\u9fa5A-Za-z]{1,12}(?:部|中心|组|科|室))")
 _GENERIC_DEPT = {"部门", "中心", "组", "科", "室", "部门负责人"}
-_CLAIM_RE = re.compile(r"(姓名|职位|部门|角色|直属主管|工号|组织)\s*[:：]\s*([^\n]+)")
+# 字段断言行的解析只有一份实现（app.agent_core.common.text.iter_claims）；
+# 本模块的口径：字段名后必须带冒号，取值取到行尾。
 
 
 def _self_obs_text(observations: list[dict], asker: str) -> str:
@@ -671,8 +673,8 @@ def verify_grounding(answer: str, observations: list[dict], asker: str = "") -> 
     if not obs_text:
         return ["没有可用的工具证据"]
     violations = []
-    for m in _CLAIM_RE.finditer(answer or ""):
-        key, val = m.group(1), m.group(2)
+    for key, val in iter_claims(answer or "", fields=DEFAULT_CLAIM_FIELDS,
+                                require_colon=True, value_min=1):
         for piece in re.split(r"[、,，;；/|]", val):
             v = _norm_text(piece)
             if len(v) >= 2 and v not in obs_text:

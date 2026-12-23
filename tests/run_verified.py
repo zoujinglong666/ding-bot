@@ -3788,6 +3788,205 @@ def _legacy_lexicon_removed() -> str:
     return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
 
 
+def _lexicon_single_source() -> str:
+    """P7 黄金（2026-12-23）：词表只有一个出处，迁移前后口径逐字等价。
+
+    背景：全仓含中文的词表/正则共 65 处，同一套「泛词 / 角色 / 高管 / 人名排除」
+    词在多个文件各写一份（agent_intent、chat_analytics_tools、content_semantics、
+    fast_path_guards、delivery/render、memory_guard、tool_evidence、query_fragments）。
+    改一处漏一处，判据必然漂移。2026-12-23 收敛到三个归属点：
+      · 词表唯一出处        app.agent_core.common.words
+      · 字段断言行解析唯一实现 app.agent_core.common.text.iter_claims
+      · 时间措辞唯一归属点  app.agent_core.time_range
+
+    本用例守住两件事：
+      1) 口径冻结——迁移后的词表与判据与迁移前**逐字等价**（不是「差不多」）；
+      2) 不许复活——旧位置的副本不得再出现（AST 扫描）。
+    """
+    from app.agent_core.common import words
+    from app.agent_core.common.text import (
+        DEFAULT_CLAIM_FIELDS, MEMORY_CLAIM_FIELDS, iter_claims,
+    )
+    from app.agent_core import memory_guard, time_range
+    from app.agent_core.fast_path_guards import (
+        TOP_LEADER_Q_RE, _TOP_LEADER_ASSIST_RE,
+    )
+    from app.intent import agent_intent
+    from app.tools import chat_analytics_tools, tool_evidence
+
+    problems: list[str] = []
+
+    # ── 1) 迁移前的词表（冻结值，逐字冻结）─────────────────────────────────
+    old_search_stopwords = {
+        "花名", "昵称", "名字", "叫什么", "什么", "查询", "查一下", "查下", "群消息",
+        "记录", "消息", "的", "了", "是", "谁", "最近", "近期", "近", "天", "一下",
+        "帮我", "请问", "有没有", "是否", "关于", "相关", "性格", "画像", "分析",
+        "总结", "评价", "成员", "群友", "大家", "所有人", "每个人", "群聊", "聊天",
+        "聊天记录", "30天", "近30天", "最近30天", "全部", "所有", "发言", "记录里",
+    }
+    old_name_stopwords = old_search_stopwords | {
+        "部门", "公司", "团队", "我们", "哪", "这个", "那个", "主管", "老板", "领导",
+        "上级", "负责人", "同事", "高管", "高层", "管理层", "领导班子",
+    }
+    old_generic_person_words = {
+        "部门", "公司", "团队", "我们", "大家", "谁", "哪", "这个", "那个",
+        "主管", "老板", "领导", "上级", "负责人", "同事",
+        "高管", "高层", "管理层", "领导班子", "群主", "群管理员", "管理员",
+        "全员", "所有人",
+    }
+    old_bad_name_chars = set("是不的了吗呢吧啊谁哪什怎为这那我你他她它咱")
+    old_pronouns = {"我", "你", "他", "她", "TA", "ta", "谁"}
+    old_exec_include = ("董事长", "副董事长", "总裁", "副总裁", "总经理", "副总经理",
+                        "首席执行官", "首席技术官", "首席财务官", "首席运营官",
+                        "CEO", "CTO", "CFO", "COO", "总监", "创始人", "合伙人")
+    old_exec_exclude = ("助理", "秘书", "专员", "主管", "组长", "队长", "实习生",
+                        "文员", "前台", "司机", "保安")
+    old_exec_search = ("董事长", "总裁", "副总裁", "总经理", "副总经理", "总监",
+                       "CEO", "CTO", "CFO", "COO", "创始人", "合伙人")
+    old_slot_time = ("今天", "昨天", "前天", "明天", "明日", "后天", "本周", "这周",
+                     "上周", "本月", "这个月", "上个月", "今年", "去年", "最近", "近期")
+
+    frozen = (
+        ("GENERIC_STOPWORDS", set(words.GENERIC_STOPWORDS), old_search_stopwords),
+        ("NAME_STOPWORDS", set(words.NAME_STOPWORDS), old_name_stopwords),
+        ("PERSON_GENERIC_WORDS", set(words.PERSON_GENERIC_WORDS), old_generic_person_words),
+        ("BAD_NAME_CHARS", set(words.BAD_NAME_CHARS), old_bad_name_chars),
+        ("PRONOUN_WORDS", set(words.PRONOUN_WORDS), old_pronouns),
+        ("EXEC_TITLE_INCLUDE", tuple(words.EXEC_TITLE_INCLUDE), old_exec_include),
+        ("EXEC_TITLE_EXCLUDE", tuple(words.EXEC_TITLE_EXCLUDE), old_exec_exclude),
+        ("EXEC_SEARCH_TITLES", tuple(words.EXEC_SEARCH_TITLES), old_exec_search),
+        ("SLOT_TIME_WORDS", tuple(time_range.SLOT_TIME_WORDS), old_slot_time),
+    )
+    for label, now, old in frozen:
+        if now != old:
+            problems.append(f"frozen_drift:{label}:{sorted(set(now) ^ set(old))[:6]}")
+
+    # ── 2) 人名判定：迁移前后逐个对比 ──────────────────────────────────────
+    def _old_plausible(name: str) -> bool:
+        name = (name or "").strip()
+        if not name or len(name) > 20:
+            return False
+        if any(ch in old_bad_name_chars for ch in name):
+            return False
+        if name in old_generic_person_words or name in old_pronouns:
+            return False
+        if name.startswith(("部门", "公司", "团队", "这个", "那个",
+                            "老板", "领导", "主管", "上级")):
+            return False
+        return bool(re.fullmatch(r"[\u4e00-\u9fa5A-Za-z·（）()]{2,20}", name))
+
+    def _old_plausible_analytics(name: str) -> bool:
+        name = (name or "").strip()
+        if not name or len(name) > 20:
+            return False
+        if any(ch in old_bad_name_chars for ch in name):
+            return False
+        return name not in old_name_stopwords and name not in old_pronouns
+
+    for name in ("张永帅", "Wing", "李四", "是不是", "高管", "部门", "老板", "群主",
+                 "大家", "谁", "我", "TA", "ta", "管理员", "公司", "陈潘", "",
+                 "很长的名字很长的名字很长的名字很长的名字很长的名字"):
+        if _old_plausible(name) != agent_intent._plausible_person_name(name):
+            problems.append(f"name_drift:intent:{name}")
+        if _old_plausible_analytics(name) != chat_analytics_tools._plausible_name(name):
+            problems.append(f"name_drift:analytics:{name}")
+
+    # ── 3) 字段断言行解析：两份旧正则 vs 唯一实现 ──────────────────────────
+    old_claim_re = re.compile(
+        r"(姓名|职位|部门|角色|直属主管|工号|组织|负责人)\s*[:：]?\s*([^\n，。；、]{2,24})")
+    old_evidence_claim_re = re.compile(
+        r"(姓名|职位|部门|角色|直属主管|工号|组织)\s*[:：]\s*([^\n]+)")
+    for text in ("姓名：张三，职位：高级工程师", "姓名:张三", "姓名张三",
+                 "职位：前端开发工程师，负责 xxx", "部门:研发中心", "角色  群主",
+                 "工号：12345", "组织：某某科技有限公司", "负责人:张三",
+                 "直属主管：李四", "姓名：张三。职位：工程师", "没有字段",
+                 "姓名：", "职位：短"):
+        old_mem = [(m.group(1), m.group(2).strip()) for m in old_claim_re.finditer(text)]
+        if old_mem != memory_guard._claims(text):
+            problems.append(f"claim_drift:memory:{text}")
+        old_ev = [(m.group(1), m.group(2))
+                  for m in old_evidence_claim_re.finditer(text)]
+        new_ev = iter_claims(text, fields=DEFAULT_CLAIM_FIELDS,
+                             require_colon=True, value_min=1)
+        if old_ev != new_ev:
+            problems.append(f"claim_drift:evidence:{text}")
+
+    # ── 4) 迁移的正则判据：命中位置与文本必须一致 ─────────────────────────
+    migrated = (
+        ("role", re.compile(r"(群主|管理员|主管|经理|老板|总监|CEO|CTO|CFO|HRBP)", re.I),
+         re.compile(words.ROLE_WORD_PATTERN, re.I)),
+        ("title_class", re.compile(r"(高管|高层|管理层|领导班子|公司领导|决策层)"),
+         re.compile(words.EXECUTIVE_CLASS_PATTERN)),
+        ("top_leader", re.compile(
+            r"(最高(?:的)?领导|最大(?:的)?领导|最高(?:的)?负责人|一把手|董事长|总裁|"
+            r"首席执行官|CEO|总经理|创始人)"), TOP_LEADER_Q_RE),
+        ("top_leader_assist", re.compile(r"(助理|秘书|副董事长|副总经理|副总裁|副总监)"),
+         _TOP_LEADER_ASSIST_RE),
+        ("boss_alias", re.compile(
+            r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
+            r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗"),
+         re.compile(rf"是不是{words.BOSS_ALIAS_PATTERN}|是{words.BOSS_ALIAS_PATTERN}吗")),
+        ("exec_core", re.compile(r"高管|高层|管理层"),
+         re.compile(words.EXECUTIVE_CORE_PATTERN)),
+    )
+    corpus = ("群主是谁", "管理员列表", "我是主管", "张三是老板吗", "CTO 是谁",
+              "公司高管有哪些", "管理层都有谁", "领导班子成员", "决策层是谁",
+              "公司最高领导是谁", "一把手是谁", "董事长是谁", "副总裁是谁",
+              "总裁助理是谁", "秘书是谁", "副董事长呢", "张伟是不是老板",
+              "李四是不是领导", "王五是主管吗", "赵六是负责人吗", "他是不是高管",
+              "他是高层吗", "算管理层吗", "研发部总监是谁")
+    for label, old_re, new_re in migrated:
+        for sample in corpus:
+            mo, mn = old_re.search(sample), new_re.search(sample)
+            o = (mo.start(), mo.end(), mo.group(0)) if mo else None
+            n = (mn.start(), mn.end(), mn.group(0)) if mn else None
+            if o != n:
+                problems.append(f"regex_drift:{label}:{sample}")
+
+    # ── 5) AST 扫描：旧副本不得复活，单一出处不得分家 ──────────────────────
+    retired = {"_SEARCH_STOPWORDS", "_NAME_STOPWORDS", "_BAD_NAME_CHARS",
+               "GENERIC_PERSON_WORDS", "_CLAIM_RE", "TITLE_CLASS_RE"}
+    owned = {"GENERIC_STOPWORDS", "ORGANIZATION_WORDS", "NAME_STOPWORDS",
+             "PERSON_GENERIC_WORDS", "PRONOUN_WORDS", "BAD_NAME_CHARS",
+             "EXEC_TITLE_INCLUDE", "EXEC_TITLE_EXCLUDE", "EXEC_SEARCH_TITLES",
+             "ROLE_WORD_PATTERN", "EXECUTIVE_CLASS_PATTERN", "EXECUTIVE_CORE_PATTERN",
+             "LEADER_TITLE_PATTERN", "ASSISTANT_TITLE_PATTERN", "BOSS_ALIAS_PATTERN",
+             "MID_LEVEL_TITLE_WORDS", "ASSISTANT_TITLE_WORDS"}
+    for path in (Path(ROOT) / "app").rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                name = target.id
+                if name in retired:
+                    problems.append(f"retired_def:{name}:{rel}")
+                if name in owned and rel != "app/agent_core/common/words.py":
+                    problems.append(f"lexicon_split:{name}:{rel}")
+        if rel == "app/agent_core/content_semantics.py":
+            # 内容语义层不得自带中文判据字面量：角色词/高管词只能引用 words.py，
+            # 时间措辞只能引用 time_range（2026-12-23 收敛）。
+            for node in tree.body:
+                if not isinstance(node, ast.Assign):
+                    continue
+                src = ast.get_source_segment(path.read_text(encoding="utf-8"), node) or ""
+                if not re.search(r"[\u4e00-\u9fa5]", src):
+                    continue
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in (
+                            "_ROLE_RE", "_TITLE_CLASS_RE", "_TIME_RE"):
+                        problems.append(f"retired_def:{target.id}:{rel}")
+
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
@@ -5123,6 +5322,13 @@ def build_cases() -> list[Case]:
           _legacy_lexicon_removed, match="eq",
           repro="同一个判断两份实现：代聊开关命令、组织后缀表；"
                 "外加三处零引用死代码（_RELATION_RE3/CASUAL_SYSTEM_PROMPT/FEEDBACK_TAGS）"),
+        C("lexicon_single_source",
+          "P7 黄金：词表只有一个出处，迁移前后口径逐字等价（旧副本不许复活）",
+          "problems=0 [] ok=true",
+          _lexicon_single_source, match="eq",
+          repro="同一套「泛词/角色/高管/人名排除」词在 agent_intent、chat_analytics_tools、"
+                "content_semantics、fast_path_guards、delivery/render、memory_guard、"
+                "tool_evidence 各写一份，改一处漏一处判据就漂移"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "

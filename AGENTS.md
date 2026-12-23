@@ -151,8 +151,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
-| 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
+| 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）/ `SLOT_TIME_WORDS`（宿槽归一抽 slots.time 用的措辞词表）/ `TIME_WORDS` + `match_word`（内容语义层观测字段 time_ref）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
 | 词表/正则的归属口径 | 协议与格式解析（表单、固定命令、字段行）**必须留**；领域受控词表**允许存在但要有唯一定义处**；规则层拍板语义的（猜题型/枚举性别/范围词/泛词）**属遗留，要迁到模型**——清单见 §6「待清理」 |
+| 词表唯一出处 | `app/agent_core/common/words.py`：泛词（`GENERIC_STOPWORDS`/`ORGANIZATION_WORDS`/`NAME_STOPWORDS`）、人名排除（`PERSON_GENERIC_WORDS`/`PRONOUN_WORDS`/`BAD_NAME_CHARS`）、角色与高管判据（`ROLE_WORD_PATTERN`/`EXECUTIVE_*`/`LEADER_TITLE_PATTERN`/`ASSISTANT_TITLE_PATTERN`/`BOSS_ALIAS_PATTERN`/`MID_LEVEL_TITLE_WORDS`）、高管口径词表（`EXEC_TITLE_INCLUDE`/`EXEC_TITLE_EXCLUDE`/`EXEC_SEARCH_TITLES`）。**只放词，不放编译好的正则**；调用方自行 `re.compile` |
+| 字段断言行解析（唯一实现） | `app/agent_core/common/text.py::iter_claims`（+`DEFAULT_CLAIM_FIELDS`/`MEMORY_CLAIM_FIELDS`/`CLAIM_VALUE_STOP`）：「字段名: 值」抽断言，记忆门禁与证据门禁共用，差异由参数表达 |
 | 工具参数装配（契约点） | `app/agent_core/tools/registry.py` `ToolRegistry.fill_slot_params`：契约里 `params.<name>.slot` 声明「这个参数来自哪个意图槽位」，调用方没给就补上（用户语义不能因参数名对不上被静默丢弃） |
 | 策略分发 | `app/agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
 | 覆盖校验（I2 唯一入口） | `app/agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
@@ -378,15 +380,31 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           重复实现「代聊开关」命令正则（删 reply_bot 那份，命令只在 content_semantics 判）；
           重复实现「组织后缀」表（删 agent_intent 那份，统一为 query_fragments.ORG_SUFFIX_RE）。
           黄金用例 legacy_lexicon_removed（死代码与重复实现不许复活）；提示词基线随删除更新（12 条）。
+  已收敛（2026-12-23 P7）：词表归一——同一套「泛词/角色/高管/人名排除」词原来在 7 个文件
+          各写一份，现只有三个归属点：
+          · `app/agent_core/common/words.py`：词表唯一出处（泛词、组织词、人名排除、代词、
+            非法字、角色词、高管类、一把手/副职/泛称谓、高管口径词表）；
+          · `app/agent_core/common/text.py::iter_claims`：「字段名: 值」断言行解析唯一实现
+            （原 memory_guard 与 tool_evidence 各一份 _CLAIM_RE，字段集/取值范围/冒号口径不同，
+            现由调用方传参，行为逐字等价）；
+          · `app/agent_core/time_range.py`：时间措辞唯一归属点（新增 SLOT_TIME_WORDS 供
+            宿槽归一抽 slots.time；TIME_WORDS 供内容语义层观测 time_ref）。
+          已切换的调用点：agent_intent（泛词/人名/高管口径/TITLE_CLASS_RE 迁出）、chat_analytics_tools、
+          content_semantics（_ROLE_RE/_TIME_RE 改为引用词表）、fast_path_guards（一把手/副职）、
+          delivery/render（老板/高管/中层判据）、memory_guard、tool_evidence、query_fragments、reply_bot。
+          黄金用例 lexicon_single_source（口径逐字冻结 + AST 扫描旧副本不许复活 + 单一出处不许分家）。
+          回放差分：P1 夹具 34 回合与改动前逐条一致（仅耗时抖动）。
   待清理（需迁移后清；一条不变量一条黄金用例，禁止打包）：
           规则层仍在拍板语义的：query_fragments._ASK_LIST_RE/_ASK_COUNT_RE（按措辞猜题型 →
-          模型 answer_shape）、_GENDER_RE（性别 → 模型 slots.gender）、_ORG_NOISE_RE 与
-          agent_intent.GENERIC_PERSON_WORDS（范围/泛词枚举 → 模型 scope/target_name）、
-          content_semantics._ROLE_RE（角色词表）、content_semantics._TIME_RE（时间措辞第二份
-          → time_range）、memory_guard._CLAIM_RE 与 tool_evidence._CLAIM_RE（字段解析两份）、
-          agent_intent._SEARCH_STOPWORDS 与 chat_analytics_tools._NAME_STOPWORDS（泛词两份）、
+          模型 answer_shape）、_GENDER_RE（性别 → 模型 slots.gender）、
+          query_fragments._ORG_NOISE_RE（范围/泛词剔除 → 模型 scope/target_name）、
+          content_semantics 的角色语义（_ROLE_RE 的**词表**已归一，但「这是不是角色问句」
+          仍由工程侧拍板 → 归模型 slots.role）、
           fast_path_guards 4 条 guard 判据（P3 续）、agent_intent._GUARD_FILTER_WORDS。
           迁移前提：模型失败/超时时规则层必须仍有兜底口径，迁之前先确认兜底路径不会被掏空。
+          （_ASK_LIST_RE/_ASK_COUNT_RE/_GENDER_RE 是模型失败时的兜底口径与提示词素材，
+            直接删会掏空兜底路径；高管 criteria（reply_bot._exec_criteria）同理——
+            大模型定口径失败时必须退回确定性口径，这两条词表不是「多余」，是兜底。）
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

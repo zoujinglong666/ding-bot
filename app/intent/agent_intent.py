@@ -6,6 +6,10 @@ from app.agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_
 from app.agent_core.capabilities import resolve_capability
 from app.agent_core.semantic_labels import SemanticPattern, classify
 from app.agent_core.intent_layer import INTENT_TOOLS, has_external_scope
+from app.agent_core.common.words import (
+    BAD_NAME_CHARS, EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE, EXEC_TITLE_INCLUDE,
+    GENERIC_STOPWORDS, PERSON_GENERIC_WORDS, PRONOUN_WORDS,
+)
 from app.agent_core.query_fragments import (
     ORG_SUFFIX_RE, extract_fragments, merge_into_slots,
 )
@@ -45,24 +49,13 @@ def is_robot_mention(text: str) -> bool:
     return bool(MENTION_RE.search(text or ""))
 
 
-_SEARCH_STOPWORDS = {
-    "花名", "昵称", "名字", "叫什么", "什么", "查询", "查一下", "查下", "群消息",
-    "记录", "消息", "的", "了", "是", "谁", "最近", "近期", "近", "天", "一下",
-    "帮我", "请问", "有没有", "是否", "关于", "相关",
-    # 画像/总结类泛词：不能让它们把「最近消息全量」过滤成只含这些词的几条
-    "性格", "画像", "分析", "总结", "评价", "成员", "群友", "大家", "所有人",
-    "每个人", "群聊", "聊天", "聊天记录", "30天", "近30天", "最近30天",
-    "全部", "所有", "发言", "记录里",
-}
-
-
 def _search_tokens(kw: str) -> list[str]:
-    """把「张永帅 Wing 花名 昵称」拆成可匹配的词，去掉\"花名/昵称\"这类泛词"""
+    """把「张永帅 Wing 花名 昵称」拆成可匹配的词，去掉"花名/昵称"这类泛词"""
     parts = re.split(r"[\s,，、/|;；]+", str(kw or ""))
     tokens: list[str] = []
     for p in parts:
         p = p.strip().strip("'\"“”‘’")
-        if p and p not in _SEARCH_STOPWORDS and p not in tokens:
+        if p and p not in GENERIC_STOPWORDS and p not in tokens:
             tokens.append(p)
     return tokens
 
@@ -153,11 +146,7 @@ PROFILE_RE = re.compile(
     r"哪个部门|什么部门|的部门是哪个|的部门是什么|在哪个部门|"
     r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
     r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗)")
-GENERIC_PERSON_WORDS = ("部门", "公司", "团队", "我们", "大家", "谁", "哪", "这个", "那个",
-                        "主管", "老板", "领导", "上级", "负责人", "同事",
-                        "高管", "高层", "管理层", "领导班子", "群主", "群管理员", "管理员",
-                        "全员", "所有人")
-_BAD_NAME_CHARS = set("是不的了吗呢吧啊谁哪什怎为这那我你他她它咱")
+# 泛词/人名排除词来自 app.agent_core.common.words（唯一定义处），本模块不再自带副本。
 
 
 def _plausible_person_name(name: str) -> bool:
@@ -165,9 +154,9 @@ def _plausible_person_name(name: str) -> bool:
     name = (name or "").strip()
     if not name or len(name) > 20:
         return False
-    if any(ch in _BAD_NAME_CHARS for ch in name):
+    if any(ch in BAD_NAME_CHARS for ch in name):
         return False
-    if name in GENERIC_PERSON_WORDS or name in ("我", "你", "他", "她", "TA", "ta", "谁"):
+    if name in PERSON_GENERIC_WORDS or name in PRONOUN_WORDS:
         return False
     if name.startswith(("部门", "公司", "团队", "这个", "那个", "老板", "领导", "主管", "上级")):
         return False
@@ -271,14 +260,8 @@ def _extract_role_query(question: str) -> str:
 
 
 # 高管/管理层是「职位类别」，不是某个具体岗位名；必须按职位口径筛选，不能把助理算进去
-TITLE_CLASS_RE = re.compile(r"(高管|高层|管理层|领导班子|公司领导|决策层)")
-EXEC_TITLE_INCLUDE = ("董事长", "副董事长", "总裁", "副总裁", "总经理", "副总经理",
-                      "首席执行官", "首席技术官", "首席财务官", "首席运营官",
-                      "CEO", "CTO", "CFO", "COO", "总监", "创始人", "合伙人")
-EXEC_TITLE_EXCLUDE = ("助理", "秘书", "专员", "主管", "组长", "队长", "实习生",
-                      "文员", "前台", "司机", "保安")
-EXEC_SEARCH_TITLES = ("董事长", "总裁", "副总裁", "总经理", "副总经理", "总监",
-                      "CEO", "CTO", "CFO", "COO", "创始人", "合伙人")
+# 词表来自 app.agent_core.common.words（唯一定义处）；高管类的判定正则由内容语义层
+# 自行编译（content_semantics._TITLE_CLASS_RE），本模块不再持有第二份。
 _TITLE_RANK = (("董事长", 0), ("副董事长", 1), ("总裁", 2), ("副总裁", 3),
                ("总经理", 4), ("副总经理", 5), ("CEO", 6), ("CTO", 7),
                ("CFO", 8), ("COO", 9), ("总监", 10))

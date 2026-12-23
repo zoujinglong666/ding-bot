@@ -10,10 +10,12 @@ import re
 from dataclasses import dataclass
 
 from app.intent.agent_intent import (
-    MENTION_RE, OTHER_LEADER_RE, PROFILE_RE, SELF_LEADER_RE, TITLE_CLASS_RE,
+    MENTION_RE, OTHER_LEADER_RE, PROFILE_RE, SELF_LEADER_RE,
     _ask_text, classify_intent,
 )
 from app.agent_core.semantic_labels import classify
+from app.agent_core.common.words import EXECUTIVE_CLASS_PATTERN, ROLE_WORD_PATTERN
+from app.agent_core import time_range
 from .intent_layer import IntentDecision, resolve_intent_decision
 
 _IMPL_PROBE_RE = re.compile(
@@ -30,8 +32,10 @@ _PROXY_CMD_RE = re.compile(
     r"|代聊(?:模式)?\s*(?P<ask>状态|开没开|开了吗)"
     r")\s*[!！。.]?\s*$", re.I)
 
-_TIME_RE = re.compile(r"(今天|昨天|前天|最近|最新|目前|今年|去年|上周|这周)")
-_ROLE_RE = re.compile(r"(群主|管理员|主管|经理|老板|总监|CEO|CTO|CFO|HRBP)", re.I)
+# 时间措辞与角色词的词表都在 app.agent_core.common.words / app.agent_core.time_range
+# 一处维护（2026-12-23 收敛）：这里不再自带第二份时间词表与角色词表。
+_TITLE_CLASS_RE = re.compile(EXECUTIVE_CLASS_PATTERN)
+_ROLE_RE = re.compile(ROLE_WORD_PATTERN, re.I)
 # 触发构建的意图由模型给定；模型缺失时才按示例语义兜底，不再枚举
 # 「构建|打包|发布|jenkins|流水线」——「发布会」这类同词不同义会被误判。
 _BUILD_INTENTS = frozenset({
@@ -137,7 +141,7 @@ def _detect_target(ask: str) -> str:
         return "self_leader"
     if OTHER_LEADER_RE.search(ask):
         return "other_leader"
-    if TITLE_CLASS_RE.search(ask):
+    if _TITLE_CLASS_RE.search(ask):
         return "leader_class"
     if PROFILE_RE.search(ask):
         return "profile"
@@ -170,7 +174,7 @@ def analyze_content(
         raw_intent = str(classify_intent(ask, sender, sender_id).get("intent") or "general")
 
     decision = resolve_intent_decision(ask, intent_decision or {"intent": raw_intent})
-    time_match = _TIME_RE.search(ask)
+    time_ref = time_range.match_word(ask)
     command = _detect_command(ask, raw_intent)
     action = command or decision.intent
     is_media_only = bool(evt and evt.get("_media_only"))
@@ -182,7 +186,7 @@ def analyze_content(
         raw_intent=raw_intent,
         scope=decision.scope,
         command=command,
-        time_ref=time_match.group(0) if time_match else "",
+        time_ref=time_ref,
         target=_detect_target(ask),
         answer_shape=decision.answer_shape,
         action=action,

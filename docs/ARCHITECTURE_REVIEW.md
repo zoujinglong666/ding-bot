@@ -301,10 +301,54 @@ B 版＝切换候选（`<intents>` 改 `<capabilities>`，顶层只输出 `capab
 **验证**：黄金用例 `calendar_time_range_owner`（唯一归属 + 契约完整 + 槽位补位 + 端到端区间 + 收敛性）；
 `count_speakers_day_offset` 改指向新归属点（行为等价）。
 
+### P6 / P7｜遗留正则与词表清理（2026-12-23，技术债）
+
+先做了全仓 AST 审计：含中文的模块级词表/正则共 **65 处 / 20 文件**，按「它在判断什么」分三类：
+
+| 类别 | 处置 | 落地 |
+|---|---|---|
+| A 协议与格式解析（表单、固定命令、字段行） | **必须留** | 请假表单、禅道命令、审批动作、提醒取消、字段行解析 |
+| B 领域受控词表（时间措辞、机器人后缀、群主别名、高管 criteria） | 允许，但要**唯一定义处** | P6/P7 已归一 |
+| C 规则层拍板语义的（猜题型、枚举性别、范围词、泛词） | **属遗留，要迁到模型** | 仍待办，见 AGENTS.md §6 |
+
+**P6（零行为变更）**：清掉零引用死代码 `_RELATION_RE3` / `CASUAL_SYSTEM_PROMPT` / `FEEDBACK_TAGS`；
+「代聊开关」命令正则只保留内容语义层一份（原 reply_bot 那份删除）；「组织后缀」表只保留
+`query_fragments.ORG_SUFFIX_RE` 一份。
+
+**P7（词表归一，行为逐字等价）**：同一套「泛词 / 角色 / 高管 / 人名排除」词原来在 7 个文件各写一份，
+现收敛到三个归属点：
+
+| 判断 | 唯一出处 | 迁移的调用点 |
+|---|---|---|
+| 泛词 / 人名排除 / 角色 / 高管 / 一把手 / 副职 / 泛称谓 / 高管口径词表 | `app/agent_core/common/words.py`（只放词，调用方自行 `re.compile`） | `agent_intent`、`chat_analytics_tools`、`content_semantics`、`fast_path_guards`、`delivery/render`、`reply_bot` |
+| 「字段名: 值」断言行解析 | `app/agent_core/common/text.py::iter_claims`（原 memory_guard 与 tool_evidence 两份 `_CLAIM_RE`，字段集/取值范围/冒号口径不同，改由参数表达） | `memory_guard`、`tool_evidence` |
+| 时间措辞 | `app/agent_core/time_range.py`（新增 `SLOT_TIME_WORDS` 供宿槽归一抽 `slots.time`） | `query_fragments`、`content_semantics` |
+
+**等价性怎么证明的**（不是「看着一样」）：
+
+1. 黄金用例 `lexicon_single_source`：迁移前的词表**逐字冻结**在用例里（泛词 46 词、人名停用词 63 词、
+   人名排除 24 词、高管口径 3 张表、时间措辞 16 词），迁移后必须**逐字相等**；再对
+   人名判定、字段断言解析、7 条迁移正则做**旧实现 vs 新实现逐条对照**（命中位置与命中文本都要相同）；
+   最后 AST 扫描——旧副本（`_SEARCH_STOPWORDS`/`_NAME_STOPWORDS`/`_BAD_NAME_CHARS`/`GENERIC_PERSON_WORDS`/
+   `_CLAIM_RE`/`TITLE_CLASS_RE`）不得复活，单一出处里的词表不得在别处分家。
+2. 回放差分：P1 夹具 34 回合，改动前/改动后两次回放逐条比对，**发送文本、工具调用、异常完全一致**
+   （仅 `duration_ms` 抖动）；对基线的 `request_drift` 警告在 HEAD 上同样存在（录音早于 12-21 提示词改动），与本次无关。
+3. 全量回归：unit 250 例全 PASS、pytest 1147 passed、三个 eval（提示词基线 / 意图坏例 / 答复自测）全绿。
+
+**明确没清、也没法直接清的**（避免掏空兜底路径）：
+
+- `query_fragments._ASK_LIST_RE` / `_ASK_COUNT_RE`（按措辞猜题型）、`_GENDER_RE`（男/女枚举）：
+  它们是**模型失败/超时时规则层兜底口径**，也是提示词素材。直接删会让模型挂掉时「有几个人」这类问题
+  直接失答。正确处置是等「模型 `answer_shape` / `slots.gender`」那条切换真正落地、兜底路径确认不再需要时再删。
+- `query_fragments._ORG_NOISE_RE`（范围/泛词剔除）：同属「规则层拍板语义」，迁到模型 `scope`/`target_name` 时一起处理。
+- `fast_path_guards` 的 4 条 guard 判据（`is_log_question` 的示例相似度等）：属 AGENTS.md §6「P3 续」，
+  需要模型槽位支持才能把判据从工程侧拿掉，本轮只做了**词表归一**（一把手/副职判据改读 `words.py`），没动判断归属。
+- `agent_intent._GUARD_FILTER_WORDS`（子问题是否凭空多出筛选词）：判断归属在覆盖阶段，属跨层重构，另批做。
+
 ### 验证
 
 ```powershell
-python -X utf8 tests/run_verified.py --kinds unit      # 248 例全 PASS（新增 calendar_time_range_owner）
+python -X utf8 tests/run_verified.py --kinds unit      # 250 例全 PASS（新增 lexicon_single_source）
 python -X utf8 -m pytest tests --ignore=tests/properties -q   # 1147 passed
 python -X utf8 evals/run_answer_evals.py selftest      # ok=True
 python -X utf8 evals/intent_badcase_eval.py            # failed=0
@@ -326,6 +370,7 @@ python -X utf8 evals/prompt_baseline.py --check        # 提示词基线一致�
 |---|---|---|
 | **P5 时间范围** | 「用户的时间说法 → 具体日期区间」收敛到单一归属点，契约声明 + 槽位补位 | **已落地**（2026-12-23）：`app/agent_core/time_range.py` + 契约 `slot` 绑定 + `fill_slot_params`；黄金用例 `calendar_time_range_owner` |
 | **P5 续** | 意图阶段可见的工具清单只有名字，模型只能猜参数名 | 未做：应从 `TOOL_REGISTRY` 派生参数说明进意图 prompt（本次只把时间范围这条链路补齐） |
+| **P6/P7 词表清理** | 遗留正则/词表归一到唯一出处（泛词、角色、高管、人名排除、字段断言行、时间措辞） | **已落地**（2026-12-23）：`app/agent_core/common/words.py` + `common/text.py::iter_claims` + `time_range.SLOT_TIME_WORDS`；黄金用例 `lexicon_single_source`；规则层拍板语义那批（猜题型/性别/范围词）仍待迁模型 |
 | **P2 续 切换** | 影子数据积累到「能力与标签一致率」达标后，从提示词里删掉 32 个 tag 枚举、只留能力清单 | **已验收，暂不切**：能力通道 750 次调用 100% 有效、双写期与标签 375/375 一致；但去掉标签输出会让 5–8% 真实流量路由漂移（兜底桶上约 2% 实质退化），C5 答复质量未验证。详见 §7「P2 续切换验收」 |
 | **P3 续** | 快路径的 guard 判定里还剩「模型语义」类判据（`is_log_question` 的示例相似度、`_is_log_question` 的 intent 优先） | 半做：已归位到门禁层，但仍属工程侧的语义近似 |
 | **P4 续** | `reply_bot.py` 按阶段继续下沉 | 未做 |

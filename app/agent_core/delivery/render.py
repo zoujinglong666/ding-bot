@@ -7,6 +7,10 @@ from typing import Any
 from collections.abc import Callable
 
 from app.agent_core.delivery import coverage
+from app.agent_core.common.words import (
+    ASSISTANT_TITLE_WORDS, BOSS_ALIAS_PATTERN, EXECUTIVE_CORE_PATTERN,
+    MID_LEVEL_TITLE_WORDS,
+)
 
 IMAGE_TAG = "[IMAGE]"
 
@@ -58,18 +62,17 @@ def render_profile_answer(
         lines.append(f"- 直属主管：{strip_uid(leader)}")
     if org:
         lines.append(f"- 组织：{org}")
-    if re.search(r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
-                 r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗", question):
+    if re.search(rf"是不是{BOSS_ALIAS_PATTERN}|是{BOSS_ALIAS_PATTERN}吗", question):
         head = title + " " + role
-        if re.search(r"高管|高层|管理层", question):
+        if re.search(EXECUTIVE_CORE_PATTERN, question):
             if ctx["title_is_executive"](title):
                 lines.append("- 结论：按通讯录职位口径，属于高管/管理层。")
             else:
                 lines.append("- 结论：按通讯录职位口径，不属于高管。")
         elif ctx["title_is_top"](title):
             lines.append("- 结论：属于公司最高管理层，可以理解为「老板」。")
-        elif (any(k in head for k in ("主管", "负责人", "总监", "经理", "组长", "管理员"))
-              and not any(k in head for k in ("助理", "秘书"))):
+        elif (any(k in head for k in MID_LEVEL_TITLE_WORDS)
+              and not any(k in head for k in ASSISTANT_TITLE_WORDS)):
             lines.append("- 结论：从通讯录看属于中层管理/负责人，但不是公司最高层「老板」。")
         else:
             lines.append("- 结论：从通讯录的职位/角色看，不属于管理层。")

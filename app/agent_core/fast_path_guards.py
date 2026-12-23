@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.agent_core.common.text import ask_text
+from app.agent_core.common.words import ASSISTANT_TITLE_PATTERN, LEADER_TITLE_PATTERN
 from app.agent_core.semantic_labels import classify
 
 
@@ -93,10 +94,10 @@ def guard_redpacket(ctx: FastPathContext) -> bool:
 # ══ top_leader：最高负责人是谁 ═════════════════════════════════════════
 # 「问的是不是一把手」「问的是不是具体岗位（助理/副职）」「问法形态」
 # 都是准入判断：不是这些问题就别用确定性查人抢答。
-TOP_LEADER_Q_RE = re.compile(
-    r"(最高(?:的)?领导|最大(?:的)?领导|最高(?:的)?负责人|一把手|董事长|总裁|首席执行官|CEO|总经理|创始人)")
+# 一把手/副职的词表来自 app.agent_core.common.words（唯一定义处）。
+TOP_LEADER_Q_RE = re.compile(LEADER_TITLE_PATTERN)
 # 助理/副职问的是具体岗位，不是一把手
-_TOP_LEADER_ASSIST_RE = re.compile(r"(助理|秘书|副董事长|副总经理|副总裁|副总监)")
+_TOP_LEADER_ASSIST_RE = re.compile(ASSISTANT_TITLE_PATTERN)
 # 问法形态：必须是「问某人 / 某职位是什么」
 _TOP_LEADER_WHO_RE = re.compile(r"(是谁|谁|哪位|姓名|职务|叫什么|什么职位|干什么|负责人)")
 

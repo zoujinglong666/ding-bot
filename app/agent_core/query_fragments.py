@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.agent_core.planning.plan import self_dept_span
+from app.agent_core import time_range
 
 # 岗位不再维护词表：先由模型 slots.role 给出；规则层兜底只在
 # 「部门/性别/询问形态」都挖掉后，把剩余的名词片段作为岗位候选。
@@ -47,8 +48,7 @@ _ASK_LIST_RE = re.compile(
     r"名单|人员列表|都有哪些人)")
 _ASK_COUNT_RE = re.compile(
     r"(几个|几位|几名|多少位|多少名|多少人|多少个|人数|多少)")
-_TIME_RE = re.compile(r"(今天|昨天|前天|明天|明日|后天|本周|这周|上周|本月|这个月|"
-                      r"上个月|今年|去年|最近|近期)")
+_TIME_RE = re.compile(r"(" + "|".join(time_range.SLOT_TIME_WORDS) + r")")
 
 _ASK_BOTH, _ASK_COUNT, _ASK_LIST = "both", "count", "list"
 

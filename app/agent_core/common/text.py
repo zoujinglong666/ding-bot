@@ -44,3 +44,34 @@ def short_id(value: str, size: int = 8) -> str:
 
 def sha256_prefix(text: str, size: int = 12) -> str:
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:size]
+
+
+# ── 「字段名: 值」断言行解析（唯一实现）────────────────────────────────────
+# 原来 memory_guard 与 tool_evidence 各写一份同名 _CLAIM_RE，字段集和取值范围略有
+# 不同（一个允许无冒号、限 24 字且遇 ，。；、 截断；一个必须有冒号、取到行尾）。
+# 2026-12-23 收敛到这一个实现，两个调用方各自传参数，行为保持不变。
+DEFAULT_CLAIM_FIELDS = "姓名|职位|部门|角色|直属主管|工号|组织"
+#: 长期记忆门禁的字段集：比默认多一个「负责人」（沿用旧口径，不做增删）。
+MEMORY_CLAIM_FIELDS = DEFAULT_CLAIM_FIELDS + "|负责人"
+#: 取值遇到这些字符就截断（记忆门禁口径）。
+CLAIM_VALUE_STOP = "，。；、"
+
+
+def iter_claims(text: str, *, fields: str = DEFAULT_CLAIM_FIELDS,
+                require_colon: bool = True, value_min: int = 1,
+                value_max: int = 0, value_stop: str = "") -> list[tuple[str, str]]:
+    """从「字段名: 值」这类文本里抽出断言，返回 [(字段名, 取值)]。
+
+    - `fields`：字段名的正则片段（词表见 app.agent_core.common.words）。
+    - `require_colon`：字段名后必须带冒号（tool_evidence 的口径）；
+      False 时冒号可有可无（memory_guard 的口径）。
+    - `value_min` / `value_max`：取值长度上下限（0 表示不限）。
+    - `value_stop`：取值遇到这些字符就截断。
+    """
+    value = r"[^\n" + re.escape(value_stop) + r"]" if value_stop else r"[^\n]"
+    quant = "{%d,}" % value_min if not value_max else "{%d,%d}" % (value_min, value_max)
+    colon = r"[:：]" if require_colon else r"[:：]?"
+    pattern = re.compile(rf"(?P<key>{fields})\s*{colon}\s*(?P<value>{value}{quant})")
+    return [(m.group("key"), m.group("value").strip())
+            for m in pattern.finditer(str(text or ""))]
+

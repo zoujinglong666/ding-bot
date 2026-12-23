@@ -16,8 +16,8 @@ date/days，`time` 在契约校验点被当成模型幻觉丢掉，工具按默�
 - 「最近」= 今天起 7 天（含今天与明天），这是日程语境下的默认窗口，可被 days 覆盖成
   更小的区间（但不会被更小的数字静默收窄）。
 
-同口径的兄弟实现：`chat_tools._day_offset_from_text` 解析的是「统计单日锚点」
-（群发言计数按哪一天算），语义是单日而不是区间，因此暂不合并，列为后续统一项。
+同口径的兄弟实现：群发言计数/谁没发言/红包统计的「统计单日锚点」统一读
+`day_offset`（此前三处各写了一份词表，已在 2026-12-23 收敛）。
 """
 from __future__ import annotations
 
@@ -179,6 +179,37 @@ def day_offset(expr: str) -> int | None:
         if word in text:
             return offset
     return None
+
+
+# 时间措辞词表（唯一定义处）：单日锚点 + 区间说法 + 「最新/目前/现在」这类指代。
+# match_word() 取最靠左的命中词（内容语义层的 time_ref 观测字段用它）。
+TIME_WORDS: tuple[str, ...] = (
+    "前天", "昨天", "今日", "今天", "当天", "明天", "明日", "后天",
+    "最近", "近期", "本周", "这周", "上周", "本月", "这个月", "上个月", "下个月", "下月",
+    "今年", "去年", "最新", "目前", "现在",
+)
+
+
+def match_word(expr: str) -> str:
+    """文本里命中的第一个时间措辞；没有命中返回空串。
+
+    左侧优先、同一位置按 TIME_WORDS 的先后匹配——与旧的 `re.search` 口径一致。
+    """
+    text = str(expr or "")
+    for index in range(len(text)):
+        for word in TIME_WORDS:
+            if text.startswith(word, index):
+                return word
+    return ""
+
+
+#: 宿槽归一（query_fragments）从原句里抽 slots.time 用的措辞词表。
+#: 顺序即匹配优先级（先匹配到的先算），沿用旧口径逐字不变——
+#: 这里抽的是「用户原话里的时间词」，与上面的区间/单日解析表用途不同，故单列。
+SLOT_TIME_WORDS: tuple[str, ...] = (
+    "今天", "昨天", "前天", "明天", "明日", "后天", "本周", "这周",
+    "上周", "本月", "这个月", "上个月", "今年", "去年", "最近", "近期",
+)
 
 
 def resolve(expr: str = "", days: int | None = None,
