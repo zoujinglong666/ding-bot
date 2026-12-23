@@ -4110,6 +4110,95 @@ def _sub_question_validity_owner() -> str:
     return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
 
 
+def _rule_layer_is_fallback_only() -> str:
+    """P8 黄金：规则层的语义猜测只在降级路径生效，模型路径以模型为准。
+
+    背景：AGENTS.md §6 一直挂着三条「规则层拍板语义」的遗留——
+    `query_fragments._ASK_LIST_RE/_ASK_COUNT_RE`（按措辞猜题型）、
+    `_GENDER_RE`（性别）、`_ORG_NOISE_RE`（范围/泛词剔除）。
+    之前没人查清它们到底在哪些路径生效，于是列成「待清理」。
+
+    2026-12-23 查清（逐个调用点核对）：这三条只在**降级路径**生效——
+      · 规则初判 `agent_intent.classify_intent`（模型失败/超时的兜底）；
+      · 向量路由补槽 `reply_bot._route_slots`（降级来源）；
+      · 多任务子意图兜底 `reply_bot._subtask_routing_intent`（模型没给子意图时）；
+      · 提示词素材 `reply_bot._extract_slots`（进模型前的先验，不是最终槽位）。
+    模型路径的 `answer_shape` / `gender` / `role` 一律以模型为准
+    （`intent_layer.repaired_slots` 只带 `subtasks`，不改这三个槽位）。
+
+    所以**不能删**：删了模型挂掉时「有几个人」这类问题在降级路径上会直接失答。
+    本用例把「已确认是兜底」这条边界钉死：
+      1) 模型给出的槽位不被规则片段改写；
+      2) 降级路径仍能给出同样的答案（兜底没被掏空）；
+      3) 结构上：规则片段合并只允许出现在规则初判里，模型路径不许调用。
+    """
+    import io
+    import contextlib
+
+    from app.agent_core import query_fragments
+    from app.agent_core.intent_layer import resolve_intent_decision
+    from app.intent import agent_intent
+
+    problems: list[str] = []
+
+    # 1) 模型给出的槽位不被规则片段改写
+    model_obj = {"intent": "role_members", "confidence": 0.9, "source": "llm",
+                 "answer_shape": "count",
+                 "slots": {"role": "前端工程师", "gender": "男"},
+                 "evidence": [{"quote": "我们部门有几个前端工程师",
+                               "supports": "原文"}]}
+    with contextlib.redirect_stdout(io.StringIO()):
+        dec = agent_intent._normalize_intent_result(
+            model_obj, {"intent": "general", "slots": {}, "source": "llm"},
+            "我们部门有几个前端工程师", "")
+    slots = dec.get("slots") or {}
+    if str(slots.get("role") or "") != "前端工程师":
+        problems.append(f"role_overridden:{slots.get('role')}")
+    if str(slots.get("gender") or "") != "男":
+        problems.append(f"gender_overridden:{slots.get('gender')}")
+    if str(dec.get("answer_shape") or "") != "count":
+        problems.append(f"shape_overridden:{dec.get('answer_shape')}")
+    with contextlib.redirect_stdout(io.StringIO()):
+        routed = resolve_intent_decision("我们部门有几个前端工程师", dec)
+    if routed.repaired_slots:
+        problems.append(f"repaired_slots:{routed.repaired_slots}")
+
+    # 2) 降级路径仍能给出同样的答案（模型挂掉时的兜底没被掏空）
+    rule = agent_intent.classify_intent("我们部门的女运维有哪几个")
+    rule_slots = rule.get("slots") or {}
+    if rule.get("intent") != "role_members":
+        problems.append(f"fallback_intent:{rule.get('intent')}")
+    if str(rule_slots.get("role") or "") != "运维":
+        problems.append(f"fallback_role:{rule_slots.get('role')}")
+    if str(rule_slots.get("gender") or "") != "女":
+        problems.append(f"fallback_gender:{rule_slots.get('gender')}")
+    if str(rule_slots.get("answer_shape") or "") != "list":
+        problems.append(f"fallback_shape:{rule_slots.get('answer_shape')}")
+
+    # 3) 结构上：规则片段合并只允许出现在规则初判里（模型路径不许调用）
+    allowed = "app/intent/agent_intent.py"
+    for path in (Path(ROOT) / "app").rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "merge_into_slots"):
+                if rel != allowed:
+                    problems.append(f"fragments_in_model_path:{rel}:{node.lineno}")
+    # 片段合并本身仍必须是「只补空」：不得改写已有槽位（脏值纠正除外）
+    frag = query_fragments.extract_fragments("我们部门的女运维有哪几个")
+    merged = query_fragments.merge_into_slots(
+        {"dept": "运维组", "role": "运维"}, frag, "role_members")
+    if merged.get("dept") != "运维组" or merged.get("role") != "运维":
+        problems.append(f"merge_overrides:{merged}")
+
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
@@ -5464,6 +5553,12 @@ def build_cases() -> list[Case]:
           _sub_question_validity_owner, match="eq",
           repro="模型把示例里的「女运维」搬进子问题：用户没问的条件会出现在答复里；"
                 "判断若放覆盖层，multi_task 升级（更早发生）会先把它变成独立待答任务"),
+        C("rule_layer_is_fallback_only",
+          "P8 黄金：规则层语义猜测只在降级路径生效，模型路径以模型槽位为准",
+          "problems=0 [] ok=true",
+          _rule_layer_is_fallback_only, match="eq",
+          repro="猜题型/性别/范围词三条规则口径一直挂在待清理里，没人查清它们在哪些路径生效；"
+                "实为降级兜底（模型失败/向量路由/子意图兜底/提示词素材），直接删会让降级路径失答"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "

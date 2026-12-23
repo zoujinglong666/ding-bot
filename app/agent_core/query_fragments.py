@@ -217,7 +217,13 @@ _PEOPLE_INTENTS = frozenset({
 
 
 def merge_into_slots(slots: dict, frags: QueryFragments, intent: str = "") -> dict:
-    """把片段补进已有 slots：只补空、只纠正被性别污染的岗位名。"""
+    """把片段补进已有 slots：只补空、只纠正被性别污染的岗位名。
+
+    **只在降级路径调用**（2026-12-23 确认并由黄金用例 rule_layer_is_fallback_only
+    钉死）：规则初判 classify_intent / 向量路由补槽 / 多任务子意图兜底。
+    模型路径的 answer_shape / gender / role 一律以模型为准——模型语义归模型，
+    这里的措辞猜测只是模型失败/超时时唯一还能用的兜底口径，不是第二套裁决。
+    """
     if not isinstance(slots, dict):
         return slots
     # 时间片段对所有意图都成立（日程/纪要/群聊统计都要时间口径）：

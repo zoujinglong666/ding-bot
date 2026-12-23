@@ -475,6 +475,10 @@ def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dic
     规则只负责高置信快路径与片段切分；复合条件（部门×岗位×性别×询问形态）
     由 query_fragments 切成可映射片段，既能补全规则漏抽的槽位，也会作为
     显式提示交给意图模型，避免「女运维」被整体当成岗位名。
+
+    这是**降级路径**（模型失败/超时/向量命中时的兜底）：模型路径的槽位以模型
+    为准，本函数的措辞猜测不得覆盖模型给出的 answer_shape / gender / role
+    （边界由黄金用例 rule_layer_is_fallback_only 钉死）。
     """
     out = _classify_intent_base(question, sender, sender_id)
     try:
