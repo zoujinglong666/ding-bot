@@ -358,6 +358,43 @@ B 版＝切换候选（`<intents>` 改 `<capabilities>`，顶层只输出 `capab
 | `content_semantics` 角色语义 | 词表已归一（P7），但「这是不是角色问句」仍由工程侧拍板 | 留在待清理（需模型 `slots.role` 支持） |
 | `fast_path_guards` 4 条判据 | 逐条看了：`guard_group_owner` / `guard_unspoken` / `guard_whole_org` / `guard_redpacket` **已经只读模型槽位**；仍有问法语义的是 `guard_product_link` / `guard_top_leader` / `guard_pipeline_log` / `guard_pipeline_status` | 收敛到模型槽位需要先在意图提示词里给出可区分的槽位，而提示词体积守卫余量只有几十字符 → 属另一批（P3 续），本轮只把结论写进 AGENTS.md §6 |
 
+**P8 追加（查清之后动手）：上面这条待清理里藏着两处真越权（I5），已修**
+
+逐条审计 9 条 guard 的判据来源 + 活体测量（真实模型跑 18 条边界问题、量示例相似度分数）：
+
+| guard | 判据来源 | 结论 |
+|---|---|---|
+| group_owner / unspoken / whole_org / redpacket | 只读模型槽位 | 已归模型 ✓ |
+| build | 固定命令 | 规则层可靠识别，允许 ✓ |
+| product_link / top_leader / pipeline_status | 问法形态 | guard 的本职（AGENTS.md：「这条快路径自己的准入条件（要哪些槽位、是不是固定命令、**问法形态对不对**）」） |
+| pipeline_log | 模型槽位 + 问法形态 + 示例相似度 | 三层各司其职（见下） |
+
+量到的关键事实（决定了**不能**简单迁模型，也决定了**不能**用词表枚举）：
+
+- 模型**分不出**「构建日志 vs 构建状态」：两类问题的 `slots.action` 都是 `query`（偶尔 `view`/`log`）；
+- 示例相似度**也分不出**：状态问法 0.69~0.86、日志问法 0.65~0.98，互相重叠
+  （「这次构建成功了吗」0.86 > 「昨天那次构建怎么挂的」0.655）；
+- 模型**没有**产品链接信号：`document_qa` 同时覆盖「把蓝湖链接发我」与「最近有哪些产品需求文档」；
+- 但模型**能**分出「是不是构建问题」：构建域问题（日志/排障/状态/触发命令/Jenkins 链接）**11/11 全给 `build`**，
+  定义型问题（「jenkins 是什么」「构建怎么配置」「怎么实现构建」「jenkins 是干什么的」）一律 `general`/`knowledge`，
+  **从不**给 `build`；
+- 示例相似度会把定义型问题算成日志：「jenkins 是什么」0.688、「构建怎么配置」0.662、「怎么实现构建」0.669，
+  都 ≥ 兜底阈值 0.62 → 这就是越权的来源。
+
+于是这批的正确处置不是「迁到模型」，也不是「换成词表」，而是**三层各司其职**，并修掉两处**真越权**（I5）：
+
+1. `product_link` 原来只判话题词 → 「这个原型图是什么 / 怎么实现」「蓝湖是什么」会被抢答成产品链接清单
+   （实测 `model_allows_fast_path` 全是 ALLOW，与门禁自己注释里的反例矛盾）→ 收紧为「话题词 + 明确索取词（或带 URL）」；
+   话题词与索取词各只有一份（门禁 / 注册表 pattern / product_links 工具层共用）。
+2. `pipeline_log` 原来「示例相似度一把梭」→ 定义型问题被抢答成构建日志。改成三层：
+   - **是不是构建问题** → 模型拍板：`intent=build` / 排障意图 / `slots.action=log` 才算；
+     `general`/`action`/`knowledge`（模型没认出来）一律不许用相似度抢答；
+   - **日志 vs 状态** → 受控问法形态（`ENV_STATUS_RE` / `PIPELINE_STATUS_RE`），与状态侧同一套做法；
+   - **构建域内的召回** → 示例相似度保留（`tests/test_real_intelligence.py` 明写：日志问法不许用词表枚举，那是假智能）。
+   同时给 `build` 能力补登记日志/状态两条快路径——模型对构建类问题的真实意图就是 `build`，原先**不可达**。
+3. 每条 guard 的判据来源登记进 `fast_path_guards.GUARD_JUDGMENT_SOURCE`，新增 guard 必须写明来源；
+   黄金用例 `fast_path_guard_ownership` 校验登记完整 + 两处越权不复现 + 日志/状态分别命中 + `build` 能力对模型真实意图可达。
+
 **教训（值得写进 AGENTS.md）**：清单上写着「→ 归 X 层」不等于那个层就是对的归属点——
 `_GUARD_FILTER_WORDS` 就差点被搬到一个更晚的层，而那里根本来不及保护 multi_task 升级。
 先问「谁消费这个判断、谁最早消费它」，再定归属。

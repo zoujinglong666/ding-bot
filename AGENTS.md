@@ -405,6 +405,26 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           会先变成一个独立待答任务，答复里就会出现用户从没提过的条件。
           黄金用例 sub_question_validity_owner（编造条件不升级成任务、不变成缺口；
           用户真说过的条件不误杀；两条真诉求仍升级 multi_task）。
+  已收敛（2026-12-23 P8）：快路径判据归属查清 + 修掉两处**真越权**（I5）：
+          · product_link：原来只判「话题词」（蓝湖/设计稿/原型…），于是「这个原型图是什么」
+            「这个原型图怎么实现」「蓝湖是什么」会被抢答成产品链接清单（实测
+            model_allows_fast_path 全是 ALLOW，与门禁自己注释里的反例矛盾）。
+            现在要求「话题词 + 明确索取词（或原文带 URL）」；话题词与索取词各只有一份
+            （fast_path_guards：门禁、注册表 pattern、product_links 工具层共用）。
+          · pipeline_log：原来用示例相似度兜底，实测它只能分出「是不是在聊构建」，
+            分不出日志/状态/触发（状态问法 0.69~0.86、日志问法 0.65~0.98 重叠），
+            而且会把定义型问题算成日志（「jenkins 是什么」0.688、「构建怎么配置」0.662、
+            「怎么实现构建」0.669，都 ≥ 兜底阈值 0.62）→ 被抢答成构建日志。
+            现在改成**三层各司其职**：
+            「是不是构建问题」由模型拍板（实测构建域问题 11/11 全给 build 意图，
+            定义型问题一律 general/knowledge；general/action = 模型没认出来 → 不许抢答；
+            build 能力补登记日志/状态两条快路径——原先模型真实意图不可达），
+            「日志 vs 状态」由受控问法形态判（ENV_STATUS_RE / PIPELINE_STATUS_RE），
+            构建域内的召回仍由示例相似度负责（tests/test_real_intelligence.py：
+            日志问法不许用词表枚举，那是假智能）。
+          · 每条 guard 的判据来源登记在 `fast_path_guards.GUARD_JUDGMENT_SOURCE`。
+          黄金用例 fast_path_guard_ownership（登记完整 + 两处越权不复现 +
+          日志/状态分别命中）；P3 等价性用例的冻结快照按上述有意偏离更新并注明理由。
           仍待清理：
           · query_fragments._ASK_LIST_RE/_ASK_COUNT_RE（按措辞猜题型 → 模型 answer_shape）、
             _GENDER_RE（性别 → 模型 slots.gender）、_ORG_NOISE_RE（范围/泛词剔除 →
@@ -417,10 +437,14 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
             在降级路径也可用」之后，再删规则口径。
           · content_semantics 的角色语义（_ROLE_RE 的**词表**已归一，但「这是不是角色问句」
             仍由工程侧拍板 → 归模型 slots.role）。
-          · fast_path_guards 4 条 guard 判据（P3 续）：guard_product_link / guard_top_leader /
-            guard_pipeline_log / guard_pipeline_status 仍按问法形态判「问的是不是这类问题」，
-            收敛到模型槽位需要先在意图提示词里给出可区分的槽位（提示词体积余量见
-            evals/prompt_baseline.py 的长度守卫），属另一批。
+          · fast_path_guards 的问法形态判据（guard_product_link / guard_top_leader /
+            guard_pipeline_status）：2026-12-23 逐条审计 + 活体测量后确认——
+            9 条 guard 里 4 条本来就只读模型槽位、1 条是固定命令、3 条是问法形态、
+            1 条是降级近似；模型**分不出**「构建日志 vs 构建状态」（slots.action 两类
+            都是 query），示例相似度也分不出（状态问法 0.69~0.86 / 日志问法 0.65~0.98
+            重叠），所以这三条按「模型给上下文、问法形态给区分」保留，不迁模型。
+            登记在 `fast_path_guards.GUARD_JUDGMENT_SOURCE`（每条 guard 必须写明判据
+            来源，取值只有 model_slot / fixed_command / question_form / degraded_approx）。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

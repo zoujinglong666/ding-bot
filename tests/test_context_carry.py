@@ -95,8 +95,19 @@ class ClarifyBeforeFastPathTest(unittest.TestCase):
 
     def test_actionable_decision_still_allows_fast_path(self):
         # 澄清已被字面可执行推翻时，正常快路径不受影响
-        intent = {"source": "llm", "intent": "general", "need_clarify": False}
+        # 2026-12-23：意图由 general 改成 build —— 模型对构建类问题的真实意图实测
+        # 就是 build（日志/排障/状态/触发命令/Jenkins 链接 11/11 全给 build），
+        # general 表示模型没认出构建问题（定义型问题就落在这里），此时按 I5
+        # 不许用确定性快路径抢答。
+        intent = {"source": "llm", "intent": "build", "need_clarify": False}
         self.assertTrue(model_allows_fast_path("pipeline_log", intent, "unknown", "看下构建日志"))
+
+    def test_unrecognized_domain_does_not_hit_build_log(self):
+        # 模型没认出构建问题 → 确定性日志快路径不许抢答（I5）：
+        # 「jenkins 是什么」原本会被抢答成一段控制台日志（示例相似度 0.688 ≥ 阈值）。
+        intent = {"source": "llm", "intent": "general", "need_clarify": False}
+        self.assertFalse(model_allows_fast_path(
+            "pipeline_log", intent, "unknown", "jenkins 是什么"))
 
 
 class BuildLogQuestionBoundaryTest(unittest.TestCase):

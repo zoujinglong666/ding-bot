@@ -20,6 +20,7 @@ from typing import Callable
 from app.agent_core.capabilities import fast_path_intents
 from app.agent_core.fast_path_guards import (
     FastPathContext,
+    LINK_REQUEST_RE,
     guard_build,
     guard_group_owner,
     guard_pipeline_log,
@@ -57,10 +58,10 @@ class FastPathSpec:
     guard: Callable[[FastPathContext], bool] | None = None
 
 
-# 产品链接：只在「确实在索取链接」时放行（「这个原型图怎么实现」不能被抢答成链接列表）
-# 「是什么/是多少」是定义型问题，不是索取链接；放进放行词会让「这个原型图是什么」
-# 被答成产品链接清单。明确索取只用链接/地址/发我这类词。
-_LINK_ASK_RE = re.compile(r"(链接|地址|网址|url|发我|给我|在哪|在哪里|有吗)", re.I)
+# 产品链接：不可信来源要在原文命中「明确索取」特征才放行
+# （「是什么/是多少」是定义型问题，不是索取链接；放进放行词会让「这个原型图是什么」
+# 被答成产品链接清单）。词表在 fast_path_guards（门禁层的唯一出处）：
+# guard_product_link 与这里的 pattern 共用同一份，不允许各写一份。
 # 红包统计：原文必须提到红包（规则层从不产出 redpacket 意图，不能靠意图名兜底）
 _RED_PACKET_RE = re.compile(r"(红包|red\s*packet)", re.I)
 
@@ -78,7 +79,7 @@ _SPECS: tuple[FastPathSpec, ...] = (
     _spec(
         "product_link",
         frozenset({"external", "org"}),
-        untrusted="pattern", pattern=_LINK_ASK_RE,
+        untrusted="pattern", pattern=LINK_REQUEST_RE,
         guard=guard_product_link,
     ),
     _spec(

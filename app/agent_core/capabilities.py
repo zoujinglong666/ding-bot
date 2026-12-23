@@ -62,7 +62,8 @@ class Capability:
       allowed_modes     该意图允许的模式；不在集合内 ⇒ 澄清
       priority          是否走统一门禁（历史 GATED_INTENTS）
       coverage_enforced 覆盖补答时是否重新取数（历史 ENFORCEABLE_INTENTS）
-      fast_paths        哪些快路径可由该能力触发（历史 FastPathSpec.intents 的来源）
+      fast_paths        哪些快路径**可能**由该能力触发（粗筛：能力级候选；
+                        真正的准入条件在 guard，app.agent_core.fast_path_guards）
       fast_answer       意图层是否把它当「快路径可直答」（历史 _FAST_PATH_INTENTS）
       negative_examples 契约层反例：这个能力最容易和哪个意图混淆。
                         正例与一句话说明统一来自提示词示例表
@@ -115,6 +116,12 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "build",
+            # 2026-12-23：模型对构建类问题输出的就是 build 意图（实测 18 条边界问题：
+            # 日志/排障/状态/触发命令/Jenkins 链接 11/11 全给 build；定义型问题
+            # 「jenkins 是什么」「构建怎么配置」一律给 general/knowledge，从不给 build），
+            # 但 build 能力原先没登记任何快路径 → 日志/状态两条确定性快路径对模型
+            # 的真实意图不可达。登记后由 guard 决定是日志还是状态。
+            fast_paths=("pipeline_log", "pipeline_status"),
         ),
         _cap(
             "calendar",

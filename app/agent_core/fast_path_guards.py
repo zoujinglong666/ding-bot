@@ -51,12 +51,30 @@ class FastPathContext:
 # ══ product_link：产品链接/蓝湖/设计稿 ═════════════════════════════════
 # 「是不是在问产品链接」是准入判断（能不能执行），
 # 「从链接里解析出哪个产品、是不是要新增」是执行细节，留在 handler。
-_PRODUCT_LINK_Q_RE = re.compile(r"(蓝湖|lanhu|产品链接|设计稿|原型)", re.I)
+#
+# 两份词表各只有一份（fast_path.py 的不可信来源 pattern 与 product_links 工具层
+# 都读这里，不允许各自再写一份）：
+#   · 话题词：说的是不是蓝湖/设计稿/原型这类东西；
+#   · 索取词：是不是**明确要**链接（定义型问题「这个原型图是什么」不是索取）。
+PRODUCT_LINK_TOPIC_RE = re.compile(r"(蓝湖|lanhu|产品链接|设计稿|原型)", re.I)
+LINK_REQUEST_RE = re.compile(r"(链接|地址|网址|url|发我|给我|在哪|在哪里|有吗)", re.I)
+#: 原文带 URL = 明确在给链接（管理员登记新链接），也算索取。
+HAS_URL_RE = re.compile(r"https?://", re.I)
 
 
 def guard_product_link(ctx: FastPathContext) -> bool:
-    """只有确实在问产品链接时才走确定性查询。"""
-    return bool(_PRODUCT_LINK_Q_RE.search(str(ctx.question or "")))
+    """只有确实在索取链接时才走确定性查询。
+
+    2026-12-23 收紧（I5 实测漏洞）：只命中话题词不够——
+    「这个原型图是什么」「蓝湖是什么」「这个原型图怎么实现」原本都会被抢答成
+    产品链接清单（实测 model_allows_fast_path 对这些全是 ALLOW，
+    与本模块与 fast_path 注册表注释里写的反例自相矛盾）。
+    现在要求「话题词 + 明确索取词（或原文带 URL）」。
+    """
+    question = str(ctx.question or "")
+    if not PRODUCT_LINK_TOPIC_RE.search(question):
+        return False
+    return bool(LINK_REQUEST_RE.search(question) or HAS_URL_RE.search(question))
 
 
 # ══ group_owner：群主是谁 ══════════════════════════════════════════════
@@ -172,10 +190,25 @@ PIPELINE_STATUS_RE = re.compile(
     r"(?:构建|流水线|部署|jenkins)\s*(?:状态|进度|结果|成功了吗|失败了吗|跑到哪|怎么样了)"
     r"|(?:是)?谁\s*(?:构建|触发|跑的|发起的)", re.I)
 
-# 构建排障：模型已给出 build_troubleshoot/jenkins_log 时直接采信；
-# 只有在模型只给 action/general 时，才用示例语义相似度兜底。
-# 不再枚举「日志/控制台/报错/为什么失败」——换种说法就漏，是典型假智能。
+# 构建日志/状态：模型给「是不是构建问题」，问法形态给「是日志还是状态」。
+# 2026-12-23 实测（真实模型跑 18 条边界问题 + 量相似度分数）：
+#   · 构建域的问题（日志/排障/状态/触发命令/Jenkins 链接）模型**一律给 build**（11/11）；
+#   · 定义型问题（「jenkins 是什么」「构建怎么配置」「怎么实现构建」「jenkins 是干什么的」）
+#     模型给 general/knowledge，**从不**给 build；
+#   · 但模型**分不出**日志/状态——两类问题的 slots.action 都是 query（偶尔 view/log）；
+#   · 示例相似度**也**分不出——状态问法 0.69~0.86、日志问法 0.65~0.98，互相重叠
+#     （「这次构建成功了吗」0.86 高于「昨天那次构建怎么挂的」0.655）；
+#   · 而且相似度会把定义型问题算成日志（「jenkins 是什么」0.688、「构建怎么配置」0.662、
+#     「怎么实现构建」0.669，都 ≥ 兜底阈值 0.62）。
+# 所以分工是：模型把范围收到「构建问题」（general/action = 模型没认出来，不许抢答），
+# 剩下「日志 vs 状态」由受控问法形态判（与状态侧 ENV_STATUS_RE 同一套做法）；
+# 日志侧的**召回**仍由示例相似度负责
+# （tests/test_real_intelligence.py 明写：日志问法不许用词表枚举，那是假智能）。
 _BUILD_LOG_INTENTS = frozenset({"build_troubleshoot", "jenkins_log"})
+#: 模型必须把这句话认成「构建问题」才允许走构建类快路径。
+#: general/action 表示模型没认出构建域（实测：定义型问题一律落在这里），
+#: 此时不许用示例相似度抢答，否则「jenkins 是什么」会被答成一段控制台日志（I5）。
+_BUILD_DOMAIN_INTENTS = frozenset({"build"}) | _BUILD_LOG_INTENTS
 
 
 def is_status_question(text: str) -> bool:
@@ -185,21 +218,38 @@ def is_status_question(text: str) -> bool:
 
 
 def is_log_question(question: str, intent: dict | None = None) -> bool:
-    """是不是在问构建日志（模型优先，示例相似度兜底）。"""
+    """是不是在问构建日志（模型结构化信号 → 问法形态 → 示例语义召回）。
+
+    判据顺序（docs/PITFALLS.md「模型结构化信号 → 示例语义 → 默认值」）：
+
+    1. 模型直给的日志信号（intent=build_troubleshoot/jenkins_log、build+action=log）
+       → 采信，不再让措辞左右判断；
+    2. 模型**没把这句话认成构建问题**（general/action/knowledge…）→ 不抢答：
+       相似度会把定义型问题算成日志（「jenkins 是什么」0.688 ≥ 阈值 0.62，
+       实测 model_allows_fast_path 原来全是 ALLOW），这是 I5 的越权；
+    3. 状态问法（ENV_STATUS_RE / PIPELINE_STATUS_RE）→ 归 pipeline_status，
+       不算日志问法（「这次构建成功了吗」的相似度 0.86 比「昨天那次构建怎么挂的」
+       0.655 还高，纯靠相似度必然答错）；
+    4. 构建域内用示例相似度召回：阈值 0.62——短应答句（「确认」「执行」「确定」）
+       在 0.55~0.61 区间会擦到 build_log 的 yes 示例，于是把最近一次构建的整段
+       控制台日志当成答案发出去（2026-12-15 私聊事故：「确认」→ Jenkins #2951 日志）；
+       真正的日志问法（「看下构建日志」「昨天那次构建怎么挂的」）都在 0.65 以上。
+    """
     data: dict[str, Any] = intent if isinstance(intent, dict) else {}
     name = str(data.get("intent") or "").strip()
     slots = data.get("slots") if isinstance(data.get("slots"), dict) else {}
-    if name == "build" and str(slots.get("action") or "").strip().lower() == "log":
-        return True
     if name in _BUILD_LOG_INTENTS:
         return True
-    if name and name not in ("action", "general", "build"):
+    if name == "build" and str(slots.get("action") or "").strip().lower() == "log":
+        return True
+    if name and name not in _BUILD_DOMAIN_INTENTS:
+        # 模型没认出构建问题（general/action/knowledge…）→ 不许用相似度抢答。
         return False
-    # 阈值 0.62：短应答句（「确认」「执行」「确定」）在 0.55~0.61 区间会擦到
-    # build_log 的 yes 示例，于是把最近一次构建的整段控制台日志当成答案发出去
-    # （2026-12-15 私聊事故：「确认」→ Jenkins #2951 日志）。真正的日志问法
-    # （「看下构建日志」「昨天那次构建怎么挂的」）都在 0.65 以上。
-    return classify(ask_text(question), "build_log", min_score=0.62,
+    ask = ask_text(question)
+    if is_status_question(ask):
+        # 状态问法归 pipeline_status，不在日志快路径里抢答。
+        return False
+    return classify(ask, "build_log", min_score=0.62,
                     default="no").label == "yes"
 
 
@@ -214,3 +264,31 @@ def guard_pipeline_log(ctx: FastPathContext) -> bool:
 def guard_pipeline_status(ctx: FastPathContext) -> bool:
     """在问构建/环境状态。"""
     return is_status_question(str(ctx.question or ""))
+
+
+# ── 每条 guard 的判据来源（2026-12-23 审计登记）──────────────────────────
+# 「快路径的准入判断由谁拍板」必须能一眼查清，不能靠读实现猜。
+# 取值只有这四种，新增 guard 必须在登记里写明来源（黄金用例
+# fast_path_guard_ownership 会校验登记完整、取值合法）：
+#   model_slot      —— 只读模型结构化槽位（语义归模型）
+#   fixed_command   —— 固定命令 / 协议特征（规则层可靠识别，允许）
+#   question_form   —— 问法形态（guard 的本职：这条快路径要的问法对不对）
+#   degraded_approx —— 模型还分不清时的降级近似（必须写清是哪种近似）
+GUARD_JUDGMENT_SOURCE: dict[str, tuple[str, ...]] = {
+    "guard_product_link": ("question_form",),
+    "guard_group_owner": ("model_slot",),
+    "guard_unspoken": ("model_slot",),
+    "guard_whole_org": ("model_slot",),
+    "guard_redpacket": ("model_slot",),
+    "guard_top_leader": ("question_form",),
+    "guard_build": ("fixed_command",),
+    # pipeline_log 三种判据各司其职（2026-12-23 实测定界）：
+    #   model_slot      —— 模型认出构建域（intent=build / 排障 / action=log）
+    #   question_form   —— 状态问法形态（ENV_STATUS_RE / PIPELINE_STATUS_RE）否决
+    #   degraded_approx —— 构建域内的示例相似度召回（模型分不出日志 vs 状态）
+    "guard_pipeline_log": ("model_slot", "question_form", "degraded_approx"),
+    "guard_pipeline_status": ("question_form",),
+}
+
+GUARD_JUDGMENT_KINDS = frozenset(
+    {"model_slot", "fixed_command", "question_form", "degraded_approx"})

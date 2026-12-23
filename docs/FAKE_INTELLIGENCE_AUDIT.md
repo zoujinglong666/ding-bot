@@ -17,7 +17,7 @@
 
 | 位置 | 旧写法（假智能） | 新写法（真智能） | 回归用例 |
 |---|---|---|---|
-| `pipeline_service._is_log_question` | `日志\|控制台\|失败原因\|为什么失败\|报错\|排它` 词表 + `构建\|流水线\|发布` 词表 | 模型 `build_troubleshoot/jenkins_log` → 直接采信；只给 `action/general` 时用 `semantic_labels["build_log"]` | `test_real_intelligence.BuildLogSemanticsTest` |
+| `fast_path_guards.is_log_question`（原 `pipeline_service._is_log_question`） | `日志\|控制台\|失败原因\|为什么失败\|报错\|排它` 词表 + `构建\|流水线\|发布` 词表 | 模型 `build_troubleshoot/jenkins_log` / `build.slots.action=log` → 直接采信；模型没认出构建问题（`general`/`action`/`knowledge`）→ 不抢答；状态问法归 `pipeline_status`；其余用 `semantic_labels["build_log"]` | `test_real_intelligence.BuildLogSemanticsTest` |
 | `app/agent_core/content_semantics._detect_command` | `构建\|打包\|发布\|jenkins\|流水线` 命中即 `build`（「发布会」也中） | 模型 `build` 类意图优先；否则 `semantic_labels["build_request"]` | `BuildCommandSemanticsTest` |
 | `reply_bot._should_cache_answer` | 从答案文本枚举「查不到/隐私/超时/限流」决定是否缓存 | 只读结构化状态：`source` 是否可信、`abstain_kind`、`need_clarify`、`next_action` | `CacheDecisionTest` |
 | `chat_analytics_tools.extract_correction_hint` | 用「X不是吗/先生/同学/老师/总/吧/呢」猜被纠正的人名 | 只读 `slots.target_ref` 等结构化字段；没有就返回空，不猜 | `CorrectionHintTest` |

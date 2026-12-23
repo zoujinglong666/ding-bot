@@ -1170,8 +1170,12 @@ prompt 的「仅管理员」文案。
 - `app/agent_core/semantic_labels.py`：**示例语义相似度**（embedding，缺失时 n-gram 降级）成为
   唯一的语义兜底入口；新增说法只补示例，不再加关键词。
 - 顺序固定：**模型结构化信号 → 示例语义 → 默认值**。
-  - `pipeline_service._is_log_question(question, intent)`：`intent=build_troubleshoot/jenkins_log`
-    或 `build.slots.action=log` 直接采信；只有 `general/action/build` 才看 `build_log` 标签；
+  - `app/agent_core/fast_path_guards.py::is_log_question(question, intent)`（原 `pipeline_service._is_log_question`）：
+    `intent=build_troubleshoot/jenkins_log` 或 `build.slots.action=log` 直接采信；
+    **模型没认出构建问题**（`general`/`action`/`knowledge`）→ 不许用相似度抢答（2026-12-23：
+    「jenkins 是什么」相似度 0.688 ≥ 阈值 0.62，会被抢答成控制台日志）；
+    状态问法（`ENV_STATUS_RE`/`PIPELINE_STATUS_RE`）归 `pipeline_status`；
+    其余（`build` 或无模型信号）才看 `build_log` 标签；
   - `content_semantics._detect_command(ask, raw_intent)`：构建类意图优先，否则 `build_request` 标签；
   - `reply_bot._should_cache_answer`：只读 `source/abstain_kind/need_clarify/next_action`，
     不再从答案文本猜"是不是没查到"；

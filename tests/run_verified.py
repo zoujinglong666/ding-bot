@@ -222,7 +222,7 @@ def _clarify_before_fast_path_actual() -> str:
         "unknown", "确认")
     normal = model_allows_fast_path(
         "pipeline_log",
-        {"source": "llm", "intent": "general"}, "unknown", "看下构建日志")
+        {"source": "llm", "intent": "build"}, "unknown", "看下构建日志")
     if not decision.clarify_question.strip() or blocked or not normal:
         return (f"clarify={decision.clarify_question!r} "
                 f"blocked={blocked} normal={normal}")
@@ -1422,11 +1422,13 @@ def _p2_capability_registry_equivalence() -> str:
         # pipeline_log 原表里还有一个 "build_troubleshoot"：它不是已注册能力，
         # 意图名在 _coerce_intent_name 阶段就被归一到 ALLOWED_INTENTS，
         # 快路径门禁永远看不到它（死条目）。合表时按「只减不增」删除。
-        "pipeline_log": ({"action", "general"},
+        # 2026-12-23：build 能力补登记日志/状态两条快路径——模型对构建类问题
+        # 输出的就是 build 意图（实测 4/4 + 生产 3/3），原先不可达。
+        "pipeline_log": ({"action", "general", "build"},
                          {"org", "external"}, "deny", True),
         # P3：「看构建状态」从 pipeline_log 拆成独立快路径（各自一条门禁，
         # 不在一条快路径内部再判「到底是问日志还是问状态」）。
-        "pipeline_status": ({"action", "general"},
+        "pipeline_status": ({"action", "general", "build"},
                             {"org", "external"}, "deny", True),
         "build": ({"action", "general"}, {"org"}, "allow", True),
         "redpacket": ({"redpacket"}, {"group"}, "pattern", True),
@@ -1531,8 +1533,13 @@ def _p3_fast_path_gate_owns_judgement() -> str:
         slots = decision.get("slots") or {}
         ask = agent_intent._ask_text(question or "")
         if name == "product_link":
-            return bool(re.search(r"(蓝湖|lanhu|产品链接|设计稿|原型)",
-                                  question or "", re.I))
+            # 2026-12-23 有意偏离搬迁前的口径（I5 越权修复）：
+            # 原口径只判「话题词」，会把「这个原型图是什么」「蓝湖是什么」抢答成
+            # 产品链接清单（实测 model_allows_fast_path 对这些全是 ALLOW）。
+            # 现在要求「话题词 + 明确索取词（或原文带 URL）」。
+            return bool(guards.PRODUCT_LINK_TOPIC_RE.search(question or "")
+                        and (guards.LINK_REQUEST_RE.search(question or "")
+                             or guards.HAS_URL_RE.search(question or "")))
         if name == "group_owner":
             return str(slots.get("target")
                        or slots.get("target_ref") or "").strip() == "群主"
@@ -1592,7 +1599,8 @@ def _p3_fast_path_gate_owns_judgement() -> str:
          "org", "帮我构建一下"),
         ("build", {"source": "llm", "intent": "general", "slots": {}},
          "org", "这个构建怎么实现"),
-        ("pipeline_log", {"source": "llm", "intent": "general", "slots": {}},
+        ("pipeline_log", {"source": "llm", "intent": "build",
+                          "slots": {"action": "view"}},
          "org", "看下构建日志"),
         ("pipeline_status", {"source": "llm", "intent": "general", "slots": {}},
          "org", "test 环境现在什么状态"),
@@ -2620,15 +2628,30 @@ def _embedding_recovers() -> str:
 
 
 def _product_link_gate() -> str:
-    """P0 黄金：product_link 不得抢答「怎么实现」类问题（门槛由注册表声明）。"""
+    """P0 黄金（2026-12-23 收紧）：product_link 不得抢答「怎么实现/是什么」类问题。
+
+    门槛由注册表声明（fast_path + guard_product_link），要求「话题词 + 明确索取词」。
+    2026-12-23 实测漏洞：可信来源（source=llm）只判话题词时，
+    「这个原型图是什么」「蓝湖是什么」「这个原型图怎么实现」全部 ALLOW——
+    与门禁注释里写明的反例自相矛盾（会被答成产品链接清单）。
+    """
     bad = []
-    for q, want in (("这个原型图怎么实现", False), ("蓝湖链接发我", True),
-                    ("设计稿在哪", True), ("今天谁发言最多", False)):
-        got = reply_bot._model_allows_fast_path(
-            "product_link", {"source": "rule-fallback", "intent": "general"},
-            "org", q)
-        if got != want:
-            bad.append(f"{q}={got}")
+    cases = (
+        ("这个原型图怎么实现", False),
+        ("这个原型图是什么", False),
+        ("蓝湖是什么", False),
+        ("蓝湖链接发我", True),
+        ("设计稿在哪", True),
+        ("产品链接给我一下", True),
+        ("今天谁发言最多", False),
+    )
+    for source in ("rule-fallback", "llm"):
+        for q, want in cases:
+            got = reply_bot._model_allows_fast_path(
+                "product_link", {"source": source, "intent": "general"},
+                "org", q)
+            if got != want:
+                bad.append(f"{source}:{q}={got}")
     return f"mismatch={len(bad)} {bad}"
 
 
@@ -4199,6 +4222,104 @@ def _rule_layer_is_fallback_only() -> str:
     return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
 
 
+def _fast_path_guard_ownership() -> str:
+    """P8 黄金（2026-12-23）：快路径 guard 的判据来源必须登记清楚，且不许越权抢答。
+
+    背景：AGENTS.md §6 挂着「fast_path_guards 4 条 guard 判据」这条待清理，
+    但没人查清每条 guard 到底在用什么判据。2026-12-23 逐条审计 + 活体测量
+    （真实模型跑 18 条快路径边界问题 + 量示例相似度分数）后：
+
+    · 9 条 guard 里 4 条本来就只读模型槽位（group_owner/unspoken/whole_org/redpacket），
+      1 条是固定命令（build），3 条是问法形态（product_link/top_leader/pipeline_status），
+      1 条是模型分不清时的降级近似（pipeline_log 的示例相似度）；
+    · 测量显示模型**分不出**「构建日志 vs 构建状态」（slots.action 两类都是 query），
+      也**没有**产品链接信号（document_qa 同时覆盖索取类与定义类）→ 这两条不能靠模型槽位接管；
+    · 但模型**能**分出「是不是构建问题」：构建域问题（日志/排障/状态/触发命令/Jenkins 链接）
+      11/11 全给 build 意图，定义型问题（「jenkins 是什么」「构建怎么配置」「怎么实现构建」
+      「jenkins 是干什么的」）一律给 general/knowledge，从不给 build；
+    · 审计查出两处**真越权**（I5）：
+        1) product_link 只判话题词 → 「这个原型图是什么/怎么实现」「蓝湖是什么」
+           会被抢答成产品链接清单；
+        2) pipeline_log 的示例相似度对 general/action 也生效 → 「jenkins 是什么」
+           「构建怎么配置」会被抢答成构建日志（相似度 0.688/0.662 ≥ 阈值 0.62）。
+
+    本用例守住：登记完整（每条 guard 都要写明判据来源）、取值合法、
+    两处越权不再复现、模型已认成构建问题时日志快路径照常放行。
+    """
+    from app.agent_core import fast_path as fp
+    from app.agent_core import fast_path_guards as guards
+
+    problems: list[str] = []
+
+    # 1) 判据来源登记完整、取值合法
+    guard_names = {n for n in dir(guards) if n.startswith("guard_")}
+    registered = set(guards.GUARD_JUDGMENT_SOURCE)
+    for name in sorted(guard_names - registered):
+        problems.append(f"unregistered:{name}")
+    for name in sorted(registered - guard_names):
+        problems.append(f"stale_registration:{name}")
+    for name, kinds in guards.GUARD_JUDGMENT_SOURCE.items():
+        for kind in kinds:
+            if kind not in guards.GUARD_JUDGMENT_KINDS:
+                problems.append(f"unknown_kind:{name}:{kind}")
+
+    # 2) product_link 不再抢答定义型问题（可信来源与不可信来源都一样）
+    for source in ("llm", "rule-fallback"):
+        for question, want in (("这个原型图是什么", False),
+                               ("这个原型图怎么实现", False),
+                               ("这个设计稿怎么实现", False),
+                               ("蓝湖是什么", False),
+                               ("蓝湖链接发我", True),
+                               ("产品链接给我一下", True)):
+            decision = {"source": source, "intent": "general", "slots": {}}
+            got = fp.model_allows_fast_path("product_link", decision, "org", question)
+            if got != want:
+                problems.append(f"product_link:{source}:{question}={got}")
+
+    # 3) pipeline_log：模型给「是不是构建问题」，问法形态给「日志 vs 状态」
+    #    （实测 2026-12-23：构建域问题模型 11/11 给 build；定义型问题给 general/knowledge；
+    #      模型与相似度都分不出日志 vs 状态 → 状态问法归 pipeline_status）
+    for question, intent, want in (
+            # 定义型问题：模型没认出构建域 → 不许被抢答成构建日志
+            ("jenkins 是什么", "general", False),
+            ("构建怎么配置", "general", False),
+            ("怎么实现构建", "general", False),
+            ("jenkins 是干什么的", "knowledge", False),
+            # 模型认出构建域 → 日志问法照常放行
+            ("看下构建日志", "build", True),
+            ("jenkins 构建控制台输出给我", "build", True),
+            # 「构建为什么失败了」是 build_log 的 yes 示例本身（排障问法）→ 放行
+            ("构建为什么失败了", "build", True),
+            # 状态问法归 pipeline_status，不在日志快路径里抢答
+            ("这次构建成功了吗", "build", False)):
+        decision = {"source": "llm", "intent": intent, "slots": {}}
+        got = fp.model_allows_fast_path("pipeline_log", decision, "org", question)
+        if got != want:
+            problems.append(f"pipeline_log:{question}={got}")
+
+    # 3b) 模型对构建类问题的真实意图必须可达：build 能力要登记这两条快路径
+    for path in ("pipeline_log", "pipeline_status"):
+        if "build" not in fp.FAST_PATHS[path].intents:
+            problems.append(f"build_unreachable:{path}")
+
+    # 4) pipeline_status：状态问法由问法形态判（实测「test 环境挂了没」模型给 general，
+    #    「test 环境现在什么状态」给 build → 两种都要能命中）
+    for question, intent, want in (
+            ("这次构建成功了吗", "build", True),
+            ("构建跑到哪了", "build", True),
+            ("test 环境现在什么状态", "build", True),
+            ("test 环境挂了没", "general", True),
+            ("怎么实现构建", "general", False),
+            ("jenkins 是什么", "general", False)):
+        decision = {"source": "llm", "intent": intent, "slots": {}}
+        got = fp.model_allows_fast_path("pipeline_status", decision, "org", question)
+        if got != want:
+            problems.append(f"pipeline_status:{question}={got}")
+
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
@@ -5559,6 +5680,12 @@ def build_cases() -> list[Case]:
           _rule_layer_is_fallback_only, match="eq",
           repro="猜题型/性别/范围词三条规则口径一直挂在待清理里，没人查清它们在哪些路径生效；"
                 "实为降级兜底（模型失败/向量路由/子意图兜底/提示词素材），直接删会让降级路径失答"),
+        C("fast_path_guard_ownership",
+          "P8 黄金：快路径 guard 的判据来源登记完整，且不再越权抢答（产品链接/构建日志）",
+          "problems=0 [] ok=true",
+          _fast_path_guard_ownership, match="eq",
+          repro="审计查出两处真越权：product_link 只判话题词 →「这个原型图是什么」被答成链接清单；"
+                "pipeline_log 的示例相似度对 general 也生效 →「jenkins 是什么」被答成构建日志"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "
