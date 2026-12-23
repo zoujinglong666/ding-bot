@@ -4022,7 +4022,7 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
 
         results = await asyncio.gather(*(_run_one(p) for p in prepared))
         failures = 0
-        for (step_no, st, tool, args), (obs, struct) in zip(prepared, results):
+        for (step_no, st, tool, args), (obs, struct) in zip(prepared, results, strict=True):
             record = {"step": step_no, "tool": tool, "args": args,
                       "purpose": st.get("purpose", ""), "result": obs,
                       "structured": struct}
@@ -6600,9 +6600,8 @@ async def maybe_answer_group_members_intent(
         return None
 
 
-# 长时段工作记录导出：每会话同时只跑一个后台任务；持强引用防 Task 被 GC
+# 长时段工作记录导出：每会话同时只跑一个后台任务（后台任务本身由 spawn() 统一托管）
 _WORKCHAT_RUNNING: set[str] = set()
-_WORKCHAT_BG_TASKS: set[asyncio.Task] = set()
 
 
 @INTENT_HANDLERS.register("work_chat_export")
@@ -6658,9 +6657,8 @@ async def maybe_answer_work_chat(chat_id: str, sender: str, question: str,
             finally:
                 _WORKCHAT_RUNNING.discard(chat_id)
 
-        task = asyncio.create_task(_export_bg())
-        _WORKCHAT_BG_TASKS.add(task)
-        task.add_done_callback(_WORKCHAT_BG_TASKS.discard)
+        # 后台任务统一走 spawn()：持强引用 + 异常落日志（AST 守卫：create_task 只允许出现在 spawn 内）
+        spawn(_export_bg(), name="work_chat_export")
         return (f"时间范围较长（{person}，{start} ~ {end}），"
                 f"已拆成 {windows} 个窗口在后台分段导出，"
                 "完成后会把结果直接发到这里，请耐心等待。")

@@ -115,7 +115,7 @@ def cmd_diff(args) -> int:
         print(f"[DIFF] 回合数不同: {len(baseline)} vs {len(candidate)}")
         return 1
     findings: list[Finding] = []
-    for left, right in zip(baseline, candidate):
+    for left, right in zip(baseline, candidate, strict=True):
         for finding in diff_outcomes(left, right):
             findings.append(Finding(finding.code, finding.severity,
                                     f"回合 {left.turn_seq}: {finding.detail}",

@@ -2269,7 +2269,7 @@ def _p1_replay_equivalence() -> str:
     outcomes = asyncio.run(runner.replay_all(cas, strict=True))
     baseline = _load_outcomes(str(baseline_path))
     findings = []
-    for left, right in zip(baseline, outcomes):
+    for left, right in zip(baseline, outcomes, strict=False):
         findings.extend(diff_mod.diff_outcomes(left, right))
     blocking = [f.code for f in findings if f.severity == "blocking"]
     unmatched = sum(len(o.unmatched) for o in outcomes)
@@ -3987,6 +3987,30 @@ def _lexicon_single_source() -> str:
     return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
 
 
+def _ast_invariants_enforced() -> str:
+    """P8 黄金（2026-12-23）：AST 静态不变量必须在标准回归里生效。
+
+    背景：`zip` 必须显式声明 strict、`asyncio.create_task` 只能出现在 spawn() 内
+    这两条不变量原本只写在 tests/properties/test_invariants.py，而仓库约定的
+    pytest 命令带 `--ignore=tests/properties` —— 标准回归根本跑不到它们，
+    守卫形同虚设（实测两条在 HEAD 上就已失败，长期没人看见）。
+
+    扫描实现只有一份（tests/ast_guards.py），属性套件与本用例共用，不各写一遍。
+    """
+    from app.runtime import reply_bot as rb
+    from tests.ast_guards import find_bare_zip_calls, find_unguarded_create_task
+
+    problems: list[str] = []
+    bare = find_bare_zip_calls(Path(ROOT))
+    if bare:
+        problems.append(f"bare_zip:{bare[:5]}")
+    unguarded = find_unguarded_create_task(Path(rb.__file__))
+    if unguarded:
+        problems.append(f"unguarded_create_task:{unguarded}")
+    ok = not problems
+    return f"problems={len(problems)} {problems[:5]} ok={str(ok).lower()}"
+
+
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
@@ -5329,6 +5353,12 @@ def build_cases() -> list[Case]:
           repro="同一套「泛词/角色/高管/人名排除」词在 agent_intent、chat_analytics_tools、"
                 "content_semantics、fast_path_guards、delivery/render、memory_guard、"
                 "tool_evidence 各写一份，改一处漏一处判据就漂移"),
+        C("ast_invariants_enforced",
+          "P8 黄金：AST 静态不变量接入标准回归（zip strict / create_task 只在 spawn）",
+          "problems=0 [] ok=true",
+          _ast_invariants_enforced, match="eq",
+          repro="两条守卫只写在 tests/properties，而默认 pytest 带 --ignore=tests/properties，"
+                "标准回归跑不到 → 守卫形同虚设（HEAD 上两条就已失败：长时段导出自建任务、8 处 zip 未声明 strict）"),
         C("route_clarify_registers", "澄清统一挂起并带选项，下一轮补充合并后清除挂起",
           "parked=True options=['统计谁发言最多', '找出没发言的人'] biz=biz-1 "
           "outcome=enqueued cleared=True skip=True merged=True combined_ok=True "

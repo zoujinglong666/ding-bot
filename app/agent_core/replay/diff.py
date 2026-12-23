@@ -25,7 +25,8 @@ def diff_outcomes(baseline, candidate) -> list[Finding]:
         findings.append(Finding(
             "send_count_changed", BLOCKING,
             f"发送条数 {len(a)} -> {len(b)}", {"baseline": len(a), "candidate": len(b)}))
-    for index, (left, right) in enumerate(zip(a, b)):
+    # 长度可能不同（send_count_changed 已单独上报），这里只比对公共前缀 → strict=False
+    for index, (left, right) in enumerate(zip(a, b, strict=False)):
         if left[0] != right[0]:
             findings.append(Finding(
                 "chat_target_changed", BLOCKING,

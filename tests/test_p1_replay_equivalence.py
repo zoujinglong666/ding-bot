@@ -39,7 +39,7 @@ class P1ReplayEquivalenceTest(unittest.TestCase):
         self.assertEqual(len(outcomes), len(baseline),
                          "录音回合数与基线不一致：夹具被改过却没有重建基线")
         findings = []
-        for left, right in zip(baseline, outcomes):
+        for left, right in zip(baseline, outcomes, strict=True):
             self.assertEqual(left.question, right.question)
             findings.extend(diff.diff_outcomes(left, right))
 

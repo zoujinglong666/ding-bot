@@ -230,7 +230,7 @@ def summarize(a_rows: list[dict], b_rows: list[dict]) -> dict:
 
     sa, sb = stat(a_rows), stat(b_rows)
     pairs = []
-    for ra, rb in zip(a_rows, b_rows):
+    for ra, rb in zip(a_rows, b_rows, strict=True):
         if ra.get("_error") or rb.get("_error"):
             continue
         pairs.append((ra, rb))
@@ -344,7 +344,7 @@ async def main_async(args: argparse.Namespace) -> int:
             {"question": ra.get("question"), "label": ra.get("label"),
              "a_intent": ra.get("intent"), "a_capability": ra.get("capability"),
              "b_intent": rb.get("intent"), "b_capability": rb.get("capability")}
-            for ra, rb in zip(a_rows, b_rows)
+            for ra, rb in zip(a_rows, b_rows, strict=True)
             if not ra.get("_error") and not rb.get("_error")
             and str(ra.get("intent") or "") != str(rb.get("intent") or "")]
         report["groups"][kind]["diffs"] = diffs[:40]

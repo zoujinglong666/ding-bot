@@ -17,6 +17,9 @@ if str(ROOT) not in sys.path:
 
 from app.runtime import message_delivery as md  # noqa: E402
 from app.runtime import reply_bot as rb  # noqa: E402
+from tests.ast_guards import (  # noqa: E402
+    find_bare_zip_calls, find_unguarded_create_task,
+)
 from app.agent_core.intent_exemplars import (  # noqa: E402
     ALLOWED_INTENTS, INTENT_EXEMPLARS, INTENT_HINTS,
 )
@@ -45,37 +48,11 @@ class TestFiniteDomainProofs(unittest.TestCase):
         self.assertLessEqual(set(_FAST_PATH_INTENTS) - set(ALLOWED_INTENTS), legacy)
 
     def test_no_bare_zip_call_proven_by_ast(self) -> None:
-        bad: list[str] = []
-        for path in ROOT.rglob("*.py"):
-            if ".git" in path.parts or "__pycache__" in path.parts:
-                continue
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
-                        and node.func.id == "zip" \
-                        and not any(k.arg == "strict" for k in node.keywords):
-                    bad.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+        bad = find_bare_zip_calls(ROOT)
         self.assertEqual(bad, [], "存在未显式声明 strict 的 zip 调用")
 
     def test_no_unguarded_create_task_proven_by_ast(self) -> None:
-        path = Path(rb.__file__)
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        parents: dict[ast.AST, ast.AST] = {}
-        for parent in ast.walk(tree):
-            for child in ast.iter_child_nodes(parent):
-                parents[child] = parent
-        bad = []
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "create_task"
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == "asyncio"):
-                continue
-            owner = node
-            while owner in parents and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                owner = parents[owner]
-            if not (isinstance(owner, ast.FunctionDef) and owner.name == "spawn"):
-                bad.append(node.lineno)
+        bad = find_unguarded_create_task(Path(rb.__file__))
         self.assertEqual(bad, [], f"create_task 只允许出现在 spawn 内，实际行号 {bad}")
 
 

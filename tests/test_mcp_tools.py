@@ -36,7 +36,7 @@ def _fake_session(tools=("maps_weather", "maps_text_search"), text="晴，25 度
     session = MagicMock()
     listing = MagicMock()
     tool_names = [MagicMock(name=n, n=n) for n in tools]
-    for t, n in zip(tool_names, tools):
+    for t, n in zip(tool_names, tools, strict=True):
         t.name = n
     listing.tools = tool_names
     session.list_tools = AsyncMock(return_value=listing)
