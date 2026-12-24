@@ -137,14 +137,6 @@ _SPECS: tuple[FastPathSpec, ...] = (
 
 FAST_PATHS: dict[str, FastPathSpec] = {spec.name: spec for spec in _SPECS}
 
-# 兼容旧模块内名称（只读视图，新代码请用 FAST_PATHS）
-FAST_PATH_MODEL_INTENTS: dict[str, set[str]] = {
-    spec.name: set(spec.intents) for spec in _SPECS}
-FAST_PATH_SCOPES: dict[str, set[str]] = {
-    spec.name: set(spec.scopes) for spec in _SPECS}
-DISABLED_FAST_PATHS: frozenset[str] = frozenset(
-    spec.name for spec in _SPECS if not spec.enabled)
-
 
 def _untrusted_allowed(spec: FastPathSpec, question: str) -> bool:
     if spec.untrusted == "allow":
@@ -210,5 +202,3 @@ def model_allows_fast_path(
 
 # 兼容旧模块内名称
 _model_allows_fast_path = model_allows_fast_path
-_FAST_PATH_MODEL_INTENTS = FAST_PATH_MODEL_INTENTS
-_FAST_PATH_SCOPES = FAST_PATH_SCOPES

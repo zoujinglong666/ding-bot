@@ -18,7 +18,7 @@ from app.agent_core.intent_exemplars import (  # noqa: E402
 )
 from app.agent_core.intent_layer import (  # noqa: E402
     _FAST_PATH_INTENTS, _INTENT_SCOPE,
-    _INTENT_TOOLS as LAYER_TOOLS,
+    INTENT_TOOLS as LAYER_TOOLS,
 )
 from app.agent_core.semantic_router import (  # noqa: E402
     EXPANDED_ROUTE_INTENTS, ROUTE_EXAMPLES, SAFE_ROUTE_INTENTS,
@@ -78,9 +78,9 @@ class TestWhitelistConsistency(unittest.TestCase):
                          PLANNER_ONLY_ROUTE_INTENTS | expanded_planner)
 
     def test_chitchat_does_not_query_data(self) -> None:
-        # 闲聊定义是「基于已有印象的轻松评价」，只保留记忆检索，
-        # 不再给 search_chat / search_web（会把吐槽某人变成查档案）。
-        self.assertEqual(INTENT_TOOLS["chitchat"], {"memory_search"})
+        # 2026-12-24 修正：提示词规则 9 要求 persona_observation 指向本群聊天记录，
+        # 白名单补 search_chat 消除规则↔能力矛盾；仍禁止 search_web/写工具/管理员工具。
+        self.assertEqual(INTENT_TOOLS["chitchat"], {"memory_search", "search_chat"})
         self.assertLessEqual(INTENT_TOOLS["chitchat"], set(TOOL_REGISTRY))
         self.assertFalse(INTENT_TOOLS["chitchat"] & WRITE_TOOLS)
         self.assertFalse(INTENT_TOOLS["chitchat"] & OWNER_ONLY_TOOLS)
@@ -99,8 +99,7 @@ class TestPromptCost(unittest.TestCase):
         with patch.object(rb, "_langchain_text", fake_text):
             asyncio.run(rb.classify_intent_llm(q, "sender", "oid"))
         user = seen["user"]
-        self.assertIn("user_detail", user)
-        self.assertIn("search_contact", user)
+        self.assertIn("contacts", user)
         # 与 leader 无关的工具不再进入 prompt
         self.assertNotIn("trigger_build", user)
         self.assertNotIn("send_dm", user)

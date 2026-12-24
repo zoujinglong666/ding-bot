@@ -113,10 +113,10 @@ def describe(rec: dict, detail: bool | None = None) -> str:
         who = str(args.get("name") or "对方").strip()
         return f"向{who}私聊发送「{_clip(args.get('text') or args.get('markdown'))}」"
     if tool == "send_group_message":
-        return f"在本群发送「{_clip(args.get('markdown') or args.get('text'))}」"
-    if tool == "mention_all":
-        body = _clip(args.get("message"))
-        return f"在本群艾特所有人发送「{body}」" if body else "在本群艾特所有人"
+        body = _clip(args.get("markdown") or args.get("text") or args.get("message"))
+        if str(args.get("mention_all") or "").strip().lower() in ("1", "true", "yes"):
+            return f"在本群艾特所有人发送「{body}」" if body else "在本群艾特所有人"
+        return f"在本群发送「{body}」"
     if tool == "trigger_build":
         return "触发一次 Jenkins 构建"
     return f"执行「{tool or '未知操作'}」"

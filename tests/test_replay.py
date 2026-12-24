@@ -322,7 +322,7 @@ class AuditTest(unittest.TestCase):
             {"event": "intent.decided", "payload": {"decision": {"intent": "action"}}},
         ]
         if pending:
-            events.append({"event": "write.pending", "payload": {"tool": "mention_all",
+            events.append({"event": "write.pending", "payload": {"tool": "send_group_message",
                                                                  "status": "parked"}})
         events.append({"event": "turn.answered",
                        "payload": {"question": "艾特所有人说新年快乐",

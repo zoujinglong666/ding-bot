@@ -136,15 +136,3 @@ async def jev_noul(state: str, question: str,
     return float(value) if value is not None else None
 
 
-async def jev_score(state: str, question: str,
-                    levels: list[str], name: str = "score") -> float | None:
-    """按有序等级打分，返回概率加权分数；失败返回 None。"""
-    if not levels:
-        return None
-    resp = await _system_one(
-        state, {name: Score(instructions=question, criteria=levels)}, name)
-    ans = _answer(resp, name)
-    if ans is None:
-        return None
-    value = getattr(ans, "score", None)
-    return float(value) if value is not None else None

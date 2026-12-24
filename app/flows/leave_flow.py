@@ -599,9 +599,6 @@ from app.agent_core.turn_state import StateDict
 # 跨轮状态唯一入口：sqlite + TTL + 锁；重启/多 worker 共享
 _DRAFTS = StateDict("leave_draft")
 
-_DRAFT_FIELDS = ("leave_type", "start", "end", "period", "half_day", "reason",
-                 "agent", "hire_date", "images")
-
 
 def draft_key(chat_id: str, sender_id: str = "", sender: str = "") -> str:
     who = str(sender_id or sender or "").strip()
@@ -627,17 +624,6 @@ def save_draft(key: str, draft: dict) -> dict:
     item["expires"] = now + DRAFT_TTL
     _DRAFTS[key] = item
     return item
-
-
-def merge_draft(key: str, updates: dict) -> dict:
-    """新信息覆盖旧值；空值不擦除已填内容（用户只回一句「病假」也不丢时间）。"""
-    draft = load_draft(key)
-    for name in _DRAFT_FIELDS:
-        value = updates.get(name)
-        if value in (None, "", []):
-            continue
-        draft[name] = value
-    return save_draft(key, draft)
 
 
 def drop_draft(key: str) -> None:

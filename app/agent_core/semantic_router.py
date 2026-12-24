@@ -189,10 +189,6 @@ def normalize_question(question: str) -> str:
     return "".join(out)
 
 
-def has_org_scope(question: str) -> bool:
-    return question_explicit_scope(question) == "org"
-
-
 def guard_reason(question: str, intent: str) -> str:
     """返回命中的门禁名；未命中返回空串。"""
     q = normalize_question(question)

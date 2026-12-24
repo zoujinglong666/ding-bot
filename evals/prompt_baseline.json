@@ -2,13 +2,17 @@
   "version": 1,
   "algorithm": "sha256",
   "items": {
+    "app/agent_core/compact_prompt.py:<module>:CORE_PROMPT": {
+      "sha256": "92cd780cdb73822168a2a7e40f11d788599a75bc958cfe5e9d75c18f2eba8c49",
+      "chars": 99
+    },
     "app/intent/agent_intent.py:<module>:INTENT_SYSTEM_PROMPT": {
-      "sha256": "926d5df05cd9c0ae0dbadeb93653b3c7e06321ce934de711df4470a65a79b642",
-      "chars": 7626
+      "sha256": "f5e4670f9e90e3ad2c46cb6544da309bbb926dd53a0ec8926a945c5fc63852ea",
+      "chars": 7724
     },
     "app/intent/agent_planning.py:<module>:PLANNER_SYSTEM": {
-      "sha256": "dad813bd2df8552283c9d2ea5ef189d2c8a9aa1fafe4360ff8e2002cacb5e1aa",
-      "chars": 5103
+      "sha256": "616d8091683c7c686182ef3bc3177840fcd6d506cf3ce6b9de057c4de37a4da8",
+      "chars": 5299
     },
     "app/runtime/bot.py:<module>:SYSTEM_PROMPT": {
       "sha256": "5270203c798316664d44a065b12f65ce11d00e8d694f1b406b291075f96acc55",

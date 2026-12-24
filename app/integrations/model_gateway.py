@@ -387,21 +387,6 @@ async def create_with_failover(client: Any, *, models: list[str], messages: Any,
     raise last_exc  # type: ignore[misc]
 
 
-def assistant_message(response: Any) -> dict:
-    """从 SDK 响应提取可回传的 assistant 消息（保留思考内容，便于多轮衔接）。"""
-    try:
-        msg = response.choices[0].message
-    except (AttributeError, IndexError, TypeError):
-        return {}
-    out = {"role": "assistant", "content": getattr(msg, "content", None)}
-    extra = getattr(msg, "model_extra", None)
-    if isinstance(extra, dict):
-        for key in ("reasoning_content", "reasoning_details"):
-            if extra.get(key):
-                out[key] = extra[key]
-    return out
-
-
 class _Completions:
     def __init__(self, gateway: ModelClient) -> None:
         self._gateway = gateway

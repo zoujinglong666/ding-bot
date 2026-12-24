@@ -97,6 +97,8 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
     competing = result.get("competing_intents") or []
     ambiguity = result.get("ambiguity") or {}
     next_action = str(result.get("next_action") or "commit")
+    slots = result.get("slots") if isinstance(result.get("slots"), dict) else {}
+    plan = result.get("plan") if isinstance(result.get("plan"), list) else []
 
     try:
         raw = float(result.get("confidence") or 0.0)
@@ -147,6 +149,12 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
             reasons.append("route_disagree")
         elif route_agreement == "agree":
             reasons.append("route_agree (不加分)")
+        # 模型声明了内容取证需求却没给任何工具步骤：高置信不可信
+        # （2026-12-23 t2e5bcd0d content_need=summary 却零工具、凭空编造）。
+        content_need = str(slots.get("content_need") or "").strip().lower()
+        if content_need in ("summary", "transcript", "creative") and not plan:
+            adjusted = min(adjusted, _MID)
+            reasons.append("content_evidence_without_plan")
         # LLM 自报置信度没有带模型输出的标注集，不能假装「实测校准过」：
         # 保留原始数值并施加上面的硬上限，与向量/规则两条实测标尺分开。
         score = _clamp(adjusted)
@@ -161,8 +169,6 @@ def calibrate(result: dict, *, route_agreement: str | None = None) -> dict:
                       if not isinstance(c, dict) or not str(c.get("why_rejected") or "").strip()])
     # 可执行性与 model 选择只作为观测记录写进 reasons；是否澄清由意图模型
     # 的结构化输出（need_clarify / mode / missingSlots）唯一决定。
-    slots = result.get("slots") or {}
-    plan = result.get("plan") or []
     actionable_keys = ("action", "role", "dept", "doc")
     actionable = bool(plan) and isinstance(slots, dict) and any(
         str(slots.get(k) or "").strip() for k in actionable_keys)

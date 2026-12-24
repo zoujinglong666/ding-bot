@@ -187,7 +187,7 @@ class ParkTest(unittest.TestCase):
         """需要确认的工具在契约里声明，执行器只读这一处（不另立白名单）。"""
         from app.agent_core.tool_spec import spec_from_registry
 
-        for name in ("send_dm", "send_group_message", "mention_all", "trigger_build"):
+        for name in ("send_dm", "send_group_message", "trigger_build"):
             self.assertTrue(spec_from_registry(name, reply_bot.TOOL_REGISTRY)
                             .requires_confirmation, name)
         for name in ("search_chat", "jenkins_log", "memory_save"):
@@ -234,7 +234,7 @@ class MentionAllTest(unittest.TestCase):
         ctx = {"chat_id": "cid-at", "sender": "邹京龙", "sender_id": "u-admin",
                "question": "艾特群里所有人 说新年快乐"}
         ask, struct = _runner(reply_bot._run_tool_impl(
-            "mention_all", {"message": "新年快乐"}, dict(ctx)))
+            "send_group_message", {"mention_all": 1, "text": "新年快乐"}, dict(ctx)))
         self.assertIsNone(struct, "挂起阶段不能产出事实证据")
         self.assertIn("确认要", ask)
         self.assertIn("新年快乐", ask)

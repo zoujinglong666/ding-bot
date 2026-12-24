@@ -374,9 +374,14 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
         if not kept:
             return f"没有找到性别为「{gender}」的{role or name or '人员'}"
         people = kept
+    from app.agent_core.common.names import display_contact_name
+    try:
+        limit = min(50, max(1, int(args.get("limit") or 8)))
+    except (TypeError, ValueError):
+        limit = 8
     lines = []
-    for p in list(people.values())[:8]:  # QC-截断 Top8
-        bits = [str(_pick(p, "name", "nick", "userName"))]
+    for p in list(people.values())[:limit]:
+        bits = [display_contact_name(p) or str(_pick(p, "name", "nick", "userName"))]
         title = _strip_highlight(_pick(p, "title", "position"))
         if title:
             bits.append(f"职位: {title}")
@@ -384,10 +389,10 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
         if deptname:
             bits.append(f"部门: {deptname}")
         lines.append("- " + " | ".join(bits))
-    if role:
-        return (f"查到 {len(people)} 位职位为「{matched_role}」的人员（仅公开字段）：\n"
-                + "\n".join(lines))
-    return "查到以下人员（仅公开字段）：\n" + "\n".join(lines)
+    scope = f"职位为「{matched_role}」的" if role else ""
+    head = (f"查到 {len(people)} 位{scope}人员（仅公开字段"
+            + (f"，展示前 {limit} 位" if len(people) > limit else "") + "）：")
+    return head + "\n" + "\n".join(lines)
 
 
 def _dept_path(depts) -> str:

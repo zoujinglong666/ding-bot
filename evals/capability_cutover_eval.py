@@ -48,7 +48,8 @@ if str(ROOT) not in sys.path:
 # 落盘路径。所以 app.* 的重模块一律延迟到 main() 里再 import。
 _EVAL_STATE_DIR = tempfile.mkdtemp(prefix="cap-cutover-eval-")
 
-from app.agent_core.capabilities import resolve_capability  # noqa: E402
+from app.agent_core.capabilities import CAPABILITIES, resolve_capability  # noqa: E402
+from app.agent_core.compact_prompt import CORE_PROMPT, build_compact_prompt  # noqa: E402
 from app.agent_core.intent_exemplars import INTENT_EXEMPLARS  # noqa: E402
 
 PROD_DB = ROOT / "agent_logs.sqlite"
@@ -181,6 +182,13 @@ async def run_one(question: str, chat_id: str, system_prompt: str, reply_bot) ->
     """跑一版提示词，返回归一后的意图决策。"""
     original = reply_bot.INTENT_SYSTEM_PROMPT
     reply_bot.INTENT_SYSTEM_PROMPT = system_prompt
+    # 紧凑版：工具目录/能力索引/输出 schema 全在 system 里由代码派生，
+    # 不再从 user_text 注入手写静态段与 195 条标签示例（示例只留作观测/向量召回）。
+    compact = system_prompt.startswith(CORE_PROMPT)
+    orig_head, orig_exemplars = reply_bot._intent_static_head, reply_bot.format_exemplars
+    if compact:
+        reply_bot._intent_static_head = lambda tools=None: ("", "")
+        reply_bot.format_exemplars = lambda *a, **kw: ""
     try:
         decision = await reply_bot.classify_intent_llm(
             question, sender="验收机器人", sender_id="cutover-eval",
@@ -191,6 +199,7 @@ async def run_one(question: str, chat_id: str, system_prompt: str, reply_bot) ->
         return {"_error": f"{type(exc).__name__}: {exc}"}
     finally:
         reply_bot.INTENT_SYSTEM_PROMPT = original
+        reply_bot._intent_static_head, reply_bot.format_exemplars = orig_head, orig_exemplars
 
 
 async def run_batch(samples: list[tuple[str, str]], system_prompt: str,
@@ -303,7 +312,12 @@ async def main_async(args: argparse.Namespace) -> int:
     from app.runtime import reply_bot
 
     prompt_a = agent_intent.INTENT_SYSTEM_PROMPT
-    prompt_b = capability_only_prompt(prompt_a)
+    if args.compact:
+        # C 版：99 字符核心 + TOOL_REGISTRY 派生工具目录 + CAPABILITIES 派生能力索引 + 输出 schema。
+        prompt_b = build_compact_prompt(
+            reply_bot.TOOL_REGISTRY, reply_bot._open_semantics_tools(False), CAPABILITIES)
+    else:
+        prompt_b = capability_only_prompt(prompt_a)
     if args.fix_descriptions:
         # 两版同时改写：只改描述、保留双写/直出之差，才能隔离「描述」与「去掉标签」两个变量
         prompt_a = capability_oriented(prompt_a)
@@ -371,6 +385,8 @@ def main() -> int:
     parser.add_argument("--concurrency", type=int, default=6, help="并发模型调用数")
     parser.add_argument("--fix-descriptions", action="store_true",
                         help="两版同时把能力描述改写成「能力语义」（验证分歧根因假设）")
+    parser.add_argument("--compact", action="store_true",
+                        help="B 版改用 200 字符核心 + 代码派生工具/能力/输出 schema")
     parser.add_argument("--out", default="", help="报告输出路径")
     args = parser.parse_args()
     return asyncio.run(main_async(args))

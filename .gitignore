@@ -24,6 +24,7 @@ data/employee_gender.json
 # 但回放夹具是测试资产，必须入库（否则 P1 等价性回归在 CI 上没有录音可用）
 !tests/fixtures/replay/*.jsonl
 health.json
+reply_bot.lock
 build_state.json
 gitlab_state.json
 histories.json

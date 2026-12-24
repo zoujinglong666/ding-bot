@@ -29,15 +29,13 @@ from app.agent_core.tools.registry import (  # noqa: E402
 TOOL_HANDLER_FUNCS = {
     "fetch_url": "_tool_fetch_url",
     "send_dm": "_tool_send_dm",
-    "mention_all": "_tool_mention_all",
     "trigger_build": "_tool_trigger_build",
     "jenkins_log": "_tool_jenkins_log",
     "memory_save": "_tool_memory_save",
     "memory_search": "_tool_memory_search",
     "run_calculation": "_tool_run_calculation",
     "set_reminder": "_tool_set_reminder",
-    "cancel_reminder": "_tool_cancel_reminder",
-    "clear_reminders": "_tool_clear_reminders",
+    "reminders": "_tool_reminders",
 }
 INTENT_HANDLER_FUNCS = {
     "leader": "maybe_answer_leader_question",
@@ -60,7 +58,8 @@ class RegistryTypeTest(unittest.TestCase):
         self.assertIsInstance(rb.WRITE_TOOLS, WriteToolRegistry)
         self.assertIsInstance(rb.INTENT_ROUTES, IntentRouteRegistry)
 
-        self.assertGreaterEqual(len(rb.TOOL_REGISTRY), 35)
+        # 2026-12-24 工具收敛后数量下降（取消/清空→reminders 等），只保留下限守卫。
+        self.assertGreaterEqual(len(rb.TOOL_REGISTRY), 25)
         self.assertEqual(rb.TOOL_REGISTRY.names(), sorted(rb.TOOL_REGISTRY))
         self.assertEqual(set(rb.WRITE_TOOLS), set(rb.WRITE_TOOLS.names()))
         self.assertEqual(set(rb.INTENT_ROUTES), set(rb.INTENT_ROUTES.names()))
@@ -118,7 +117,7 @@ class StartupValidationTest(unittest.TestCase):
     def test_write_tools_still_keep_existing_confirmation_semantics(self) -> None:
         # 本次只补「声明」，不改变既有工具的挂起行为：
         # send_dm 等已确认工具保持 True，memory_save 等原有直执行工具显式声明 False。
-        for name in ("send_dm", "send_group_message", "mention_all", "trigger_build"):
+        for name in ("send_dm", "send_group_message", "trigger_build"):
             self.assertTrue(rb.TOOL_REGISTRY.get(name)["requires_confirmation"], name)
         for name in ("memory_save", "create_todo", "create_calendar_event",
                      "set_reminder", "submit_leave"):

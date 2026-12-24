@@ -7,7 +7,7 @@ from app.agent_core.capabilities import resolve_capability
 from app.agent_core.semantic_labels import SemanticPattern, classify
 from app.agent_core.intent_layer import INTENT_TOOLS, has_external_scope
 from app.agent_core.common.words import (
-    BAD_NAME_CHARS, EXEC_SEARCH_TITLES, EXEC_TITLE_EXCLUDE, EXEC_TITLE_INCLUDE,
+    BAD_NAME_CHARS, EXEC_TITLE_EXCLUDE, EXEC_TITLE_INCLUDE,
     GENERIC_STOPWORDS, PERSON_GENERIC_WORDS, PRONOUN_WORDS,
 )
 from app.agent_core.query_fragments import (
@@ -612,7 +612,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
 16 只有用户私有、工具也无法查到的关键槽位缺失且无法可靠推出时才 ask_clarify、need_clarify=true，clarify_question 只问一个点；公开常识、外部信息或可由工具检索到的未知项（如百家姓排序、天气、通讯录）不得反问用户，应在 plan 中用工具查证后再执行。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
-18 写操作（发消息/创建/删除/触发构建）直接 commit，系统挂起；不要自己问「确认吗」。
+18 写操作 commit 后系统挂起，别自问确认；仅「艾特全群发固定消息」填 action=mention_all，逐人创作填 content_need=creative/transcript。
 19 需要外部数据或内部工具取证的意图必须在 plan 给工具步骤；公开常识/可检索信息也必须先用工具查证，不得把已知或可查事实反问用户；多步依赖用 $1 引用上一步结果；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 20 capability 填要用的能力名（上方清单里的名字就是能力名）；intent 是同一件事的旧标签，仍照填，两者不一致时以 capability 为准。
 </rules>
@@ -628,7 +628,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 
 <examples>
 问：行政主管是谁
-{"intent":"role_members","goal":"查行政主管","slots":{"role":"行政主管"},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"行政主管是谁","supports":"岗位词直接指向 role_members"}],"plan":[{"step":1,"action":"probe_data","purpose":"按岗位查人","input":{"tool":"search_contact","role":"行政主管"}}],"next_action":"commit"}
+{"intent":"role_members","goal":"查行政主管","slots":{"role":"行政主管"},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"行政主管是谁","supports":"岗位词直接指向 role_members"}],"plan":[{"step":1,"action":"probe_data","purpose":"按岗位查人","input":{"tool":"contacts","scope":"search","role":"行政主管"}}],"next_action":"commit"}
 问：今天谁发言最多
 {"intent":"speaker_stats","goal":"统计今天发言排名","slots":{"time":"今天"},"answer_shape":"list","scope":"group","confidence":0.95,"evidence":[{"quote":"今天谁发言最多","supports":"最多+发言指向已发言者排名"}],"plan":[{"step":1,"action":"probe_data","purpose":"拉今天群消息计数","input":{"tool":"search_chat"}}],"next_action":"commit"}
 问：张三的上级是谁
@@ -640,13 +640,13 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 问：构建 dev
 {"intent":"build","goal":"触发 dev 构建","slots":{"action":"trigger","branch":"dev"},"answer_shape":"action","confidence":0.95,"evidence":[{"quote":"构建 dev","supports":"动词+分支齐全"}],"plan":[{"step":1,"action":"probe_data","purpose":"触发构建","input":{"tool":"trigger_build","branch":"dev"}}],"next_action":"commit"}
 问：邹京龙和李四是什么关系
-{"intent":"relationship","goal":"判断两人关系","slots":{"target_ref":"邹京龙和李四","target_name":"邹京龙","target_type":"person","relation":"上下级"},"answer_shape":"relationship","confidence":0.9,"evidence":[{"quote":"邹京龙和李四是什么关系","supports":"明确要判断两人关系"}],"plan":[{"step":1,"action":"probe_data","purpose":"查邹京龙档案","input":{"tool":"user_detail","name":"邹京龙"}}],"next_action":"commit"}
+{"intent":"relationship","goal":"判断两人关系","slots":{"target_ref":"邹京龙和李四","target_name":"邹京龙","target_type":"person","relation":"上下级"},"answer_shape":"relationship","confidence":0.9,"evidence":[{"quote":"邹京龙和李四是什么关系","supports":"明确要判断两人关系"}],"plan":[{"step":1,"action":"probe_data","purpose":"查邹京龙档案","input":{"tool":"contacts","scope":"profile","name":"邹京龙"}}],"next_action":"commit"}
 问：定位在龙华区创通新科大厦，推荐周边有什么好吃的
 {"intent":"web_search","goal":"查大厦周边美食","slots":{"poi_geo":"true","poi_center":"深圳市龙华区创通新科大厦","poi_query":"美食"},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"定位在龙华区创通新科大厦","supports":"地标+品类词→POI 查询，必填 poi_geo/poi_center/poi_query"}],"next_action":"commit"}
 问：生成一张赛博朋克城市的海报，要求只要一个人，并且要求真实，无AI拼接感，要求4K高清
 {"intent":"image_gen","goal":"生成赛博朋克海报","slots":{"count":"1"},"sub_questions":[{"text":"生成一张赛博朋克城市的海报，要求只要一个人，要求真实，无AI拼接感，要求4K高清","answer_type":"text"}],"answer_shape":"action","confidence":0.95,"evidence":[{"quote":"生成一张…海报","supports":"单一生成请求；「并且要求…」后的画质/风格约束属于同一请求，不是独立子问题"}],"next_action":"commit"}
 问：查询百家姓中的第1个和第3个姓氏的人员。各查5个。
-{"intent":"general","goal":"按百家姓第1/第3姓氏各查5人","slots":{},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"百家姓中的第1个和第3个姓氏","supports":"姓氏与人数是明确约束，姓氏可查、人员可查通讯录；不得把姓氏曲解成性别"}],"plan":[{"step":1,"action":"probe_data","purpose":"按第1个姓氏赵查人并取前5","input":{"tool":"search_contact","name":"赵"}},{"step":2,"action":"probe_data","purpose":"按第3个姓氏孙查人并取前5","input":{"tool":"search_contact","name":"孙"}}],"next_action":"commit"}
+{"intent":"general","goal":"按百家姓第1/第3姓氏各查5人","slots":{},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"百家姓中的第1个和第3个姓氏","supports":"姓氏与人数是明确约束，姓氏可查、人员可查通讯录；不得把姓氏曲解成性别"}],"plan":[{"step":1,"action":"probe_data","purpose":"按第1个姓氏赵查人并取前5","input":{"tool":"contacts","scope":"search","name":"赵"}},{"step":2,"action":"probe_data","purpose":"按第3个姓氏孙查人并取前5","input":{"tool":"contacts","scope":"search","name":"孙"}}],"next_action":"commit"}
 </examples>"""
 INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确定意图所必需的最小动作）：
 - retrieve_context：取更多上下文
@@ -1226,9 +1226,7 @@ def _name_query(name: str) -> str:
 
 
 # 入站层把被引用的原文前置成一行：[引用@某人] 原文 / 【引用】原文。
-# 引用上下文的唯一定义在 app.agent_core.common.text（门禁层也要用同一口径），
-# 这里只做转出，模块内外的 import 路径保持不变。
-from app.agent_core.common.text import QUOTED_BLOCK_RE  # noqa: F401
+# 引用上下文的唯一定义在 app.agent_core.common.text（门禁层也要用同一口径）。
 from app.agent_core.common.text import ask_text as _ask_text  # noqa: F401
 from app.agent_core.common.text import strip_quoted  # noqa: F401
 

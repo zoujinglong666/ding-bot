@@ -58,10 +58,3 @@ class ToolResult:
         return f"{prefix}工具返回的消息"
 
 
-def safe_claim(result: ToolResult) -> str | None:
-    """truncated 结果禁止全称否定；返回可直接使用的限定语。"""
-    if not result.ok:
-        return "这次工具没有返回可用数据，不能下结论。"
-    if result.truncated:
-        return "注意：工具只返回了样本，不能据此说「没有」或「全部」。"
-    return None

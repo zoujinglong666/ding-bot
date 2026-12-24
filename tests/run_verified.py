@@ -334,7 +334,7 @@ def _pending_write_mention_all_actual() -> str:
                 patch.object(reply_bot, "_group_roster", fake_roster), \
                 patch.object(reply_bot, "resolve_full_cid", fake_full):
             ask, struct = _run(reply_bot._run_tool_impl(
-                "mention_all", {"message": "新年快乐"}, dict(ctx)))
+                "send_group_message", {"mention_all": 1, "text": "新年快乐"}, dict(ctx)))
             reply = _run(reply_bot.maybe_handle_pending_action(
                 "cid-golden-at", "测试用户", "u-golden", "确认"))
             again = _run(reply_bot.maybe_handle_pending_action(
@@ -1373,39 +1373,44 @@ def _p2_capability_registry_equivalence() -> str:
                    "create_todo", "handle_approval", "submit_leave", "trigger_build",
                    "set_reminder", "memory_save", "jenkins_log", "list_approvals",
                    "approval_detail"},
-        "calendar": {"search_calendar", "create_calendar_event", "search_contact"},
-        "contact_info": {"search_contact", "user_detail", "list_group_members"},
+        "calendar": {"search_calendar", "create_calendar_event", "contacts"},
+        "contact_info": {"contacts"},
         "work_chat_export": {"search_chat"},
-        "person_profile": {"search_contact", "user_detail", "list_group_members",
-                           "search_chat", "read_message_thread", "memory_search"},
-        "role_members": {"search_contact", "list_group_members"},
-        "dept_members": {"search_contact", "list_group_members"},
-        "group_members": {"list_group_members"},
-        "whole_org": {"search_contact", "list_group_members"},
+        # 2026-12-24 有意偏离：read_message_thread 并入 search_chat（message_id 参数）。
+        "person_profile": {"contacts",
+                           "search_chat", "memory_search"},
+        "role_members": {"contacts"},
+        "dept_members": {"contacts"},
+        "group_members": {"contacts"},
         "speaker_stats": {"search_chat"},
-        "unspoken": {"search_chat", "list_group_members"},
+        "unspoken": {"search_chat", "contacts"},
         "redpacket": {"search_chat"},
-        "group_owner": {"list_group_members"},
-        "top_leader": {"search_contact", "user_detail"},
-        "executives": {"search_contact", "user_detail", "list_group_members"},
-        "leader": {"user_detail", "search_contact", "list_group_members"},
-        "self_attribute": {"user_detail", "search_contact"},
-        "relationship": {"user_detail", "search_contact", "list_group_members"},
-        "document_qa": {"search_drive", "read_doc", "read_sheet", "search_web",
+        "group_owner": {"contacts"},
+        "top_leader": {"contacts"},
+        "executives": {"contacts"},
+        "leader": {"contacts"},
+        "self_attribute": {"contacts"},
+        "relationship": {"contacts"},
+        # 2026-12-24 有意偏离：read_sheet 并入 read_doc（文档/表格统一读取入口）。
+        "document_qa": {"search_drive", "read_doc", "search_web",
                         "memory_search", "agent_reach", "mcp"},
         "code_qa": {"gitlab_search_code", "gitlab_tree", "gitlab_read_file"},
+        # 2026-12-24 有意偏离：search_minutes/read_minutes 并入 minutes。
         "knowledge": {"memory_search", "search_drive", "read_doc", "search_web",
-                      "search_chat", "read_message_thread", "search_minutes",
+                      "search_chat", "minutes",
                       "gitlab_search_code", "gitlab_tree", "gitlab_read_file",
                       "agent_reach", "mcp"},
-        "minutes": {"search_minutes", "read_minutes"},
+        "minutes": {"minutes"},
         "web_search": {"search_web", "agent_reach", "mcp"},
-        "chitchat": {"memory_search"},
+        # 2026-12-24 有意偏离：规则 9 要求 persona_observation 查群聊记录，
+        # chitchat 白名单补 search_chat 消除提示词↔能力矛盾（原仅 memory_search）。
+        "chitchat": {"memory_search", "search_chat"},
         "leave_query": {"list_approvals", "approval_detail"},
         "leave_create": {"submit_leave", "list_approvals"},
         "document_send": {"search_drive", "read_doc", "send_group_message"},
         "general": {"memory_search", "search_web", "search_chat",
-                    "read_message_thread", "search_drive", "agent_reach"},
+                    "search_drive", "agent_reach"},
+        "whole_org": {"contacts"},
     }
     old_routes = {
         "leader": "LEADER", "role_members": "ROLE", "dept_members": "DEPT",
@@ -2136,7 +2141,9 @@ def _intent_prompt_compact_contract() -> str:
     # （t230d67fb 多轮澄清/答成部门人数事故）后放宽到 7550；
     # 2026-12-22 P2 续加「模型直接输出 capability」字段与规则 20（能力直出双写期）
     # 后放宽到 7700：多出的是输出字段名 + 一条规则，不是新增能力清单。
-    compact = len(prompt) < 7700
+    # 2026-12-24 工具收敛：示例里 search_contact/user_detail 合并为 contacts 并补 scope
+    # （示例变长 48 字），阈值同步放宽到 7750；不新增规则或能力清单。
+    compact = len(prompt) < 7750
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -4323,7 +4330,7 @@ def _fast_path_guard_ownership() -> str:
 def _golden_plan_bounded_replan() -> str:
     """P2 黄金：失败按 tool_result 回灌重规划，且 replan 次数有硬上限。"""
     plan = {"need_tools": True, "goal": "g",
-            "steps": [{"tool": "search_contact", "args": {"q": "bad"}}]}
+            "steps": [{"tool": "contacts", "args": {"q": "bad"}}]}
     attempts: list[str] = []
 
     async def fake_run(tool, args, ctx, timeout=None):
@@ -4337,7 +4344,7 @@ def _golden_plan_bounded_replan() -> str:
 
     async def fake_repair(step, obs, deadline):
         q = "retry1" if len(attempts) == 1 else "retry2"
-        return {"tool": "search_contact", "args": {"q": q}}
+        return {"tool": "contacts", "args": {"q": q}}
 
     with patch.object(reply_bot, "run_tool_structured", fake_run):
         obs = _run(reply_bot._run_plan(
@@ -4674,7 +4681,7 @@ def _golden_plan_parallel_waves() -> str:
 def _golden_plan_repair_once() -> str:
     """P2 黄金：工具失败后定向修复一次，不整轮重来、不无限重试。"""
     plan = {"need_tools": True, "goal": "g", "steps": [
-        {"tool": "search_contact", "args": {"dept": "我们部门"}, "purpose": "查岗位"}]}
+        {"tool": "contacts", "args": {"scope": "search", "dept": "我们部门"}, "purpose": "查岗位"}]}
     calls: list[tuple] = []
     repairs: list[int] = []
 
@@ -4686,8 +4693,9 @@ def _golden_plan_repair_once() -> str:
 
     async def fake_repair(step, obs, deadline):
         repairs.append(1)
-        return {"tool": "search_contact",
-                "args": {"dept": "创通易购-数据信息中心"}, "purpose": "修正部门后重试"}
+        return {"tool": "contacts",
+                "args": {"scope": "search", "dept": "创通易购-数据信息中心"},
+                "purpose": "修正部门后重试"}
 
     with patch.object(reply_bot, "run_tool_structured", fake_run):
         obs = _run(reply_bot._run_plan(
@@ -5414,7 +5422,7 @@ def build_cases() -> list[Case]:
         C("plan_parallel_waves", "无依赖步骤必须一批并行执行",
           "parallel=2 obs=2", _golden_plan_parallel_waves, match="eq"),
         C("plan_repair_once", "工具失败后定向修复一次，不整轮重来",
-          "repairs=1 calls=[('search_contact', '我们部门'), ('search_contact', '创通易购-数据信息中心')] success=1",
+          "repairs=1 calls=[('contacts', '我们部门'), ('contacts', '创通易购-数据信息中心')] success=1",
           _golden_plan_repair_once, match="eq"),
         C("multi_task_subtasks_filled", "模型漏给 subtasks 时按原文补出两个诉求",
           "n=2", _golden_multi_task_subtasks_filled, match="eq"),
@@ -5738,7 +5746,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=7626 compact=True sparse_schema=True no_ignored=True "
+          "chars=7724 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

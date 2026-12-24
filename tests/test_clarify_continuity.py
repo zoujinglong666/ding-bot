@@ -67,7 +67,7 @@ class TestOpenSemanticsToolVisibility(unittest.TestCase):
                  "source": "llm"}
         tools = reply_bot._intent_prompt_tools(prior, ORIGINAL)
         allowed = reply_bot._intent_allowed_tools(prior, False, ORIGINAL)
-        self.assertIn("search_contact", tools)
+        self.assertIn("contacts", tools)
         self.assertEqual(tools, allowed)
         # 写操作/owner 工具仍不得进入意图 prompt
         self.assertFalse(tools & reply_bot.WRITE_TOOLS)

@@ -42,8 +42,6 @@ _INITIALIZED: set[str] = set()
 SPEAK = "speak"
 DEFER = "defer"
 SUPPRESS = "suppress"
-ACTIONS = frozenset({SPEAK, DEFER, SUPPRESS})
-
 # 场景分类（成本模型的输入）
 SC_DIRECT = "direct"      # 被直接点名/问/骂/回应
 SC_ABOUT = "about"        # 第三人称平静谈论
@@ -483,16 +481,6 @@ def _parse_verdict(text: Any) -> tuple[float, float, str, dict[str, float] | Non
             if key in ("valence", "arousal", "tension", "curiosity", "grudge", "affection"):
                 affect[key] = max(-0.3, min(0.3, number))
     return probability, uncertainty, reason, (affect or None)
-
-
-def _parse_llm(text: Any) -> tuple[str, str, dict[str, float] | None]:
-    """兼容旧接口：从模型输出提取 speak/理由/情绪增量。
-
-    保留此函数供旧调用方与测试使用；新决策走 _parse_verdict。
-    """
-    probability, uncertainty, reason, affect = _parse_verdict(text)
-    action = SPEAK if probability >= 0.5 else SUPPRESS
-    return action, reason, affect
 
 
 def _combine_probabilities(q1: float, u1: float, q2: float, u2: float) -> float:

@@ -41,10 +41,6 @@ def model_name() -> str:
     return str(os.getenv("LANGCHAIN_MODEL") or os.getenv("LLM_MODEL") or DEFAULT_MODEL)
 
 
-def shadow_mode() -> bool:
-    return _flag("LANGCHAIN_SHADOW")
-
-
 def tracing_enabled() -> bool:
     return _flag("LANGCHAIN_TRACING")
 

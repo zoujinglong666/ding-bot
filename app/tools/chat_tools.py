@@ -501,63 +501,6 @@ async def resolve_full_cid(cid: str) -> str:
     return cid
 
 
-def build_clarify_card(surface_id: str, question: str, options: list[str]) -> str:
-    """构造 A2UI 澄清卡片：question_id 放进每个按钮 event.context，回调原样带回"""
-    components = [
-        {"id": "root", "component": "Column",
-         "children": ["q_title", "q_hint"] + [f"btn{i}" for i in range(len(options))]},
-        {"id": "q_title", "component": "Text", "text": question},
-        {"id": "q_hint", "component": "Text", "text": "点选后我会继续处理～"},
-    ]
-    for i, opt in enumerate(options):
-        components.append({"id": f"btn{i}", "component": "Button",
-                           "action": {"event": {"name": "clarify_choice",
-                                                "context": {"option_index": str(i),
-                                                            "option_text": opt}}},
-                           "child": f"btn{i}_t"})
-        components.append({"id": f"btn{i}_t", "component": "Text", "text": opt})
-    msgs = [
-        {"version": "v1.0", "createSurface": {"surfaceId": surface_id,
-                                              "catalogId": "https://dingtalk.com/card/a2ui/catalogs/public/catalog.json"}},
-        {"version": "v1.0", "updateDataModel": {"surfaceId": surface_id, "path": "/", "value": {}}},
-        {"version": "v1.0", "updateComponents": {"surfaceId": surface_id, "components": components}},
-    ]
-    # dws --a2ui-messages 要求 JSON 字符串数组：每个元素是一条序列化消息
-    return json.dumps([json.dumps(m, ensure_ascii=False, separators=(",", ":")) for m in msgs],
-                      ensure_ascii=False, separators=(",", ":"))
-
-
-async def send_clarify_card(chat_id: str, question: str, options: list[str]) -> str:
-    """发送 A2UI 澄清卡片到群（user 身份），返回 bizId；失败返回空串"""
-    full = await resolve_full_cid(chat_id)
-    surface = f"clarify-{int(time.time() * 1000)}"
-    payload = build_clarify_card(surface, question, options)
-    raw = await run_dws(["chat", "+messages-send", "--as", "user", "--group", full,
-                         "--a2ui-messages", payload, "--card-summary", question,
-                         "--yes", "--format", "json"], timeout=30)
-    try:
-        d = json.loads(raw.strip())
-        if d.get("ok"):
-            biz = ((d.get("result") or {}).get("result") or {}).get("bizId") or ""
-            if biz:
-                print(f"[CLARIFY] 卡片已发送 bizId={biz[:48]}")
-                return biz
-    except (json.JSONDecodeError, AttributeError):
-        pass
-    print(f"[CLARIFY] 卡片发送失败: {raw[:150]}")
-    return ""
-
-
-def _card_actor_ok(operator: str, asker: str) -> bool:
-    """卡片点选身份校验：身份缺失或两侧 ID 空间不同（uid vs openDingTalkId）时放行并记录"""
-    operator, asker = str(operator or "").strip(), str(asker or "").strip()
-    if not operator or not asker:
-        return True
-    if operator == asker:
-        return True
-    return operator.isdigit() != asker.isdigit()
-
-
 def _card_option_from_ctx(ctx: dict, options: list[str]) -> str:
     """从回调上下文里取出用户选中的选项文本（兼容按钮 action 与 questions/answers 两种形态）"""
     if not isinstance(ctx, dict):
@@ -682,14 +625,6 @@ async def _day_messages(full: str, day: str) -> tuple[list[dict], bool]:
     if complete is None:
         complete = not data.get("hasMore")
     return [m for m in msgs if isinstance(m, dict)], bool(complete)
-
-
-def _is_single_topic(question: str) -> bool:
-    """是否单一问题：多诉求（还有/另外/以及…）交给复合指令与规划器，避免被单点处理器截胡"""
-    q = question or ""
-    if re.search(r"(另外|以及|还有|同时|顺便|并且|；|;)", q):
-        return False
-    return len(re.findall(r"[，,]", q)) <= 1
 
 
 def _is_redpacket_msg(m: dict) -> bool:

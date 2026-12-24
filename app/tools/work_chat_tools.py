@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -135,11 +134,6 @@ def _msg_id(msg: dict) -> str:
 
 def _msg_ts(msg: dict) -> str:
     return str(_pick(msg, "createdAt", "createTime", "sendTime", "time", "ts") or "")[:19]
-
-
-def _truncate(text: str, limit: int = 300) -> str:
-    text = re.sub(r"\s+", " ", str(text or "")).strip()
-    return text[:limit]
 
 
 def _parse_ts(value: str) -> datetime | None:

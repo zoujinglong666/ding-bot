@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.agent_core.capabilities import resolve_capability
 from app.agent_core.intent_exemplars import _best_per_intent
 from app.agent_core.intent_layer import has_external_scope, _question_explicit_scope
 from app.tools.tool_evidence import chat_evidence_need
@@ -108,8 +109,11 @@ def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionV
         return AdmissionVerdict(DEFER, "vector_not_accepted")
 
     q = str(question or "").strip()
-    evidence: dict = {"intent": vr.get("intent"), "score": vr.get("score"),
-                      "margin": vr.get("margin"),
+    # 向量召回的标签统一按能力口径归一：tag 仅留作观测，判定走已登记能力。
+    cap = resolve_capability(vr.get("intent") or "")
+    vr_cap = {**vr, "intent": cap or vr.get("intent")} if cap else vr
+    evidence: dict = {"intent": vr.get("intent"), "capability": cap,
+                      "score": vr.get("score"), "margin": vr.get("margin"),
                       "matched_example": vr.get("matched_example")}
 
     # 不能只靠向量相似度：内容型问题（总结/画像/按发言创作/查原话）需要模型
@@ -136,12 +140,12 @@ def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionV
                                  "min_margin": MIN_ADMIT_MARGIN}
         return AdmissionVerdict(DEFER, LOW_CONFIDENCE_REASON, evidence)
 
-    conflicts, detail = _scope_conflict(q, vr)
+    conflicts, detail = _scope_conflict(q, vr_cap)
     evidence["scope"] = detail
     if conflicts:
         return AdmissionVerdict(DEFER, "scope_conflict", evidence)
 
-    conflicts, detail = _mode_conflict(q, vr)
+    conflicts, detail = _mode_conflict(q, vr_cap)
     evidence["modes"] = detail
     if conflicts:
         return AdmissionVerdict(DEFER, "action_mode_conflict", evidence)

@@ -435,3 +435,34 @@ python -X utf8 evals/prompt_baseline.py --check        # 提示词基线一致�
 > `send_clarify_card`/`route_clarify_flow`、漏 import `detect_casual_mode`、把
 > `_jenkins_no_false_queue_timeout` 写坏），已整份回滚后重新实现；回滚后基线 241 例全绿。
 
+---
+
+## §8 2026-12-24 续：200 字符核心 + 代码派生契约（影子验收，暂不切）
+
+目标：把工具选择与参数交给 `TOOL_REGISTRY`、结构化字段交给 `OUTPUT_FIELDS`、
+能力路由归一到 `CAPABILITIES`，32 tag / 195 示例退为观测与向量召回素材；
+模型分不出的消歧继续留在 `fast_path_guards` / `chat_evidence_need`。
+
+落地：`app/agent_core/compact_prompt.py`（`CORE_PROMPT` **99 字符** +
+`build_tool_catalog` / `build_capability_index` / `build_output_schema` +
+`validate_tool_decision` + `capability_from_tool_call`）、
+`capabilities.resolve_route` 单条路由契约、`intent_admission` 能力口径归一、
+`COMPACT_INTENT_PROMPT=0` 影子开关、验收 `--compact` 变体；
+黄金 `tests/test_compact_capability.py`。
+
+真实模型影子对照（`evals/capability_cutover_eval.py --kinds labeled --limit 40 --compact`，32 条标注样本）：
+
+| 指标 | A 版（7676 字符双写） | C 版（99 字符核心 + 3358 字符派生契约） |
+|---|---|---|
+| 能力有效率 | 0.781（并发下模型超时拖低） | **1.000** |
+| 两版路由一致率 | — | 0.531 |
+| 标注准确率 | 0.781 | 0.719（**-6.25pp**） |
+
+**结论：暂不切。** 99 字符核心 + 代码派生契约让能力有效率到 100%、总提示词缩 56%，
+但「能力 → 工具集合」无法区分**共享同一工具集的细粒度能力**
+（role_members / dept_members / executives 都是 `search_contact + list_group_members`；
+leader / relationship / person_profile / contact_info 同理），因而 6 类典型混淆。
+下一步方向：让模型直接输出 `tool + params`，由 `capability_from_tool_call` 从结构化
+参数确定性派生能力（已落地纯函数与黄金用例），再跑同等影子验收；在此之前生产保持
+`COMPACT_INTENT_PROMPT=0`，I1–I6 与现有双写能力通道不变。
+

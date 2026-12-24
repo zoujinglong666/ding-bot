@@ -14,21 +14,10 @@ import re
 
 from app.agent_core.spec import TaskSpec
 
-_MODEL_FACT_INTENTS = {
-    "person_profile", "role_members", "dept_members", "executives",
-    "leader", "relationship", "self_attribute", "contact_info",
-}
-
-
 def _model_disagrees(ctx: dict, allowed_intents: set[str]) -> bool:
     """模型意图可用时语义优先；正则只作为候选/兜底，不覆盖模型结论。"""
     semantic = ctx.get("semantic")
     return bool(semantic and semantic.is_model and semantic.intent not in allowed_intents)
-
-
-def _model_says_person_fact(ctx: dict) -> bool:
-    semantic = ctx.get("semantic")
-    return bool(semantic and semantic.is_model and semantic.intent in _MODEL_FACT_INTENTS)
 
 
 class Policy:
@@ -53,6 +42,17 @@ class RoleplayComparePolicy(Policy):
         if _model_disagrees(ctx, {"chitchat", "general"}):
             return None
         ask = self.deps._ask_text(question) or ""
+        semantic = ctx.get("semantic")
+        # 唯一门禁：只信模型结构化信号（取证计划 / content_need / 置信度），
+        # 不用语义相似度兜底去猜「是不是角色扮演」；模型给了取证需求或置信不足时
+        # 一律交回证据链路，roleplay 只允许纯虚构类比（2026-12-23 两起编造事故）。
+        if semantic is not None and semantic.is_model:
+            if getattr(semantic, "plan", None) or semantic.confidence < 0.8:
+                return None
+            slots = getattr(semantic, "slots", {}) or {}
+            if str(slots.get("content_need") or "").strip().lower() in (
+                    "summary", "transcript", "creative"):
+                return None
         if not self.deps._ROLEPLAY_COMPARE_RE.search(ask):
             return None
         return TaskSpec(
@@ -186,7 +186,7 @@ class ChatRankPolicy(Policy):
                 intent="chat_ranking", question=question,
                 object_ref={"type": "chat", "hint": hint},
                 constraints={"sampled_only": True},
-                evidence_required=["list_group_members", "search_chat"],
+                evidence_required=["contacts", "search_chat"],
                 completion_condition="标注抽样范围，排除群成员",
                 forbidden_actions=["full_corpus_claim"],
             )
@@ -195,7 +195,7 @@ class ChatRankPolicy(Policy):
         return TaskSpec(
             intent="chat_ranking", question=question,
             constraints={"sampled_only": True},
-            evidence_required=["list_group_members", "search_chat"],
+            evidence_required=["contacts", "search_chat"],
             completion_condition="标注抽样范围，排除群成员",
             forbidden_actions=["full_corpus_claim"],
         )

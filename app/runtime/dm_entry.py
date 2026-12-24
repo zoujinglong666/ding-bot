@@ -58,10 +58,6 @@ def strip_command(text: str) -> str | None:
     return None
 
 
-def is_command(text: str) -> bool:
-    return strip_command(text) is not None
-
-
 def register(chat_id: str, open_id: str) -> None:
     """登记一个可执行命令的私聊会话（自聊会话由启动时解析得到）。"""
     cid = str(chat_id or "").strip()

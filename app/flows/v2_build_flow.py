@@ -113,16 +113,6 @@ def receipt_ok(receipt: str) -> bool:
     return False
 
 
-def _sanitize_group_reply(reply: str, snippets: list[str]) -> str:
-    """兜底：日志片段绝不出现在群里。"""
-    out = str(reply or "")
-    for snippet in snippets:
-        key = (snippet or "")[:40]
-        if key and key in out:
-            out = out.replace(key, "（日志片段略）")
-    return out
-
-
 def _fingerprint(chat_id: str, recipient: str, number: str, purpose: str) -> str:
     raw = f"{chat_id}|send_dm|{recipient}|{number}|{purpose}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
@@ -402,52 +392,3 @@ def default_read_providers() -> dict:
             "commits_for_build": commits_for_build}
 
 
-def make_recorded_providers(fixture: dict, now: datetime | None = None,
-                            dm_calls: list[dict] | None = None) -> dict:
-    """离线回放：工具响应全部来自记录，构建时间按团队时区相对生成。"""
-    tz = ZoneInfo(os.getenv("TEAM_TIMEZONE", "Asia/Shanghai"))
-    base = (now or datetime.now(tz)).astimezone(tz)
-
-    def relative_ts(days_ago: int, hour: int) -> int:
-        day = datetime(base.year, base.month, base.day, tzinfo=tz) - timedelta(days=days_ago)
-        return int(day.replace(hour=hour, minute=0, second=0).timestamp() * 1000)
-
-    builds = []
-    for item in fixture.get("builds") or []:
-        builds.append({
-            "number": str(item.get("number") or ""),
-            "result": str(item.get("result") or "FAILURE"),
-            "timestamp": relative_ts(int(item.get("days_ago", 1)), int(item.get("hour", 12))),
-            "url": str(item.get("url") or ""),
-        })
-    logs = fixture.get("logs") or {}
-    commits = fixture.get("commits") or {}
-
-    async def list_builds(since_ms: int, until_ms: int) -> list[dict]:
-        return [b for b in builds if since_ms <= b["timestamp"] <= until_ms]
-
-    async def read_log(number: str) -> str | None:
-        value = logs.get(str(number))
-        return None if value is None else str(value)
-
-    async def commits_for_build(number: str, timestamp_ms: int | None) -> list[dict]:
-        value = commits.get(str(number)) or []
-        return value if isinstance(value, list) else []
-
-    async def send_dm(args: dict) -> str:
-        if dm_calls is not None:
-            dm_calls.append(dict(args))
-        receipt = fixture.get("dm_receipt", "已私聊发送成功")
-        if receipt == "__TIMEOUT__":
-            raise TimeoutError()
-        return str(receipt)
-
-    return {
-        "list_builds": list_builds,
-        "read_log": read_log,
-        "commits_for_build": commits_for_build,
-        "send_dm": send_dm,
-        "recipient": lambda _user_id, name: name or "我",
-        # 离线回放固定基准时刻，避免「昨天」窗口随真实系统日期漂移。
-        "_now": base,
-    }

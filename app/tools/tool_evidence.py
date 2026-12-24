@@ -107,24 +107,37 @@ def _tool_failed(obs: str) -> bool:
 # ---------- P0-1 工具结果结构化：{ok, tool, subject, source, fields, raw} ----------
 TOOL_SOURCES = {
     "search_drive": "钉盘文档", "read_doc": "钉钉文档", "search_chat": "本群消息",
-    "search_contact": "钉钉通讯录", "user_detail": "钉钉通讯录",
-    "search_calendar": "钉钉日历", "search_minutes": "AI 听记", "read_minutes": "AI 听记",
-    "read_sheet": "钉钉在线表格", "set_reminder": "定时提醒",
+    "contacts": "钉钉通讯录",
+    "search_calendar": "钉钉日历", "minutes": "AI 听记",
+    "set_reminder": "定时提醒", "reminders": "定时提醒",
     "search_web": "联网搜索", "send_dm": "私聊发送", "trigger_build": "Jenkins",
     "jenkins_log": "Jenkins 日志",
     "gitlab_tree": "GitLab 仓库目录", "gitlab_read_file": "GitLab 源码文件",
     "gitlab_search_code": "GitLab 代码搜索",
     "memory_save": "长期记忆", "memory_search": "长期记忆",
     "create_calendar_event": "钉钉日历", "send_group_message": "本群发送",
-    "mention_all": "本群艾特", "read_message_thread": "本群消息", "create_todo": "钉钉待办",
-    "list_group_members": "本群成员",
+    "create_todo": "钉钉待办",
     "list_approvals": "钉钉审批", "approval_detail": "钉钉审批",
     "handle_approval": "钉钉审批", "submit_leave": "钉钉审批",
     "run_calculation": "本地代码计算",
     "agent_reach": "外部平台（Agent Reach）",
     "mcp": "外部 MCP 服务",
 }
-_PERSON_TOOLS = {"user_detail", "search_contact"}
+_PERSON_TOOLS = {"contacts"}
+_CONTACT_TOOLS = {"contacts"}
+
+
+def _contacts_scope(args: dict) -> str:
+    """通讯录工具本次的子范围：profile / search / group（与 reply_bot._tool_contacts 同口径）。"""
+    a = args or {}
+    scope = str(a.get("scope") or "").strip().lower()
+    if scope in ("profile", "search", "group"):
+        return scope
+    if str(a.get("user_id") or "").strip():
+        return "profile"
+    if any(str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender")):
+        return "search"
+    return "profile"  # 无参数 = 查本人
 _KV_LINE_RE = re.compile(
     r"^\s*[-*]?\s*([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_/]{0,11})\s*[:：]\s*(.+?)\s*$")
 _PIPE_KV_RE = re.compile(
@@ -162,19 +175,26 @@ def _parse_kv_fields(text: str) -> dict:
 
 def _tool_subject(name: str, args: dict) -> str:
     """本次工具查询的主体：人员工具优先用姓名，其他工具用核心查询参数"""
-    if name == "user_detail":
-        v = str(args.get("name") or "").strip()
-        if v:
-            return v
-        uid = str(args.get("user_id") or "").strip()
-        return f"userId={uid}" if uid else "本人（当前提问者）"
-    if name == "search_contact":
-        n = str(args.get("name") or "").strip()
-        d = str(args.get("dept") or "").strip()
+    if name in _CONTACT_TOOLS:
+        scope = _contacts_scope(args)
+        if scope == "group":
+            return "本群成员"
+        if scope == "profile":
+            v = str((args or {}).get("name") or "").strip()
+            if v:
+                return v
+            uid = str((args or {}).get("user_id") or "").strip()
+            return f"userId={uid}" if uid else "本人（当前提问者）"
+        a = args or {}
+        n = str(a.get("name") or "").strip()
+        d = str(a.get("dept") or "").strip()
+        r = str(a.get("role") or "").strip()
         if n:
             return f"人员：{n}"
         if d:
             return f"部门：{d}"
+        if r:
+            return f"岗位：{r}"
         return ""
     for k in ("query", "keyword", "path", "search", "date", "node", "id", "task",
               "text", "title", "instance_id", "leave_type"):
@@ -196,10 +216,12 @@ def _structured_obs(name: str, args: dict, text: str, ok: bool = True) -> dict:
             subject = f"构建 #{m.group(1)}"
     elif name == "trigger_build" and "已触发 Jenkins 构建" in (text or ""):
         fields.setdefault("构建", "已触发")
+    profile_scope = name in _CONTACT_TOOLS and _contacts_scope(args or {}) == "profile"
     return {
         "ok": bool(ok),
         "tool": name,
         "subject": subject,
+        "profile_scope": profile_scope,
         "source": TOOL_SOURCES.get(name, "钉钉"),
         "fields": fields,
         "raw": text or "",
@@ -217,12 +239,13 @@ def _render_structured_obs(s: dict) -> str:
         f"来源: {s.get('source') or '钉钉'}",
         f"状态: {'成功' if s.get('ok') else '失败'}",
     ]
-    if tool in _PERSON_TOOLS and subject:
+    profile_scope = bool(s.get("profile_scope"))
+    if tool in _PERSON_TOOLS and subject and (tool != "contacts" or profile_scope):
         lines.append(f"作用域: 以下字段只描述「{subject}」，与提问者及其他人员无关")
     lines.append("字段:")
     fields = s.get("fields") or {}
     if fields:
-        scope = f"（仅指 {subject}）" if tool == "user_detail" and subject else ""
+        scope = f"（仅指 {subject}）" if profile_scope and subject else ""
         for k, v in fields.items():
             if isinstance(v, list):
                 v = "；".join(str(x) for x in v)
@@ -443,7 +466,7 @@ class ChatEvidenceNeed:
     reason: str = ""
 
 
-_CHAT_EVIDENCE_TOOLS = {"search_chat", "read_message_thread"}
+_CHAT_EVIDENCE_TOOLS = {"search_chat"}
 _TARGET_SLOT_KEYS = ("target_name", "target_ref", "person", "target")
 _CONTENT_NEED_TO_MODE = {
     "count": ("count", "model:count"),

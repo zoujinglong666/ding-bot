@@ -32,6 +32,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -125,11 +126,11 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "calendar",
-            {"search_calendar", "create_calendar_event", "search_contact"},
+            {"search_calendar", "create_calendar_event", "contacts"},
         ),
         _cap(
             "chitchat",
-            {"memory_search"},
+            {"memory_search", "search_chat"},
             risk=RISK_LOW,
             priority=True,
             allowed_modes=frozenset({"answer", "execute"}),
@@ -141,20 +142,20 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "contact_info",
-            {"search_contact", "user_detail", "list_group_members"},
+            {"contacts"},
             route="CONTACT",
             coverage_enforced=True,
         ),
         _cap(
             "dept_members",
-            {"search_contact", "list_group_members"},
+            {"contacts"},
             route="DEPT",
             coverage_enforced=True,
             fast_answer=True,
         ),
         _cap(
             "document_qa",
-            {"search_drive", "read_doc", "read_sheet", "search_web", "memory_search",
+            {"search_drive", "read_doc", "search_web", "memory_search",
              "agent_reach", "mcp"},
             route="DOC",
             coverage_enforced=True,
@@ -171,28 +172,28 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "executives",
-            {"search_contact", "user_detail", "list_group_members"},
+            {"contacts"},
             route="EXEC",
             coverage_enforced=True,
             fast_paths=("top_leader",),
         ),
         _cap(
             "general",
-            {"memory_search", "search_web", "search_chat", "read_message_thread",
+            {"memory_search", "search_web", "search_chat",
              "search_drive", "agent_reach"},
             fast_paths=("product_link", "group_owner", "pipeline_log", "pipeline_status",
                         "build", "top_leader"),
         ),
         _cap(
             "group_members",
-            {"list_group_members"},
+            {"contacts"},
             route="GROUP-MEMBERS",
             fast_answer=True,
             fast_paths=("group_owner",),
         ),
         _cap(
             "group_owner",
-            {"list_group_members"},
+            {"contacts"},
             fast_answer=True,
         ),
         _cap("image_batch"),
@@ -200,13 +201,13 @@ CAPABILITIES: dict[str, Capability] = {
         _cap(
             "knowledge",
             {"memory_search", "search_drive", "read_doc", "search_web", "search_chat",
-             "read_message_thread", "search_minutes", "gitlab_search_code",
+             "minutes", "gitlab_search_code",
              "gitlab_tree", "gitlab_read_file", "agent_reach", "mcp"},
             fast_paths=("product_link", "group_owner"),
         ),
         _cap(
             "leader",
-            {"user_detail", "search_contact", "list_group_members"},
+            {"contacts"},
             route="LEADER",
             fast_paths=("top_leader",),
         ),
@@ -229,13 +230,13 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "minutes",
-            {"search_minutes", "read_minutes"},
+            {"minutes"},
         ),
         _cap("multi_task"),
         _cap(
             "person_profile",
-            {"search_contact", "user_detail", "list_group_members", "search_chat",
-             "read_message_thread", "memory_search"},
+            {"contacts", "search_chat",
+             "memory_search"},
             route="PROFILE",
             risk=RISK_LOW,
             required_slots=("target_ref",),
@@ -251,19 +252,19 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "relationship",
-            {"user_detail", "search_contact", "list_group_members"},
+            {"contacts"},
             route="RELATION",
         ),
         _cap(
             "role_members",
-            {"search_contact", "list_group_members"},
+            {"contacts"},
             route="ROLE",
             coverage_enforced=True,
             fast_paths=("group_owner",),
         ),
         _cap(
             "self_attribute",
-            {"user_detail", "search_contact"},
+            {"contacts"},
             route="SELF",
             fast_answer=True,
         ),
@@ -273,12 +274,12 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "top_leader",
-            {"search_contact", "user_detail"},
+            {"contacts"},
             fast_answer=True,
         ),
         _cap(
             "unspoken",
-            {"search_chat", "list_group_members"},
+            {"search_chat", "contacts"},
             fast_paths=("unspoken",),
         ),
         _cap(
@@ -287,7 +288,7 @@ CAPABILITIES: dict[str, Capability] = {
         ),
         _cap(
             "whole_org",
-            {"search_contact", "list_group_members"},
+            {"contacts"},
             fast_answer=True,
             fast_paths=("whole_org",),
         ),
@@ -356,6 +357,52 @@ def safety_critical(name: str) -> bool:
     """该能力的必填槽位是否由工程强制校验（确定性层唯一裁决点）。"""
     cap = CAPABILITIES.get(str(name or ""))
     return bool(cap and cap.safety_critical)
+
+
+@dataclass(frozen=True)
+class CapabilityRoute:
+    """单条决策的路由契约：能力/工具/handler/覆盖/快路径/风险一处取齐。"""
+    capability: str
+    tools: frozenset[str] = frozenset()
+    route: str = ""
+    handler: str = ""
+    coverage_enforced: bool = False
+    fast_paths: tuple[str, ...] = ()
+    fast_answer: bool = False
+    safety_critical: bool = False
+    intent_raw: str = ""
+
+    @property
+    def valid(self) -> bool:
+        return bool(self.capability)
+
+
+def resolve_route(decision: dict | None,
+                  capabilities: Mapping[str, Capability] = CAPABILITIES) -> CapabilityRoute:
+    """从意图/能力决策唯一解析出路由契约（能力优先，tag 退为观测）。
+
+    capability 已登记 → 以能力为准；未登记 → 无效路由（不按 tag 猜一个能力）。
+    INTENT_ROUTES / INTENT_TOOLS / ENFORCEABLE_INTENTS / _FAST_PATH_INTENTS
+    都是这张契约在启动期的批量派生视图；运行时需要单条路由只读这里。
+    """
+    data = decision if isinstance(decision, dict) else {}
+    cap_name = resolve_capability(data.get("capability") or "")
+    if not cap_name and ROUTE_ALIASES.get(str(data.get("intent") or "")) in capabilities:
+        cap_name = ROUTE_ALIASES[str(data.get("intent"))]
+    cap = capabilities.get(cap_name)
+    if cap is None:
+        return CapabilityRoute(capability="")
+    return CapabilityRoute(
+        capability=cap_name,
+        tools=cap.tools,
+        route=cap.route,
+        handler=cap.handler if cap.route else "",
+        coverage_enforced=cap.coverage_enforced,
+        fast_paths=cap.fast_paths,
+        fast_answer=cap.fast_answer,
+        safety_critical=cap.safety_critical,
+        intent_raw=str(data.get("intent_raw") or data.get("intent") or ""),
+    )
 
 
 def definitions_view() -> dict[str, dict[str, Any]]:

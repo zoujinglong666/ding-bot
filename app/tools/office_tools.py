@@ -142,7 +142,7 @@ async def _tool_search_minutes(args: dict, ctx: dict) -> str:
         mid = _pick(it, "taskUuid", "taskId", "id")
         ts = str(_pick(it, "startTime", "createTime", "meetingStart", "gmtCreate"))[:19]
         lines.append(f"- {ts} {title}" + (f"（id: {mid}）" if mid else ""))
-    tip = "找到以下会议纪要（可用 read_minutes 按 id 读取摘要与行动项）：\n"
+    tip = "找到以下会议纪要（可用 minutes 传 id 读取摘要与行动项）：\n"
     return tip + "\n".join(lines)
 
 

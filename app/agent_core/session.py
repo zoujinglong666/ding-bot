@@ -109,10 +109,6 @@ def set_pending_task(chat_id: str, actor: str, task: str,
     state.updated_at = float(now) if now is not None else time.time()
 
 
-def clear_pending_task(chat_id: str, actor: str) -> None:
-    get_session(chat_id, actor).pending_task = ""
-
-
 def render_context(chat_id: str, actor: str, limit: int = 6,
                    now: float | None = None) -> str:
     """把会话状态渲染成给 LLM 的上下文文本（三层共用同一口径）。"""

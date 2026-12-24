@@ -156,7 +156,7 @@ PERSONA_QUESTIONS = [
     "评价一下王五的做事风格",
 ]
 _SOCIAL_QUESTIONS = ["吐槽一下陈潘", "调侃张三", "说说陈潘的可笑之处"]
-_CONTACT_TOOLS = {"search_contact", "user_detail"}
+_CONTACT_TOOLS = {"contacts"}
 
 
 @given(intent=st.sampled_from(ALLOWED), admin=st.booleans(),
@@ -188,7 +188,7 @@ def test_general_uses_same_permission_catalog():
     allowed = reply_bot._intent_allowed_tools(
         {"intent": "general", "confidence": 0.9}, False, "帮我看看这个方案")
     assert allowed == reply_bot._open_semantics_tools(False)
-    assert "search_contact" in allowed
+    assert "contacts" in allowed
     assert not (allowed & reply_bot.WRITE_TOOLS)
     assert not (allowed & reply_bot.OWNER_ONLY_TOOLS)
 

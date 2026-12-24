@@ -58,9 +58,9 @@ PLANNER_SYSTEM = (
     "只给自己记就用 create_todo{title}，不要用 set_reminder（那是循环提醒）\n"
     "- 用户要「把结果/文件发到群里」：用 send_group_message{text/markdown/file}；"
     "只是回答我自己的默认回复不需要它\n"
-    "- 用户说「上面那条/引用的消息/某人刚说的」且上下文里有 messageId：用 read_message_thread"
-    "{message_id} 精确读取；没有 messageId 时用 read_message_thread{keyword,limit} 取最近几条\n"
-    "- 用户问「群里有谁/这是什么群/谁没发言/谁在潜水」：先 list_group_members 拿全量成员，"
+    "- 用户说「上面那条/引用的消息/某人刚说的」且上下文里有 messageId：用 search_chat"
+    "{message_id} 精确读取；没有 messageId 时用 search_chat{keyword,days} 取最近消息\n"
+    "- 用户问「群里有谁/这是什么群/谁没发言/谁在潜水」：先 contacts{scope:group} 拿全量成员，"
     "再对照当天消息里的发送人做差集，禁止只凭几条消息样本就下结论\n"
     "- 用户问「我的待办审批/我要批的审批」：用 list_approvals（scope=pending）；"
     "「我发起的/我提交的」用 scope=submitted，「我处理过的」用 executed，「抄送我的」用 cc\n"
@@ -70,24 +70,27 @@ PLANNER_SYSTEM = (
     "第一次只返回方案（不提交）；用户确认后再用 confirm=1 提交；"
     "缺少职务代理人/入职日期时按工具提示向用户追问\n"
     "- 多步依赖：先搜索拿 nodeId/userId/id，再读取；参数可用 \"$1\"、\"$1.nodeId\"、\"$1.userId\" 引用上一步结果\n"
+    "- 涉及中文姓名/姓氏/拼音首字母时，姓氏一律指**中文姓名首字**（拼音首字母），不是英文名首字母；"
+    "用 contacts{scope:search,name:中文姓氏} 等通用工具逐项取证，必要时用 limit 取更多结果；"
+    "不得凭少量样本拼出完整 A–Z 表，查不到就如实标注\n"
     "- 「百家姓第N个姓氏的人员各查M个」：先确定第N个姓氏（百家姓依次赵/钱/孙/李…，不确定先用 search_web 查），"
-    "再用 search_contact{name:姓氏} 分别查人并从结果取前 M 个；姓氏是明确约束，不得解释成性别，"
+    "再用 contacts{scope:search,name:姓氏} 分别查人并从结果取前 M 个；姓氏是明确约束，不得解释成性别，"
     "也不得因为「不知道姓氏」就反问用户\n"
-    "- 查人/主管优先 user_detail；查文档/表格先 search_drive；查纪要先 search_minutes；查群消息用 search_chat\n"
+    "- 查人/主管优先 contacts{scope:profile}；查文档/表格先 search_drive；查纪要先用 minutes（传 id 读摘要/行动项）；查群消息用 search_chat\n"
     "- 问 example_repo 公共组件/指令/hook 用法（PlusTable、PlusPage、DataSelect、v-hasPermi、组件 props 等）："
     "必须用 gitlab_search_code 搜组件名/关键字定位文件，必要时 gitlab_tree 列目录，再用 gitlab_read_file "
     "读取 index.vue/index.ts 等源码；index.vue 很长时务必传 keyword（如 pageNo、pagination、columns）只抽命中片段，"
     "不要只读前 320 行；禁止用 search_web 或凭记忆编造 API，回答必须给出真实文件路径并注明基于 test 分支代码\n"
     "- 问「X是谁/什么职位/哪个部门/是不是老板」：先查 X 的档案再回答，不要当成「X的主管」问题；"
-    "普通成员只能用 search_contact 查他人公开信息\n"
+    "普通成员只能用 contacts{scope:search} 查他人公开信息\n"
     "- 用户要「分析/评价/看看某人的性格、画像、人设、沟通/做事风格」：这是基于本群聊天记录的行为观察，"
     "必须先用 search_chat{keyword:该人名, days:30} 拉取其在群里的发言，再根据原话总结并附证据；"
-    "禁止用 user_detail 的职位/部门/主管代替，也不要在没拿到发言时编造性格\n"
+    "禁止用 contacts{scope:profile} 的职位/部门/主管代替，也不要在没拿到发言时编造性格\n"
     "- 涉及两个及以上人名/关键词（如「我和陈潘的对话」）时，拆成多个 search_chat 步骤分别查，再统一总结\n"
     "- 查「最近/上一条/刚才」的群消息：search_chat 的 keyword 用对方姓名，days 用 1；普通最近记录 days=7\n"
-    "- 用户说「我/我的」时，user_detail 不传参数\n"
-    "- 工具清单已按权限过滤：普通成员只有 search_contact/search_chat/user_detail(仅本人)；"
-    "不要规划未列出的工具，也不要用 user_detail 查他人\n"
+    "- 用户说「我/我的」时，contacts{scope:profile} 不传参数\n"
+    "- 工具清单已按权限过滤：普通成员只有 contacts(scope=search/group，或 profile 仅本人)/search_chat；"
+    "不要规划未列出的工具，也不要用 contacts{scope:profile} 查他人\n"
     "- 用户说「发群里/发我/回复我」时，不需要额外的发送工具：你最终回答会自动发到当前群；"
     "找到文档后把真实链接写进回答，不要以「我先去检索」作为回答\n"
     "- 不要编造任何 ID；不确定的参数留空，让执行器根据上一步结果补\n"
@@ -96,8 +99,8 @@ PLANNER_SYSTEM = (
     "<examples>\n"
     '问：上周产品评审会的结论是什么？\n'
     '{"need_tools":true,"goal":"找纪要并阅读","steps":['
-    '{"tool":"search_minutes","args":{"query":"产品评审","days":7},"purpose":"定位纪要"},'
-    '{"tool":"read_minutes","args":{"id":"$1"},"purpose":"读取结论"}]}\n'
+    '{"tool":"minutes","args":{"query":"产品评审","days":7},"purpose":"定位纪要"},'
+    '{"tool":"minutes","args":{"id":"$1"},"purpose":"读取结论"}]}\n'
     '问：帮我看下 XX 需求文档的验收标准\n'
     '{"need_tools":true,"goal":"找文档并阅读","steps":['
     '{"tool":"search_drive","args":{"query":"XX 需求"},"purpose":"定位文档"},'
@@ -120,13 +123,12 @@ PLANNER_TOOL_HINTS = {
     # 渲染契约里的参数名）。这里只补契约 desc 讲不清的用法细节，不再重复写参数表；
     # search_calendar 的参数说明已全部收进契约 desc（date/days/time），此处不再留副本。
     "search_drive": '查钉盘/文档空间文件；参数 query（文件名关键词）',
-    "read_doc": '读在线文档正文；参数 node（nodeId）',
-    "search_chat": '查群消息；参数 keyword、days。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论',
-    "search_contact": '查人/部门成员/某职位的人；参数 name（姓名或单个姓氏）、dept、role、gender。只用于身份/组织信息，不用于性格/画像/行为评价',
-    "user_detail": '查档案/部门/职位/直属主管；参数 name 或 user_id；不传=提问者本人。只用于身份/组织信息，不用于性格/画像/群聊行为分析',
-    "search_minutes": '查会议纪要；参数 query、days',
-    "read_minutes": '读纪要摘要与行动项；参数 id',
-    "read_sheet": '读表格；参数 node、sheet（可选）',
+    "read_doc": '读在线文档或表格；参数 node（nodeId），表格可传 range',
+    "search_chat": '群消息统一入口；参数 keyword、days、message_id。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论；读单条消息/引用链传 message_id',
+    "contacts": '通讯录统一入口：scope=search 查人/部门成员/某职位（name 姓名或单个姓氏、dept、role、gender）；'
+                'scope=profile 查档案/部门/职位/直属主管（name 或 user_id；不传=提问者本人）；'
+                'scope=group 查本群是什么群 + 全量成员（人类/机器人分开）。只用于身份/组织信息，不用于性格/画像/群聊行为分析',
+    "minutes": '会议纪要；传 query、days 检索，传 id 读该纪要的摘要与行动项',
     "search_web": '联网搜索实时/外部信息；参数 query、days（可选）',
     "mcp": '调用外部 MCP 只读服务；参数 server、tool、args（JSON 字符串，如 args="{\\"city\\":\\"北京\\"}"）。'
            '定位/附近美食·咖啡·酒店·景点/路线/天气这类生活服务查询必须用 server=amap（高德实时 POI），'
@@ -148,8 +150,6 @@ PLANNER_TOOL_HINTS = {
     "send_dm": '给某同事发私聊消息；参数 name（收件人姓名或「群主」）、text（内容）；仅管理员',
     "create_calendar_event": '建日程/约会议；参数 title、start、end（ISO8601）、attendees（姓名逗号分隔）；仅管理员',
     "send_group_message": '往当前群发消息；参数 text 或 markdown（可选 file）；仅管理员',
-    "read_message_thread": '读某条消息+引用/回复链；参数 message_id（推荐）或 keyword、limit',
-    "list_group_members": '查本群是什么群 + 全量成员（人类/机器人分开）；无参数',
     "create_todo": '建待办；参数 title、due（ISO8601）、assignee（姓名，不传=给自己）；仅管理员',
     "list_approvals": '查审批；参数 scope（pending/submitted/executed/cc）、keyword、days；仅管理员',
     "approval_detail": '读审批详情与当前待办任务；参数 instance_id',

@@ -20,11 +20,17 @@ class SemanticDecision:
     object_ref: dict | None = None
     constraints: dict = field(default_factory=dict)
     rule_hits: list[str] = field(default_factory=list)
+    # 模型结构化信号原样透传：快路径策略必须消费 content_need / plan，
+    # 不能只看意图标签就抢答（2026-12-23 roleplay 劫持事实比较事故）。
+    slots: dict = field(default_factory=dict)
+    plan: list = field(default_factory=list)
 
     @classmethod
     def from_intent_result(cls, result: dict | None,
                            hits: list[str] | None = None) -> SemanticDecision:
         data = result or {}
+        slots = data.get("slots") if isinstance(data.get("slots"), dict) else {}
+        plan = data.get("plan") if isinstance(data.get("plan"), list) else []
         return cls(
             intent=str(data.get("intent") or "general"),
             confidence=float(data.get("confidence") or 0.0),
@@ -32,6 +38,8 @@ class SemanticDecision:
             object_ref=dict(data.get("object_ref") or {}) or None,
             constraints=dict(data.get("constraints") or {}),
             rule_hits=list(hits or []),
+            slots=dict(slots),
+            plan=list(plan),
         )
 
     @property

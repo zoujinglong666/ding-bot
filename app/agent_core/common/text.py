@@ -8,7 +8,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import re
 
 # 入站层把被引用的原文前置成一行：[引用@某人] 原文 / 【引用】原文。
@@ -34,16 +33,8 @@ def clean_sender(raw: str) -> str:
     return re.sub(r"[\r\n]+", " ", str(raw or "")).strip()[:40] or "群友"
 
 
-def normalize_ws(text: str) -> str:
-    return re.sub(r"\s+", " ", str(text or "")).strip()
-
-
 def short_id(value: str, size: int = 8) -> str:
     return str(value or "")[-size:]
-
-
-def sha256_prefix(text: str, size: int = 12) -> str:
-    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:size]
 
 
 # ── 「字段名: 值」断言行解析（唯一实现）────────────────────────────────────

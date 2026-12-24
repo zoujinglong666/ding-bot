@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import functools
-import os
 import time
 from pathlib import Path
 
@@ -119,5 +118,3 @@ def stop_all() -> None:
         _ACTIVE.pop().close()
 
 
-def recording_path_from_env() -> str:
-    return str(os.getenv("REPLAY_RECORD", "") or "").strip()

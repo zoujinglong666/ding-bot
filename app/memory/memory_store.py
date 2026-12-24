@@ -198,10 +198,6 @@ def _bigrams(text: str) -> set[str]:
 _CONFIDENCE_WEIGHT = mr._CONFIDENCE_WEIGHT
 
 
-def _confidence_weight(confidence: str) -> float:
-    return mr.confidence_weight(confidence)
-
-
 def _recency_score(ts: float, half_life_days: float = 30.0) -> float:
     """半衰期式近因：30 天前的记忆权重减半，避免旧记忆长期霸榜。"""
     return mr.recency_score(ts, half_life_days)

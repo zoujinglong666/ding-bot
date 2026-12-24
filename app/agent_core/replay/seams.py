@@ -54,10 +54,6 @@ SEAMS: tuple[Seam, ...] = (
 )
 
 
-def seams_of(kind: str) -> list[Seam]:
-    return [s for s in SEAMS if s.kind == kind]
-
-
 def validate_registry() -> None:
     """登记表自检：kind 必须都在 KINDS 里，否则说明有人绕过统一口径。"""
     unknown = sorted({s.kind for s in SEAMS} - set(KINDS))

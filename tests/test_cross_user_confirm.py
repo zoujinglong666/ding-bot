@@ -22,8 +22,8 @@ class CrossUserConfirmTest(unittest.TestCase):
     def test_other_user_confirm_names_initiator(self):
         """邹京龙挂起，赖福彬确认 → 提示发起人，不说「没有待确认」"""
         rec = pending_action.park(
-            "chatA", "邹京龙", "uid_zjl", "mention_all",
-            {"message": "新年快乐"}, "艾特全群")
+            "chatA", "邹京龙", "uid_zjl", "send_group_message",
+            {"mention_all": 1, "text": "新年快乐"}, "艾特全群")
         self.assertEqual(rec["status"], "parked")
         out = asyncio.run(reply_bot.maybe_handle_pending_action(
             "chatA", "赖福彬", "uid_lfb", "确认"))
@@ -40,8 +40,8 @@ class CrossUserConfirmTest(unittest.TestCase):
 
     def test_confirm_question_mentions_owner_only(self):
         rec = pending_action.park(
-            "chatC", "邹京龙", "uid_zjl", "mention_all",
-            {"message": "hi"}, "q")
+            "chatC", "邹京龙", "uid_zjl", "send_group_message",
+            {"mention_all": 1, "text": "hi"}, "q")
         self.assertIn("仅发起人本人确认生效", rec["question"])
 
 

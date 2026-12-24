@@ -66,9 +66,6 @@ _INTENT_SCOPE = {
 # 值统一为 frozenset：调用方只读，避免某处就地修改污染其它轮次。
 INTENT_TOOLS: dict[str, frozenset[str]] = tools_by_capability()
 
-# 兼容旧测试/调用方的内部名字；新代码只读 INTENT_TOOLS
-_INTENT_TOOLS = INTENT_TOOLS
-
 # 可由确定性快路径直答的能力：同样来自能力注册表（每个能力自己声明 fast_answer）。
 # unspoken 不在此列：它需要对真实消息解读（谁没发言/总结某人发言），
 # 用固定模板承接会掩盖 LLM 的意图误判；统一走 planner + 工具，由证据决定回答形态。

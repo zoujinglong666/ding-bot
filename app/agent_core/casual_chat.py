@@ -20,9 +20,7 @@ CASUAL_MODE_BANTER = "banter"
 CASUAL_MODE_PERSONA = "persona_observation"
 CASUAL_MODES = {CASUAL_MODE_SOCIAL, CASUAL_MODE_BANTER, CASUAL_MODE_PERSONA}
 
-# 兼容旧调用点的名字；内部已是语义判别，不再是正则词表。
-PERSONA_RE = SemanticPattern("casual", ("persona", "group_persona"), min_score=0.52)
-PERSONA_SOURCE_RE = SemanticPattern("casual", ("persona", "group_persona"), min_score=0.52)
+# 语义判别器（示例相似度，不是词表）：供意图规则与闲聊域共用。
 BANTER_RE = SemanticPattern("casual", ("banter",), min_score=0.52)
 SOCIAL_GREETING_RE = SemanticPattern("casual", ("social",), min_score=0.52,
                                      max_chars=16)
@@ -51,10 +49,6 @@ def detect_casual_mode(question: str, slots: dict | None = None) -> str:
     if result.label == "banter":
         return CASUAL_MODE_BANTER
     return CASUAL_MODE_SOCIAL
-
-
-def is_persona(question: str, slots: dict | None = None) -> bool:
-    return detect_casual_mode(question, slots) == CASUAL_MODE_PERSONA
 
 
 def persona_target(question: str, slots: dict | None = None) -> str:

@@ -2081,6 +2081,124 @@ P1 发送收敛的黄金录音，**同一份代码**回放却报出一片 `reque
 
 ---
 
+## 坑 28：两个 reply_bot 进程同时监听，同一问题回复两遍（2026-12-23）
+
+### 现象
+
+群里 @ 机器人问一次，收到两条不同措辞的答复（并伴随模型异常说明），例如 16:51:19 与
+16:51:21 对「什么东西越洗越脏？」各回一次；`console_logs` 里 `[EVT]` 成对出现（相隔 2–10ms），
+`journal_events` 中同一问题有两个 `turn.started` / `turn.answered`，但**每个 trace_id 只有一个
+`turn.answered`**。
+
+### 日志 → 根因
+
+`Get-CimInstance Win32_Process` 显示两个 `app.runtime.reply_bot`：PID 3940（16:04 启动，
+`health.json` 的 owner）与 PID 43336（16:15 由 `start.bat` 启动）。进程的
+`mark_seen(event_id)`、`mark_content_seen`、`mark_message_seen` 全部在内存里，
+跨不了进程；两个进程各自订阅钉钉事件流，于是同一条消息产生两个 turn、两次发送。
+不是 `compose` 单出口失效，也不是覆盖补答重发。
+
+### 修法（唯一归属点）
+
+`app/agent_core/single_instance.py::acquire_instance_lock`：进程启动阶段对
+`state_path("reply_bot.lock")` 取 OS 级独占文件锁，失败即以 `[SINGLE-INSTANCE]` 退出；
+`reply_bot.main()` 是唯一调用点，锁句柄存活到进程结束（强杀由系统释放）。
+清理重复实例后只保留一个进程。
+
+### 黄金用例
+
+`tests/test_single_instance.py::TestSingleInstance::test_only_one_process_holds_lock`
+（子进程持锁期间第二个进程必被拒，释放后可重新获取）。
+
+### 教训
+
+I1 单出口的前提不只是「一个 send 点」，还包括「只有一个消费者」。任何进程内去重
+（event_id / message_id / 内容窗口）都只在同一进程内成立；新增启动入口（start.bat、
+计划任务、手工重启）前必须先确认旧进程已退出，并由启动锁强制保证。
+
+---
+
+## 坑 29：roleplay 策略劫持事实比较问题，编造「速答侠 / 马文」（2026-12-24）
+
+### 现象
+
+- tcea7a4fa「分析一下哪家的机器人反应速度最快、回答得最好，**如实回答不要掺杂情感**」
+  → 意图模型 general 0.7 + `plan=1`，最终 `[REPLY][roleplay]` 答「马文 / T-800」。
+- t2e5bcd0d「**根据你今天一天的观察**，群里哪位机器人最亮眼」→ 意图模型 chitchat 0.85
+  + `slots.content_need=summary` + `scope=group`，最终 `[REPLY][roleplay]` 编造「速答侠刷屏」。
+- 同日 tce8b1a4e / t74183a7b「每个人送一首诗给他们」→ `action=mention_all`，
+  被挂起「确认艾特全群发送『送诗』」，逐人创作诉求落空。
+
+### 日志 → 根因
+
+`RoleplayComparePolicy.match` 用 `SemanticPattern("roleplay", min_score=0.55)` + 模型
+chitchat/general 放行即命中，且 `forbidden_actions=["person_fact_gate"]` 直接绕过证据门禁；
+`SemanticDecision` 没有透传 `slots`/`plan`，策略根本看不到模型的 `content_need` 与取证计划。
+另外提示词规则 9 要求 persona 查聊天记录，但 `capabilities.chitchat` 白名单只有
+`memory_search`，内容型问题落进 chitchat 后无 `search_chat` 可用。
+
+### 修法（唯一归属点）
+
+- `SemanticDecision.from_intent_result` 透传 `slots` / `plan`；
+  `RoleplayComparePolicy.match` 只信结构化信号：`plan` 非空、`confidence < 0.8` 或
+  `content_need ∈ {summary, transcript, creative}` 一律拒绝 roleplay（不用语义相似度猜）。
+- `capabilities.chitchat` 补 `search_chat`；`intent_admission` / `chat_evidence_need`
+  继续对内容型问题 defer，并补标注示例。
+- `_is_mention_all` 结构性拒绝 `content_need` 取证/创作槽位；提示词规则 18 同步区分
+  「艾特全群发固定消息」与「逐人创作」。
+- `confidence.calibrate` 对「声明 content_need 却无 plan」施加 mid 上限（仅观测）。
+- `INTENT_RETRY_BUDGET=2` 分阶段超时重试，`INTENT_WARM_MIN_QUIET` 让预热避开在线高峰。
+
+### 黄金用例
+
+`tests/test_intent_quality.py`（7 例，含两条真实 badcase 回放 + 纯虚构类比正向保护）。
+
+### 教训
+
+语义相似度可以做召回，不能做「要不要绕开事实门禁」的最终裁决。策略层必须消费模型
+给出的结构化取证信号（plan / content_need / confidence），否则「像角色扮演」会把
+「如实分析」变成编造；提示词规则与能力白名单也必须成对修改，否则规则指向一个
+模型根本拿不到的工具。
+
+---
+
+## 坑 30：「26 个字母姓氏的人」答成英文名首字母（2026-12-23 t19925ba1）
+
+### 现象
+
+「找出我们公司 26 个字母姓氏的人，按照顺序，每个首字母姓氏一个人」被答成
+`A=Alex（林厚镇）、C=Cecilia（李萍）、K=Kai（尹凯）`，其余 22 个字母「查不到」。
+
+### 日志 → 根因
+
+`[PLAN] goal=按26个英文字母顺序，每个首字母姓氏找出公司一名员工`，两次
+`search_contact` 调用第一次缺参、第二次 `主体=人员：A`，只从 Top8 截断结果里按**英文名**
+首字母挑人。`search_contact` 既按英文名子串匹配、又只返 8 人，天然无法回答「中文姓氏
+拼音首字母」；回答模型又在无逐字母证据的情况下补了一张 A–Z 表。
+
+### 修法（不封专用工具，改通用工具 + 统一语义口径）
+
+- `app/agent_core/common/names.py`：中文姓名/姓氏纯文本口径（中文姓名=首个中文片段，
+  姓氏=首字，拼音首字母走 pypinyin；英文名一律不参与）；展示名中文优先、英文名作括号补充。
+- 通用工具 `search_contact`（`app/tools/directory_tools.py`）：
+  - 展示名改为中文姓名优先（原来 `_pick(name, nick)` 先吐 `Alex(林厚镇)`，直接误导模型）；
+  - 增加通用 `limit` 参数（默认 8、上限 50，超过时明确「展示前 N 位」），不再只有硬编码 Top8；
+  - 新增 `TOOL_REGISTRY["search_contact"].params.limit`，与其它查询工具参数口径一致。
+- `PLANNER_SYSTEM` 改语义原则而非专用工具指令：中文姓氏指中文姓名首字（拼音首字母），
+  不得把英文名首字母当姓氏，也不得凭少量样本拼完整 A–Z 表。
+
+### 黄金用例
+
+`tests/test_contact_names.py`（中文姓名口径、展示名中文优先、通用 limit、确认未新增专用工具）。
+
+### 教训
+
+**不要为单个 badcase 封专用工具**——那会把「意图理解不够」包装成「多开一个后门」，
+工具越碎越显得不智能。正确路线：语义交给模型理解，工具保持通用简单，把导致误解的
+通用缺陷修掉（展示字段顺序、硬编码截断、口径缺失）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

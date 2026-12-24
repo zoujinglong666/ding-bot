@@ -22,9 +22,6 @@ W_RECENCY = 0.15
 LLM_TOP_N = 20
 LLM_TIMEOUT = 3.0
 # 重排后送进上下文的最大条数（原文保真，不做总结）
-DEFAULT_LIMIT = 30
-
-
 @dataclass(frozen=True)
 class RankedMessage:
     """一条带排序分数的群消息（纯内存结构，不落盘）。"""

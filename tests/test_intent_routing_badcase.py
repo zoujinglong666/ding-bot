@@ -87,7 +87,7 @@ class TestOpenSemanticsRouting(unittest.TestCase):
         self.assertIsNotNone(allowed)
         # 开放问题可能涉及聊天、文档、代码、通讯录，工具都应可见
         for name in ("search_chat", "search_drive", "gitlab_search_code",
-                     "user_detail", "read_message_thread"):
+                     "contacts", "read_doc"):
             self.assertIn(name, allowed)
         # 但写操作绝不能靠语义兜底放行
         for name in ("send_dm", "send_group_message", "trigger_build",
@@ -100,7 +100,7 @@ class TestOpenSemanticsRouting(unittest.TestCase):
         self.assertIsNotNone(allowed)
         self.assertIn("search_chat", allowed)
         # 非管理员不得拿到仅 owner 可用的个人数据/写操作工具
-        for name in ("search_drive", "search_minutes", "send_dm", "trigger_build"):
+        for name in ("search_drive", "minutes", "send_dm", "trigger_build"):
             self.assertNotIn(name, allowed)
 
     def test_social_expression_visibility_follows_permission(self) -> None:
@@ -155,7 +155,6 @@ class TestPersonaBadcase(unittest.TestCase):
             True, "分析一下陈潘的性格画像")
         self.assertIsNotNone(allowed)
         self.assertIn("search_chat", allowed)
-        self.assertIn("read_message_thread", allowed)
 
     def test_planner_prompt_routes_persona_to_chat(self) -> None:
         """开放语义交给规划器时，提示词要明确画像问题先查聊天记录。"""

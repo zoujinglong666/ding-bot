@@ -162,6 +162,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 覆盖兜底补答 | `app/agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
 | 模型异常策略 | 分类与话术：`app/agent_core/pipeline/degrade.py`（`decide_failure` / `error_text` / `failure_text`）；本轮状态：`reply_bot._note_model_error` / `_model_answer_failed` / `_with_model_error_notice` |
 | 文本发送（I1 唯一出口） | `app/agent_core/turn.py` `compose_turn`（polish/notice/send/record 编排）+ `say`；`reply_bot._send_turn_answer`（回合答复）/ `_say`（回合外通知，不写历史）只是注入包装；传输实现 `message_delivery.send_reply` |
+| 单实例启动锁（I1 入站前提） | `app/agent_core/single_instance.py` `acquire_instance_lock`：`reply_bot.main()` 唯一调用点，对 `state_path("reply_bot.lock")` 取 OS 独占锁；进程内去重跨不了进程，双实例会导致同一消息回两遍（坑 28） |
 | 图片视觉理解（唯一入口） | `vision_tools.py`（SenseNova OpenAI 兼容；`SENSENOVA_API_KEY`，默认 `sensenova-6.9-flash`）：入站图片与禅道 bug 截图/附件共用 |
 | 证据门禁 | `tool_evidence.py`（`verify_grounding`、`NO_EVIDENCE_ANSWER`、write 校验） |
 | 群聊取证模式（计数 vs 原文） | `tool_evidence.chat_evidence_need`：`chat_tools` / 计划补步 / 闲聊创作 / `_needs_chat_evidence` / 向量准入 的唯一裁决点 |
@@ -405,7 +406,55 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           会先变成一个独立待答任务，答复里就会出现用户从没提过的条件。
           黄金用例 sub_question_validity_owner（编造条件不升级成任务、不变成缺口；
           用户真说过的条件不误杀；两条真诉求仍升级 multi_task）。
-  已收敛（2026-12-23 P8）：快路径判据归属查清 + 修掉两处**真越权**（I5）：
+  已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
+          · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：
+            casual_chat.PERSONA_RE/PERSONA_SOURCE_RE/is_persona、fast_path 旧别名视图、
+            reply_bot._clarify_slot_free/_IMPL_REFUSAL/run_tool、chat_tools.send_clarify_card 系列、
+            v2_build_flow.make_recorded_providers/_sanitize_group_reply、speak_gate._parse_llm、
+            leave_flow.merge_draft、jev_score、tool_evidence/compact_prompt 旧工具名兼容分支等）；
+          · 删除死模块 app/agent_core/run_context.py、app/langchain_bridge/tools.py、
+            app/agent_core/jev.py 无引用打分函数；清理 consolidation 遗留的兼容分支与注释；
+          · 同步测试夹具到新契约（mention_all→send_group_message、plan 步骤→contacts）。
+          证据：python -X utf8 -m pytest tests --ignore=tests/properties -q 全绿 +
+          tests/run_verified.py --kinds unit 全绿。
+已收敛（2026-12-24）：冗余工具收敛 36 → 30（同一能力只留一个模型可见工具，契约唯一）：
+          · `cancel_reminder` + `clear_reminders` → `reminders{action,task_id}`；
+            新增通用契约字段 `confirm_when`（参数触发确认，与 requires_confirmation 共用挂起/审计/去重）；
+          · `read_doc` + `read_sheet` → `read_doc{node,range}`（文档失败自动尝试表格）；
+          · `search_minutes` + `read_minutes` → `minutes{id?,query?,days?}`；
+          · `mention_all` + `send_group_message` → `send_group_message{...,mention_all:1}`
+            （保持原权限口径：任何成员可请求艾特全群，仍走本人确认）；
+          · `search_chat` + `read_message_thread` → `search_chat{message_id?,keyword?,days?}`；
+          · `search_contact` + `user_detail` + `list_group_members` → `contacts{scope:search|profile|group, ...}`
+            （无参/仅 user_id=本人档案，name/dept/role/gender=查人；普通成员 profile 仅限本人，
+            与 user_detail 原口径一致；工具总数 36 → 28）。
+          黄金 `tests/test_tool_consolidation.py`；冻结快照按有意偏离更新。
+已收敛（2026-12-24）：中文姓名通用口径 → `app/agent_core/common/names.py`
+          （中文姓名/姓氏=`nick` 首字 + 拼音首字母，英文名一律不作姓氏依据），
+          通用工具 `search_contact` 中文姓名优先展示 + 通用 `limit` 参数（默认 8、最大 50）；
+          不为单个问题封装专用工具，姓氏理解归模型、文本口径归通用工具；
+          修复 t19925ba1「26 个字母姓氏」按英文名首字母猜答；黄金 `tests/test_contact_names.py`。
+已落地（2026-12-24）：200 字符核心 + 代码派生契约（影子开关 `COMPACT_INTENT_PROMPT=0`，
+          默认关、暂不切；黄金 `tests/test_compact_capability.py`，详评见 docs/ARCHITECTURE_REVIEW.md §8）
+          · `app/agent_core/compact_prompt.py`：`CORE_PROMPT` 99 字符，工具目录从 TOOL_REGISTRY、
+            能力索引从 CAPABILITIES、输出 schema 从 OUTPUT_FIELDS 派生；
+            `validate_tool_decision` 唯一校验能力/工具/参数与写确认标记，
+            `capability_from_tool_call` 从模型自主 tool+params 派生细粒度能力；
+          · `capabilities.resolve_route` 单条路由契约；`intent_admission` 向量标签按能力口径归一；
+          · 影子验收（32 条标注）：C 版能力有效率 1.000、提示词缩 56%，但共享工具集的
+            细粒度能力混淆导致路由一致率 0.531、准确率 -6.25pp → 暂不切，待 tool+params
+            直出验收达标后再开启。
+已收敛（2026-12-24）：日志回放定位的意图质量五项（黄金 `tests/test_intent_quality.py`）
+          · roleplay 策略门禁只信模型结构化信号（plan / content_need / confidence），
+            有取证计划或 content_need≠none 一律不进无证据角色扮演，消除两起编造答复；
+          · `capabilities.chitchat` 补 `search_chat`，消除提示词规则 9「persona 查聊天记录」
+            与白名单只给 memory_search 的结构矛盾，`intent_admission` 对内容型问题继续 defer；
+          · `_is_mention_all` 结构性拒绝 content_need=summary/transcript/creative，
+            逐人创作不再被挂起成「确认艾特全群发送」，提示词规则 18 同步区分广播与创作；
+          · `confidence.calibrate` 对「声明取证需求却无 plan」施加硬上限（仅观测，不改路由）；
+          · 意图分阶段预算 `INTENT_RETRY_BUDGET`：首轮超时裁剪动态上下文短预算重试一次，
+            缓存预热 `INTENT_WARM_MIN_QUIET` 在活跃回合时跳过，不与在线请求争用模型通道。
+已收敛（2026-12-23 P8）：快路径判据归属查清 + 修掉两处**真越权**（I5）：
           · product_link：原来只判「话题词」（蓝湖/设计稿/原型…），于是「这个原型图是什么」
             「这个原型图怎么实现」「蓝湖是什么」会被抢答成产品链接清单（实测
             model_allows_fast_path 全是 ALLOW，与门禁自己注释里的反例矛盾）。
@@ -517,7 +566,9 @@ python -X utf8 -m app.agent_core.replay diff --baseline base.json --candidate af
 python -X utf8 -c "from app.runtime import reply_bot"
 
 # 重启
-# 终止命令行包含 app.runtime.reply_bot 的 python.exe，再以 -X utf8 -u -m app.runtime.reply_bot 启动（不要备份日志）
+# 直接双击/运行 start.bat：自动按命令行停掉旧 app.runtime.reply_bot 进程（等待退出后再启动），
+# 再由单实例锁保证不会双开；等价手工步骤为终止命令行包含 app.runtime.reply_bot 的
+# python.exe，再以 -X utf8 -u -m app.runtime.reply_bot 启动（不要备份日志）
 # 校验：health.json 的 pid 与 heartbeat 必须更新（心跳 30s 一次，勿以 20s 未变判故障）
 ```
 
