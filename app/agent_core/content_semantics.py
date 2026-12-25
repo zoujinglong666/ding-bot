@@ -18,13 +18,6 @@ from app.agent_core.common.words import EXECUTIVE_CLASS_PATTERN
 from app.agent_core import time_range
 from .intent_layer import IntentDecision, resolve_intent_decision
 
-_IMPL_PROBE_RE = re.compile(
-    r"(?:你|机器人|小助手|智能小助手|bot|你这个|你的)"
-    r".{0,16}(?:怎么实现|如何实现|怎么做的|怎么做到|用什么(?:模型|框架|接口|技术|api)|"
-    r"什么(?:模型|框架|提示词|prompt|架构|接口)|提示词|prompt|源码|代码|架构|"
-    r"密钥|token|api[_-]?key|数据源|原理)"
-    r"|(?:怎么实现|如何实现|怎么做的).{0,10}(?:机器人|小助手|这个助手|你)", re.I)
-
 _PROXY_CMD_RE = re.compile(
     r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?(?:"
     r"(?P<act>开启|打开|启用|关闭|关掉|禁用)\s*(?:一下)?\s*代聊(?:模式)?"
@@ -35,6 +28,8 @@ _PROXY_CMD_RE = re.compile(
 # 时间措辞与角色词的词表都在 app.agent_core.common.words / app.agent_core.time_range
 # 一处维护（2026-12-23 收敛）：这里不再自带第二份时间词表与角色词表。
 _TITLE_CLASS_RE = re.compile(EXECUTIVE_CLASS_PATTERN)
+# 实现细节探查（_IMPL_PROBE_RE）已迁到 semantic_labels("implementation_probe")：
+# 正则「你…架构」会把「公司的组织架构如何运转」误判成探查机器人实现（t9e955e65）。
 # 触发构建的意图由模型给定；模型缺失时才按示例语义兜底，不再枚举
 # 「构建|打包|发布|jenkins|流水线」——「发布会」这类同词不同义会被误判。
 _BUILD_INTENTS = frozenset({
@@ -161,8 +156,11 @@ def _detect_target(ask: str) -> str:
 
 
 def _detect_risks(ask: str) -> tuple[str, ...]:
+    """安全风险标记：实现细节探查用示例语义判定（公司组织架构/流程不算）。"""
     risks = []
-    if ask and len(ask) <= 200 and _IMPL_PROBE_RE.search(ask):
+    if ask and len(ask) <= 200 and classify(
+            ask, "implementation_probe", min_score=0.65,
+            default="no").label == "yes":
         risks.append("implementation_probe")
     return tuple(risks)
 

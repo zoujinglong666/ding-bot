@@ -616,6 +616,16 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
             all 保持原群信息+分桶；`contacts scope=group` 也接收 `member_kind`；
           · 黄金 `tests/test_group_members_bot.py` + `run_verified.py::group_members_bot_subset`；
             坑 40 见 `docs/PITFALLS.md`。
+  已收敛（2026-12-25 tf9c7401a）：隐私边界误伤公司组织架构问题
+          · 根因：`content_semantics._IMPL_PROBE_RE` 用「你…架构」正则判实现细节探查，
+            「你根据我们公司的组织机构 整个组织架构是如何运转的 画一个流程图」被命中，
+            准入阶段直接回隐私拒答（模型/工具全未调用）；
+          · 迁移到 `semantic_labels` 示例语义（`implementation_probe` yes=问机器人模型/提示词/
+            源码/密钥/实现原理；no=公司组织架构/流程图/部门/业务），删除 `_IMPL_PROBE_RE`；
+            `_detect_risks` 只读语义分类结果，安全边界仍在 admission 前置；
+          · 黄金 `run_verified.py::org_chart_not_implementation_probe` +
+            `tests/test_real_intelligence.py::test_org_architecture_not_implementation_probe`；
+            坑 41 见 `docs/PITFALLS.md`。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

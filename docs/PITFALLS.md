@@ -2588,6 +2588,33 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 41：公司组织架构问题被隐私边界误判为探查机器人实现（2026-12-25 tf9c7401a）
+
+### 现象
+
+- 问「你根据我们公司的组织机构 整个组织架构是如何运转的 画一个流程图 然后你再推测一下我们公司是买什么产品」，
+  准入 15ms 直接返回「这个我不方便透露哈，可以问我能帮你做什么。」，模型/工具 0 次调用。
+- 控制台 `[REPLY][PRIVACY] 实现细节拒绝回答`，`content.analyzed.risk_flags` 含
+  `implementation_probe`。
+
+### 根因
+
+- `content_semantics._IMPL_PROBE_RE` 用 `(?:你|...).{0,16}(?:...|架构|...)` 做实现细节探查判断：
+  「你根据我们公司的组织机构 整个组织架构」里「你」与「架构」距离 <16 被当成
+  「问机器人架构」；但这里的「架构」是公司组织架构，属于合法业务问题。
+- 隐私是安全边界，不能简单放宽正则；需要区分「探查 AI 实现」与「问公司组织/流程」。
+
+### 修法
+
+- 删除 `_IMPL_PROBE_RE`，迁移到 `semantic_labels("implementation_probe")` 示例语义：
+  yes=模型/提示词/源码/密钥/实现原理等探查问法；no=公司组织架构、组织架构图、部门、流程、
+  业务产品推测等；`_detect_risks` 只消费分类结果（保留安全边界前置拒绝）。
+- 黄金：`run_verified.py::org_chart_not_implementation_probe` +
+  `tests/test_real_intelligence.py::test_org_architecture_not_implementation_probe`
+  （同时验证真实探查问法仍被拦截）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell
