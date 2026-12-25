@@ -19,6 +19,7 @@ from app.agent_core.intent_contract import (
 )
 from app.agent_core.intent_exemplars import ALLOWED_INTENTS
 from app.agent_core.intent_source import is_trusted_source
+from app.agent_core.member_kind import normalize_member_kind
 from app.integrations.dws_client import (
     _strip_highlight,
 )
@@ -578,7 +579,7 @@ unspoken 查谁没发言/潜水，只找未发言者，不总结发言内容
 speaker_stats 统计谁发言最多/最少/排名，针对已发言者，与 unspoken 相反
 redpacket 查谁发过红包/红包统计
 whole_org 查全集团/全公司人数或名单
-group_members 查当前群是什么群/群里有谁/本群人数
+group_members 查当前群是什么群/群里有谁/本群人数；问机器人或真人子集必须给 slots.member_kind=bot|human（全部不填或 all）
 web_search 联网搜索实时或外部信息
 chitchat 寒暄/情绪/吐槽/调侃/人物画像；casual_mode=social|banter|persona_observation
 leave_query 查已有请假/审批记录
@@ -591,7 +592,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 1 明确说网上/联网/百度/谷歌 → web_search；问 example_repo 组件用法 → code_qa；要画/生成图片 → image_gen。
 2 多个编号问题或「先…再…」串联 → multi_task；subtasks 按原文顺序保留。注意：把本轮生成的结果/图片/链接「发到群里/发到本群/发给我/回复我」只是投递方式，不是独立子任务，不要拆进 subtasks/sub_questions；本轮最终回答会自动发送到当前群。只有明确要求艾特全群、发本地文件、私聊某人或发到其他群才拆成写操作。
 3 relationship/person_profile/leader 尽量填 slots：target_ref(原指代)、target_name(仅明确人名)、target_type(person/bot/unknown)、relation、attribute、comparison；机器人名/职位名/组织名不能填 target_name。两人关系人名明确就 commit，不得因 comparison/attribute 空而 ask_clarify。
-4 unspoken/redpacket/whole_org 必给 slots.time；whole_org 另给 category、scope=org。「群里几个人/群里有谁」→ group_members，scope=group。
+4 unspoken/redpacket/whole_org 必给 slots.time；whole_org 另给 category、scope=org。「群里几个人/群里有谁」→ group_members，scope=group；问「群里有几个机器人/哪些机器人/真人成员」等子集时必须给 slots.member_kind=bot|human（问全部不填），数量+名单用 answer_shape=list。
 5 问群主身份 → person_profile，target/target_ref 填「群主」；问群主性格/偏好 → chitchat(casual_mode=persona_observation)。
 6 问候祝福按用户表达的真实时段给 slots.time_of_day（morning/noon/evening/night/unknown）；结合发送时刻与语义判断，不要靠固定意象词表。
 7 谁发言最多/发言量排名/每个人发言几条/今天发言量 → speaker_stats，绝不判 unspoken。
@@ -643,6 +644,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 {"intent":"image_gen","goal":"生成赛博朋克海报","slots":{"count":"1"},"sub_questions":[{"text":"生成一张赛博朋克城市的海报，要求只要一个人，要求真实，无AI拼接感，要求4K高清","answer_type":"text"}],"answer_shape":"action","confidence":0.95,"evidence":[{"quote":"生成一张…海报","supports":"单一生成请求；「并且要求…」后的画质/风格约束属于同一请求，不是独立子问题"}],"next_action":"commit"}
 问：查询百家姓中的第1个和第3个姓氏的人员。各查5个。
 {"intent":"general","goal":"按百家姓第1/第3姓氏各查5人","slots":{},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"百家姓中的第1个和第3个姓氏","supports":"姓氏与人数是明确约束，姓氏可查、人员可查通讯录；不得把姓氏曲解成性别"}],"plan":[{"step":1,"action":"probe_data","purpose":"按第1个姓氏赵查人并取前5","input":{"tool":"contacts","scope":"search","name":"赵"}},{"step":2,"action":"probe_data","purpose":"按第3个姓氏孙查人并取前5","input":{"tool":"contacts","scope":"search","name":"孙"}}],"next_action":"commit"}
+问：群内有几个机器人 分别是哪几个
+{"intent":"group_members","goal":"统计群内机器人数量与名单","slots":{"member_kind":"bot"},"answer_shape":"list","scope":"group","confidence":0.95,"evidence":[{"quote":"群内有几个机器人 分别是哪几个","supports":"只问机器人子集，数量+名单"}],"next_action":"commit"}
 </examples>"""
 INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确定意图所必需的最小动作）：
 - retrieve_context：取更多上下文
@@ -665,7 +668,7 @@ _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
              "action", "branch", "source", "gender", "casual_mode", "content_need",
-             "start", "end", "workdays", "message")
+             "member_kind", "start", "end", "workdays", "message")
 
 # 槽位默认截断到 40 字；正文类槽位允许更长，避免「说一句话」被截半句。
 _SLOT_LIMITS = {"message": 200}
@@ -1099,6 +1102,12 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         slots["content_need"] = _cn
     else:
         slots.pop("content_need", None)
+    # 群成员子集（all/human/bot）唯一归一入口：模型给别名则归一到受控枚举，脏值丢弃。
+    _member_kind = normalize_member_kind(slots.get("member_kind"))
+    if _member_kind:
+        slots["member_kind"] = _member_kind
+    else:
+        slots.pop("member_kind", None)
     for _key in ("workdays",):
         _val = str(slots.get(_key) or "").strip().lower()
         if _val in {"true", "1", "yes"}:

@@ -2108,7 +2108,7 @@ async def _tool_contacts(args: dict, ctx: dict) -> str:
     a = args or {}
     scope = contact_scope(a)
     if scope == "group":
-        return await _tool_list_group_members({}, ctx)
+        return await _tool_list_group_members(a, ctx)
     if scope == "dept_tree":
         return await _tool_dept_tree(a, ctx)
     if scope == "profile":
@@ -2172,7 +2172,8 @@ TOOL_REGISTRY = ToolRegistry({
         "desc": "通讯录统一入口：scope=search 按 name/names/dept/role/gender 查人（默认，仅公开字段，"
                 "中文姓名优先，limit 控制条数默认 8，names 为多个姓名/姓氏数组时一次调用并发查询并按词分组返回）；"
                 "scope=profile 查档案（部门/职位/直属主管/角色；"
-                "传 name 或 user_id，不传=提问者本人）；scope=group 查本群群名/群主/全量成员；"
+                "传 name 或 user_id，不传=提问者本人）；scope=group 查本群群名/群主/全量成员"
+                "（member_kind=all|human|bot 只看真人或机器人子集，默认 all）；"
                 "scope=dept_tree 查部门层级树（dept 可选，include_members=1 含直属成员，depth 默认 3），"
                 "返回带负责人/人数的 JSON，可交给 render_diagram 画组织架构图",
         "params": {"scope": {"required": False, "type": "str"},
@@ -2181,6 +2182,7 @@ TOOL_REGISTRY = ToolRegistry({
                    "dept": {"required": False, "type": "str"},
                    "role": {"required": False, "type": "str"},
                    "gender": {"required": False, "type": "str"},
+                   "member_kind": {"required": False, "type": "str"},
                    "user_id": {"required": False, "type": "str"},
                    "include_members": {"required": False, "type": "int"},
                    "depth": {"required": False, "type": "int"},
@@ -6903,10 +6905,12 @@ async def maybe_answer_group_members_intent(
     chat_id: str, sender: str, question: str,
     deadline=None, sender_id: str = "", slots: dict | None = None,
 ) -> str | None:
-    """本群是什么群/群里有谁/群里几个人：直接复用群成员工具。"""
+    """本群是什么群/群里有谁/群里几个人/机器人子集：复用群成员工具，按 slots.member_kind 分区。"""
     try:
+        slots = slots or {}
         return await _tool_list_group_members(
-            {}, {"chat_id": chat_id, "question": question})
+            {"member_kind": str(slots.get("member_kind") or "")},
+            {"chat_id": chat_id, "question": question, "slots": slots})
     except Exception as e:
         print(f"[GROUP-MEMBERS] 群成员查询异常: {e}")
         return None

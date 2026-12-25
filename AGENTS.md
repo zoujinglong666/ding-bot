@@ -146,7 +146,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 六阶段裁决（准入/意图/计划/覆盖/发送/降级） | `reply_bot._stage_admission` / `_stage_intent` / `_stage_plan` / `_stage_coverage` / `_stage_compose`；纯裁决见 `app/agent_core/pipeline/`（`decision.py` / `admission.py` / `plan.py` / `degrade.py`），说明见 `docs/PIPELINE.md` |
 | 请求包装/trace | `reply_bot.handle_event` |
 | 快路径门禁 | `app/agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny）；每条快路径的准入条件（槽位/固定命令/问法形态）挂在 `FastPathSpec.guard`，实现见 `app/agent_core/fast_path_guards.py`（**唯一调用点是门禁本身**，handler 不许再自带正则/槽位二次裁决；问法形态由 `semantic_labels` 的 `product_link_request`/`top_leader_question`/`pipeline_status_question` 示例语义判定，不再维护问法关键词正则） |
-| 能力注册表（2026-12-22） | `app/agent_core/capabilities.py` `CAPABILITIES`：一个能力 = 工具 + 确定性 route + 可靠性元数据（risk/必填槽位/覆盖/快路径）；`INTENT_ROUTES`/`INTENT_TOOLS`/`FAST_PATHS.intents`/`INTENT_DEFINITIONS`/`ANSWER_COMPLETE_INTENTS` 都是它的派生视图；新增能力只改这一处 |
+| 能力注册表（2026-12-22） | `app/agent_core/capabilities.py` `CAPABILITIES`：一个能力 = 工具 + 确定性 route + 可靠性元数据（risk/必填槽位/覆盖/快路径/`vector_route`）；`INTENT_ROUTES`/`INTENT_TOOLS`/`FAST_PATHS.intents`/`INTENT_DEFINITIONS`/`ANSWER_COMPLETE_INTENTS` 都是它的派生视图；新增能力只改这一处。`vector_route=False` 表示该能力依赖模型语义槽位（角色/部门/成员子集等），向量路由命中后也必须 defer 给意图模型（`intent_admission.MODEL_SEMANTICS_REASON`），不得用缺失/猜测槽位直答 |
 | 能力直出验收（2026-12-23） | `evals/capability_cutover_eval.py`：跑「双写 vs 能力直出」两版意图提示词，比较路由结论；判据与结论见 `docs/ARCHITECTURE_REVIEW.md` §7「P2 续切换验收」 |
 | 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
 | 意图契约 | `agent_intent.py`（`_SUB_SPLIT_RE`、`_fallback_sub_questions`、`verify_task_completion`） |
@@ -599,6 +599,23 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
             全部读同一份；删除 `tool_result._FAILURE_PREFIXES` 与 `_EVIDENCE_BAD_PREFIX`；
           · 黄金：`fast_path_guard_ownership` / `rule_layer_is_fallback_only` 沿用，
             `tests/test_query_fragments.py` 改为验证「模型路径不吃规则片段」。
+  已收敛（2026-12-25 t9e955e65）：群成员子集问题（机器人/真人）被向量路由按「群里几个人」直答
+          · 根因不是阈值：向量路由只给意图名、给不出语义槽位；`group_members` 有确定性
+            路由 handler，命中后整轮跳过模型，handler 固定输出「全体成员+全部机器人」，
+            问「群内有几个机器人 分别是哪几个」必然答非所问；
+          · 能力元数据新增 `vector_route`（默认 True）：依赖模型语义槽位的路由型能力
+            （contact_info/dept_members/document_qa/executives/group_members/leader/
+            relationship/role_members/self_attribute/work_chat_export）声明 False，
+            `intent_admission.check` 在低置信门禁前统一 defer（reason=`model_semantics_required`）；
+            向量路由仍保留召回/观测价值，但不再吞掉模型槽位；
+          · 群成员槽位 `slots.member_kind`（受控枚举 all|human|bot，唯一归一
+            `app/agent_core/member_kind.py`）：意图 prompt 意图说明/规则 4/示例要求模型按语义填
+            （问机器人/真人子集必须填，数量+名单 `answer_shape=list`）；
+            `_tool_list_group_members` 按 `member_kind` 分区输出：
+            bot 只答「共有 N 个机器人：名字…」（无真人/群主噪音），human 只答真人成员，
+            all 保持原群信息+分桶；`contacts scope=group` 也接收 `member_kind`；
+          · 黄金 `tests/test_group_members_bot.py` + `run_verified.py::group_members_bot_subset`；
+            坑 40 见 `docs/PITFALLS.md`。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

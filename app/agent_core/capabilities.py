@@ -66,6 +66,9 @@ class Capability:
       fast_paths        哪些快路径**可能**由该能力触发（粗筛：能力级候选；
                         真正的准入条件在 guard，app.agent_core.fast_path_guards）
       fast_answer       意图层是否把它当「快路径可直答」（历史 _FAST_PATH_INTENTS）
+      vector_route      是否允许向量路由命中后跳过意图模型直接走确定性路由。
+                        依赖模型语义槽位（角色/部门/成员子集等）的路由型能力必须为 False：
+                        向量示例只给意图名、给不出 slots，跳过模型必然用缺失/猜的槽位作答。
       negative_examples 契约层反例：这个能力最容易和哪个意图混淆。
                         正例与一句话说明统一来自提示词示例表
                         （app.agent_core.intent_exemplars），本模块不复制第二份。
@@ -82,6 +85,7 @@ class Capability:
     coverage_enforced: bool = False
     fast_paths: tuple[str, ...] = ()
     fast_answer: bool = False
+    vector_route: bool = True
     negative_examples: tuple[str, ...] = ()
 
     @property
@@ -145,6 +149,7 @@ CAPABILITIES: dict[str, Capability] = {
             {"contacts"},
             route="CONTACT",
             coverage_enforced=True,
+            vector_route=False,
         ),
         _cap(
             "dept_members",
@@ -152,6 +157,7 @@ CAPABILITIES: dict[str, Capability] = {
             route="DEPT",
             coverage_enforced=True,
             fast_answer=True,
+            vector_route=False,
         ),
         _cap(
             "document_qa",
@@ -159,6 +165,7 @@ CAPABILITIES: dict[str, Capability] = {
              "agent_reach", "mcp"},
             route="DOC",
             coverage_enforced=True,
+            vector_route=False,
             fast_paths=("product_link",),
         ),
         _cap(
@@ -175,6 +182,7 @@ CAPABILITIES: dict[str, Capability] = {
             {"contacts"},
             route="EXEC",
             coverage_enforced=True,
+            vector_route=False,
             fast_paths=("top_leader",),
         ),
         _cap(
@@ -189,6 +197,7 @@ CAPABILITIES: dict[str, Capability] = {
             {"contacts"},
             route="GROUP-MEMBERS",
             fast_answer=True,
+            vector_route=False,
             fast_paths=("group_owner",),
         ),
         _cap(
@@ -209,6 +218,7 @@ CAPABILITIES: dict[str, Capability] = {
             "leader",
             {"contacts"},
             route="LEADER",
+            vector_route=False,
             fast_paths=("top_leader",),
         ),
         _cap(
@@ -254,12 +264,14 @@ CAPABILITIES: dict[str, Capability] = {
             "relationship",
             {"contacts"},
             route="RELATION",
+            vector_route=False,
         ),
         _cap(
             "role_members",
             {"contacts"},
             route="ROLE",
             coverage_enforced=True,
+            vector_route=False,
             fast_paths=("group_owner",),
         ),
         _cap(
@@ -267,6 +279,7 @@ CAPABILITIES: dict[str, Capability] = {
             {"contacts"},
             route="SELF",
             fast_answer=True,
+            vector_route=False,
         ),
         _cap(
             "speaker_stats",
@@ -296,6 +309,7 @@ CAPABILITIES: dict[str, Capability] = {
             "work_chat_export",
             {"search_chat"},
             route="WORK-CHAT",
+            vector_route=False,
             risk=RISK_MEDIUM,
             required_slots=("person", "start", "end"),
             allowed_modes=frozenset({"answer", "execute"}),

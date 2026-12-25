@@ -2552,6 +2552,42 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 40：「群内有几个机器人」被向量路由当「群里几个人」直答（2026-12-25 t9e955e65）
+
+### 现象
+
+- 用户问「群内有几个机器人 分别是哪几个」；向量层命中 `group_members`（例句「群里几个人」，
+  score=0.7554 > 0.75）→ 准入层 ALLOW → 跳过意图模型 → 确定性 handler 用固定模板
+  输出「成员 5 人，机器人 7 个」并把 5 个真人+7 个机器人全列出来，没有按子集回答。
+- 只调高向量阈值是补丁：换个「群里有几个真人/多少管理员/哪些机器人」仍会从别的例句
+  以高分命中，且向量给不出成员子集槽位。
+
+### 根因
+
+- 向量路由只产出**意图名**，`_intent_from_route` 用规则兜底给 slots；而 `group_members`
+  能力有确定性路由 handler（`route=GROUP-MEMBERS`），命中后整轮直接由 handler 作答，
+  不再经过意图模型——模型本可给出的 `member_kind` 等语义槽位根本没有机会出现。
+- handler 对 `group_members` 没有「子集」概念：无论问全体/真人/机器人都输出同一份全量模板。
+
+### 修法（能力元数据 + 模型槽位，不是问题特判）
+
+- **能力级边界 `Capability.vector_route`**：向量路由是否允许跳过意图模型由能力注册表声明；
+  依赖模型槽位的路由型能力（`group_members` 及 contact_info/dept_members/document_qa/
+  executives/leader/relationship/role_members/self_attribute/work_chat_export）声明
+  `vector_route=False`；`intent_admission.check` 统一 defer 给模型
+  （reason=`model_semantics_required`），向量仍参与召回观测但不吞槽位。
+- **成员子集槽位 `slots.member_kind`**：受控枚举 `all|human|bot`（归一唯一在
+  `app/agent_core/member_kind.py`）；意图 prompt 意图说明/规则 4/示例要求模型按语义输出，
+  `_normalize_intent_result` 归一/丢弃脏值。
+- **按槽位回答**：`_tool_list_group_members` 读 `member_kind`：
+  `bot` → 「本群「X」共有 N 个机器人：名字…」（只列机器人，带数量）；
+  `human` → 只列真人成员；`all` → 保持群信息+分桶；`contacts scope=group` 接收同一参数；
+  确定性 handler `maybe_answer_group_members_intent` 把 `slots` 传进去。
+- 黄金：`tests/test_group_members_bot.py` + `run_verified.py::group_members_bot_subset`
+  （向量 group_members 被准入 defer + 模型槽位归一 + handler 只输出机器人桶，不含真人）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

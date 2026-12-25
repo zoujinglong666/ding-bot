@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.agent_core.capabilities import resolve_capability
+from app.agent_core.capabilities import capability, resolve_capability
 from app.agent_core.intent_exemplars import _best_per_intent
 from app.agent_core.intent_layer import has_external_scope, _question_explicit_scope
 from app.tools.tool_evidence import chat_evidence_need
@@ -24,6 +24,7 @@ DEFER = "defer"
 CLARIFY = "clarify"
 CONTENT_EVIDENCE_REASON = "content_evidence_required"
 LOW_CONFIDENCE_REASON = "vector_low_confidence"
+MODEL_SEMANTICS_REASON = "model_semantics_required"
 
 # 向量层只召回候选、不裁决意图：低于此分数或 top1/top2 几乎并列时，
 # 相似度不足以支撑「跳过意图大模型」。高置信命中仍保留快路径的延迟收益，
@@ -125,6 +126,16 @@ def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionV
             "mode": need.mode, "target": need.target, "reason": need.reason,
         }
         return AdmissionVerdict(DEFER, CONTENT_EVIDENCE_REASON, evidence)
+
+    # 依赖模型语义槽位的路由型能力（角色/部门/成员子集/关系等）：向量只给意图名，
+    # 给不出 slots；跳过意图模型会让确定性 handler 用猜的/缺失的槽位作答。
+    # 这类能力在能力注册表声明 vector_route=False，准入层统一 defer 给模型。
+    cap_spec = capability(cap or "")
+    if cap_spec is not None and not cap_spec.vector_route:
+        evidence["vector_route"] = {
+            "capability": cap_spec.name, "reason": "model_slots_required",
+        }
+        return AdmissionVerdict(DEFER, MODEL_SEMANTICS_REASON, evidence)
 
     # 低置信或 top1/top2 咬得太近：向量自己都不确定，不能替模型裁决。
     # 2026-12-14 事故：「回顾一下今天群里聊了哪些话题」0.65 分 / 0.02 margin

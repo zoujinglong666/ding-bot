@@ -256,6 +256,11 @@ def _tool_subject(name: str, args: dict) -> str:
     if name in _CONTACT_TOOLS:
         scope = _contacts_scope(args)
         if scope == "group":
+            kind = str((args or {}).get("member_kind") or "").strip().lower()
+            if kind in ("bot", "bots", "robot", "robots", "机器人"):
+                return "本群机器人"
+            if kind in ("human", "humans", "真人", "人类"):
+                return "本群真人成员"
             return "本群成员"
         if scope == "dept_tree":
             return str((args or {}).get("dept") or "公司组织架构")[:80]

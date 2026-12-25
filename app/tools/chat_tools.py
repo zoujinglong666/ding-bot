@@ -13,6 +13,7 @@ from app.agent_core.bot_identity import (
     bot_names_from_roster, is_bot_message, is_bot_sender,
 )
 from app.agent_core import time_range
+from app.agent_core.member_kind import normalize_member_kind
 from app.agent_core.rag_lite import (
     LLM_TOP_N, RankedMessage, llm_rerank, score_messages,
 )
@@ -319,7 +320,11 @@ async def maybe_answer_group_owner(chat_id: str, question: str) -> str | None:
 
 
 async def _tool_list_group_members(args: dict, ctx: dict) -> str:
-    """列出当前群信息与成员（人/机器人分桶），用于「这是什么群/群里有谁」"""
+    """列出当前群信息与成员（人/机器人分桶），支持 member_kind=all|human|bot。
+
+    「有没有机器人/有几个机器人/分别是哪几个」只输出机器人桶；
+    回答形态由 slots.member_kind（模型语义）决定，不靠文案判断/固定模板。
+    """
     cid = str(ctx.get("chat_id") or "")
     if not cid:
         return "无法获取当前群 ID，群成员查询暂不可用"
@@ -328,6 +333,33 @@ async def _tool_list_group_members(args: dict, ctx: dict) -> str:
     if not ok:
         return "群成员查询失败（接口异常或权限不足），请稍后再试"
     title = str(ci.get("title") or "本群")
+    slots = ctx.get("slots") if isinstance(ctx.get("slots"), dict) else {}
+    member_kind = normalize_member_kind(
+        args.get("member_kind") or ctx.get("member_kind")
+        or slots.get("member_kind")) or "all"
+
+    def _names(items: list[dict]) -> list[str]:
+        out: list[str] = []
+        for item in items:
+            name = str(_pick(item, "name", "nick", "userName") or "").strip()
+            if name and name not in out:
+                out.append(name)
+        return out
+
+    if member_kind == "bot":
+        names = _names(bots)
+        if not names:
+            return f"本群「{title}」目前没有机器人。"
+        return f"本群「{title}」共有 {len(names)} 个机器人：\n" + "、".join(names)
+    if member_kind == "human":
+        if not users:
+            return f"本群「{title}」没有真人成员。"
+        bits = [f"{u.get('name') or u.get('nick')}（{u.get('role')}）"
+                if u.get("role") else str(u.get("name") or u.get("nick"))
+                for u in users]
+        return (f"本群「{title}」共有 {len(users)} 位成员（不含机器人）：\n"
+                + "、".join(str(x) for x in bits))
+
     head = (f"本群「{title}」"
             + (f"，群主 {ci.get('ownerNick')}" if ci.get("ownerNick") else "")
             + f"，成员 {len(users)} 人"
@@ -336,7 +368,7 @@ async def _tool_list_group_members(args: dict, ctx: dict) -> str:
         f"{u.get('name') or u.get('nick')}（{u.get('role')}）" if u.get("role") else
         str(u.get("name") or u.get("nick")) for u in users) if users else "（无人类成员）")]
     if bots:
-        lines.append("机器人：" + "、".join(str(b.get("name") or "") for b in bots))
+        lines.append("机器人：" + "、".join(_names(bots)))
     return "\n".join(lines)
 
 

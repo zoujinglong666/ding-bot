@@ -1241,13 +1241,17 @@ def _golden_low_confidence_vector_defers() -> str:
                 "accepted": True, "candidates": [], "reason": "accepted"}
 
     # 真实事故：0.65 分、0.0228 margin「回顾…聊了哪些话题」被当成"当前群一共多少人"
+    # 2026-12-25：group_members 依赖模型槽位 member_kind（机器人/真人子集），
+    # 向量层给不出 slots，即使 1.0 也必须 defer 给意图模型；高置信快路径用 speaker_stats 验证。
     low = check("回顾一下今天群里聊了哪些话题",
                 vr("group_members", 0.6501, 0.0228, "当前群一共多少人")).action
     narrow = check("群里几个人",
                    vr("group_members", 0.701, 0.05, "群里几个人")).action
     high = check("群里几个人",
                  vr("group_members", 1.0, 0.3, "群里几个人")).action
-    return f"low={low} narrow={narrow} high={high}"
+    allow = check("今天谁发言最多",
+                  vr("speaker_stats", 1.0, 0.3, "今天谁发言最多")).action
+    return f"low={low} narrow={narrow} high={high} allow={allow}"
 
 
 def _vector_defers_content_questions() -> str:
@@ -2146,7 +2150,9 @@ def _intent_prompt_compact_contract() -> str:
     # （示例变长 48 字），阈值同步放宽到 7750；不新增规则或能力清单。
     # 2026-12-25 当前群发结果合并进本轮回答：规则 2/15/18 补充「发到群里只是投递方式」
     # 的口径（约 210 字，防止多任务被拆成重复出口），阈值同步放宽到 8000。
-    compact = len(prompt) < 8000
+    # 2026-12-25 群成员子集语义：规则 4 / 意图说明 / 示例补充 member_kind=bot|human
+    # （约 350 字，修正「群内有几个机器人」被答成全体成员），阈值同步放宽到 8350。
+    compact = len(prompt) < 8350
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -5415,6 +5421,48 @@ def _long_tool_batch_and_ref_guard() -> str:
             f"ref_guard={ref_ok} calc_kind={calc['kind']}")
 
 
+def _group_members_bot_subset() -> str:
+    """2026-12-25 黄金：群成员子集问题（机器人）必须由模型槽位决定，不跳过模型乱答全体成员。"""
+    import asyncio
+    from unittest.mock import patch as _patch
+
+    from app.agent_core import intent_admission, semantic_router
+    from app.intent import agent_intent
+    from app.tools import chat_tools
+
+    q = "群内有几个机器人 分别是哪几个"
+    vr = semantic_router.route(q)
+    verdict = intent_admission.check(q, vr)
+    raw = {"intent": "group_members", "goal": "统计群内机器人数量与名单",
+           "slots": {"member_kind": "机器人"}, "answer_shape": "list",
+           "scope": "group", "confidence": 0.95,
+           "evidence": [{"quote": q, "supports": "只问机器人子集，数量+名单"}]}
+    norm = agent_intent._normalize_intent_result(
+        raw, agent_intent.classify_intent(q), q)
+    kind = str((norm.get("slots") or {}).get("member_kind") or "")
+
+    async def fake_cid(cid):
+        return cid
+
+    async def fake_roster(full):
+        ci = {"title": "测试群", "ownerNick": "群主"}
+        users = [{"name": "真人甲", "role": "管理员"}, {"name": "真人乙"}]
+        bots = [{"name": "助手A"}, {"name": "助手B"}]
+        return ci, users, bots, True
+
+    with _patch.object(chat_tools, "resolve_full_cid", fake_cid), \
+            _patch.object(chat_tools, "_group_roster", fake_roster):
+        out = asyncio.run(chat_tools._tool_list_group_members(
+            {"member_kind": kind}, {"chat_id": "cid-golden"}))
+    bots_only = ("2 个机器人" in out and "助手A" in out and "助手B" in out
+                 and "真人甲" not in out and "真人乙" not in out)
+    ok = (verdict.action == "defer"
+          and verdict.reason == intent_admission.MODEL_SEMANTICS_REASON
+          and kind == "bot" and bots_only)
+    return (f"admission={verdict.action}/{verdict.reason} kind={kind} "
+            f"bots_only={bots_only} ok={str(ok).lower()}")
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -5891,8 +5939,9 @@ def build_cases() -> list[Case]:
         C("deferred_vector_not_calibrating", "被 defer 的向量不再压低模型置信度",
           "low=False gate=True high=False conf=0.7",
           _golden_deferred_vector_not_calibrating, match="eq"),
-        C("low_confidence_vector_defers", "向量低置信/歧义命中交回模型，高置信保留快路径",
-          "low=defer narrow=defer high=allow", _golden_low_confidence_vector_defers, match="eq"),
+        C("low_confidence_vector_defers", "向量低置信/歧义命中交回模型；依赖模型槽位的能力也交回模型",
+          "low=defer narrow=defer high=defer allow=allow",
+          _golden_low_confidence_vector_defers, match="eq"),
         C("vector_defers_content_questions", "D 类黄金：总结/按群发言创作必须交回意图模型",
           "mismatch=0 []", _vector_defers_content_questions, match="eq",
           repro="向量层把「总结一下群里的发言」「总结陈潘的发言」当成 speaker_stats 直接放行，跳过意图模型"),
@@ -5986,6 +6035,12 @@ def build_cases() -> list[Case]:
           _self_repair_slice_loop, match="eq",
           repro="失败回合（工具超时/模型异常/质检拦截）只留在日志里："
                 "没有统一的日志切片与安全修复闭环，同类问题反复发生无法沉淀修复经验"),
+        C("group_members_bot_subset",
+          "2026-12-25 黄金：群内机器人子集问题由模型槽位 member_kind 决定，向量路由不越权直答",
+          "admission=defer/model_semantics_required kind=bot bots_only=True ok=true",
+          _group_members_bot_subset, match="eq",
+          repro="t9e955e65「群内有几个机器人 分别是哪几个」被向量路由当 group_members 直答："
+                "跳过模型、固定模板列出 5 个真人和 7 个机器人，答非所问"),
         C("long_tool_batch_and_ref_guard",
           "2026-12-25 黄金：多个姓氏/姓名一次批量并发查（按词分组）+ 嵌入代码的 $N 引用禁止硬跑",
           "ok=true batch=True names=5 ref_guard=True calc_kind=code_error",
@@ -6081,7 +6136,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=7926 compact=True sparse_schema=True no_ignored=True "
+          "chars=8312 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",
