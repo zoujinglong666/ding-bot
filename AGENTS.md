@@ -479,7 +479,9 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
            · 安全修复 `plan_repairs`：动作白名单 `SAFE_ACTIONS={"memory_procedure","memory_episode","escalate_admin"}`；
              critical 或同 kind 近期重复达阈值升级 `escalate_admin`；可选模型反思只补
              root_cause/advice/severity 并仅存 `evidence.model_reflection` 供审计，
-             **不进入记忆规则/动作/答复建议**（结构性隔离，不做关键词黑名单过滤），
+             **不进入记忆规则/动作/答复建议**（结构性隔离，不做关键词黑名单过滤）；
+             失败类型元数据唯一登记表 `RepairKind`/`_REPAIR_KINDS`（中文名/建议/学习/升级/是否允许模型反思），
+             面板标签也从 `KIND_LABELS` 派生（后端注入 `primary_kind_cn/failure_kinds_cn`，前端不再维护副本）；
              402/429 时不调用模型（均为 `OPTIONAL_MODEL_PURPOSES` 的 `self_repair`）；
            · 修复动作只写分层记忆（`MemoryStore.save_procedure/save_episode`，命名空间=`chat_id`、
              `evidence_refs=[trace_id]`）与台账/`self_repair.completed` 事件；

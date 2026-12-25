@@ -34,17 +34,17 @@ MAX_TOOL_LOOPS = 20
 MAX_MODEL_CALLS = 20
 MAX_PROMPT_CHARS = 6000
 
-# 凭证字段名：token 用单数边界（access_token / token），复数 tokens 是模型用量计数，不脱敏。
-_SECRET_KEY_RE = re.compile(
-    r"(password|passwd|pwd|(?<![a-z])token(?![a-z])|access[_-]?token|api[_-]?key|"
-    r"apikey|secret|authorization|cookie|credential)", re.I)
-
+# 凭证名唯一词表：token 用单数边界（access_token / token），复数 tokens 是模型用量计数，不脱敏。
+_SECRET_NAME = (
+    r"(?:password|passwd|pwd|(?<![a-z])token(?![a-z])|access[_-]?token|"
+    r"api[_-]?key|apikey|secret|authorization|cookie|credential)"
+)
+_SECRET_KEY_RE = re.compile(_SECRET_NAME, re.I)
 _ASSIGN_RE = re.compile(
-    r"((?:password|passwd|pwd|token|access[_-]?token|api[_-]?key|apikey|"
-    r"secret|authorization)\s*[:=]\s*)([^\s,;\"'&]+)", re.I)
+    r"(" + _SECRET_NAME + r"\s*[:=]\s*)([^\s,;\"'&]+)", re.I)
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.I)
 _QUERY_SECRET_RE = re.compile(
-    r"((?:access_token|token|api_key|apikey|password|secret)=)([^&\s]+)", re.I)
+    r"(" + _SECRET_NAME + r"=)([^&\s]+)", re.I)
 _SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b")
 _EMAIL_RE = re.compile(r"[\w.+\-]+@[\w\-]+\.[\w.\-]+")
 _PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)(\d{4})(\d{4})(?!\d)")

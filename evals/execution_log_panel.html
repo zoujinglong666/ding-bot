@@ -591,30 +591,18 @@ function loopsHtml(detail) {
   </div>`;
 }
 
-const SELF_REPAIR_KIND_CN = {
-  model_billing: '模型账户余额不足',
-  model_rate_limit: '模型限流',
-  model_failure: '模型链路异常',
-  tool_timeout: '工具调用超时',
-  tool_failure: '工具调用失败',
-  reply_qc_blocked: '回复质检拦截',
-  coverage_gap: '覆盖缺口',
-  budget_exhausted: '处理时间预算耗尽',
-  turn_error: '回合执行异常',
-  empty_answer: '最终答复为空',
-  optional_model_failure: '可选辅助模型失败',
-};
-
 function selfRepairHtml(detail) {
   const r = detail.self_repair || {};
   if (!r || !r.primary_kind) return '';
   const actions = Array.isArray(r.actions) ? r.actions : [];
-  const kinds = Array.isArray(r.failure_kinds) ? r.failure_kinds : [];
+  const kinds = Array.isArray(r.failure_kinds_cn) ? r.failure_kinds_cn
+    : (Array.isArray(r.failure_kinds) ? r.failure_kinds : []);
+  const kindTitle = r.primary_kind_cn || r.primary_kind;
   const severity = r.severity === 'critical' ? 'error' : (r.severity === 'warning' ? 'warn' : 'ok');
   const badge = r.severity === 'critical' ? '严重' : (r.severity === 'warning' ? '注意' : '提示');
   const recurrence = Number(r.recurrence || 0);
   return `<section class="panel">
-    <div class="panel-head"><h2>日志切片自我修复</h2><span class="sub">${esc(cn(SELF_REPAIR_KIND_CN, r.primary_kind))} · ${esc(r.status || '')}</span></div>
+    <div class="panel-head"><h2>日志切片自我修复</h2><span class="sub">${esc(kindTitle)} · ${esc(r.status || '')}</span></div>
     <div class="diag-list">
       <div class="diag-item ${severity}">
         <span class="diag-badge">${badge}</span>

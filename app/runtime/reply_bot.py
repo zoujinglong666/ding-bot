@@ -4545,8 +4545,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
 
     def _failure_answer() -> str:
         # 结构化观测：自我修复只读事件不猜文案（turn.budget_exhausted）。
-        journal_emit("turn.budget_exhausted",
-                     reason="回答轮次耗尽" if failed_tools else "剩余时间不足 5 秒",
+        reason = ("剩余时间不足" if _remaining(deadline) <= 5 else "回答轮次耗尽")
+        journal_emit("turn.budget_exhausted", reason=reason,
                      failed_tools=len(failed_tools))
         if not failed_tools:
             return "（处理时间已用完，先回复到这里；换个问法再 @ 我试试）"

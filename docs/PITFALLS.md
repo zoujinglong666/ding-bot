@@ -2503,7 +2503,9 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
   `classify_tool_failure` 把「计算失败」归 `code_error`（建议检查语法与参数引用）。
 - **自我修复归因粒度**：`Finding` 带 `signature`，工具失败按 `工具+失败类型` 拆分；
   重复计数用 `repairs.signature`（`count_recent_signature`，旧库启动时自动 ALTER 迁移），
-  `tool_failure` 不再默认 `escalate_admin`（critical 或同签名重复达阈值才升级）。
+  `tool_failure` 不再默认 `escalate_admin`（critical 或同签名重复达阈值才升级）；
+  每个失败类型的标签/建议/学习/升级/模型反思开关只在 `RepairKind`/`_REPAIR_KINDS` 登记一次
+  （面板经 `KIND_LABELS` 注入 `primary_kind_cn/failure_kinds_cn`，前后端不再各留一份中文表）。
 - **反思可用性**：`SELF_REPAIR_SYSTEM_PROMPT` 限定每字段 ≤60 字，`max_tokens` 420，
   解析失败打日志；`to_prompt()` 收缩列表字段保持 JSON 有效；`log_slice._is_secret_key`
   的 `_SECRET_KEY_RE` 用单数 token 边界（`token(?!s)`）排除用量计数字段；

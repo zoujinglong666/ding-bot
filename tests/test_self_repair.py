@@ -634,6 +634,8 @@ class DashboardIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(detail)
         assert detail is not None
         self.assertEqual(detail["self_repair"]["primary_kind"], "tool_timeout")
+        self.assertEqual(detail["self_repair"]["primary_kind_cn"], "工具调用超时")
+        self.assertEqual(detail["self_repair"]["failure_kinds_cn"], ["工具调用超时"])
         self.assertEqual(detail["meta"]["self_repair"]["status"], "applied")
         self.assertTrue(any("自我修复" in d["title"] for d in detail["diagnosis"]))
         self.assertTrue(any(e["event"] == "self_repair.completed" and e["title"] == "自我修复"
@@ -696,6 +698,14 @@ class DashboardIntegrationTest(unittest.TestCase):
         from evals import answer_dashboard as dash
         with patch.dict(os.environ, {"SELF_REPAIR_DB": str(Path(self.tmp.name) / "none.sqlite")}):
             self.assertEqual(dash._load_self_repairs(), [])
+
+    def test_repair_kind_labels_have_single_source(self) -> None:
+        from evals import answer_dashboard as dash
+        self.assertIs(dash._SELF_REPAIR_KIND_CN, self_repair.KIND_LABELS)
+        self.assertIn("tool_timeout", self_repair.KIND_LABELS)
+        html = (Path(__file__).resolve().parent.parent / "evals" /
+                "execution_log_panel.html").read_text(encoding="utf-8")
+        self.assertNotIn("SELF_REPAIR_KIND_CN", html)
 
 
 if __name__ == "__main__":

@@ -167,22 +167,6 @@ class RepairStore:
                 conn.close()
         return [x for x in (self._row(r) for r in rows) if x]
 
-    def count_recent_kind(self, primary_kind: str, since_ts: str,
-                          exclude_trace: str = "") -> int:
-        if not primary_kind:
-            return 0
-        with self._lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    "SELECT COUNT(*) AS n FROM repairs WHERE primary_kind = ?"
-                    " AND ts >= ? AND trace_id != ?",
-                    (primary_kind, str(since_ts or ""), str(exclude_trace or ""))
-                ).fetchone()
-            finally:
-                conn.close()
-        return int(row["n"] if row else 0)
-
     def count_recent_signature(self, signature: str, since_ts: str,
                                exclude_trace: str = "") -> int:
         """按失败签名统计近期重复次数；旧记录 signature 为空时回退 primary_kind。"""

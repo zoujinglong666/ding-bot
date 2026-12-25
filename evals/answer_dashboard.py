@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from aiohttp import web  # noqa: E402
 
 from app.agent_core.pipeline.degrade import OPTIONAL_MODEL_PURPOSES  # noqa: E402
+from app.agent_core.self_repair import KIND_LABELS as _SELF_REPAIR_KIND_CN  # noqa: E402
 from app.agent_core.state_paths import state_path  # noqa: E402
 from evals.answer_eval import check_case, load_cases, normalize  # noqa: E402
 
@@ -397,19 +398,9 @@ _EVENT_TITLES = {
     "self_repair.completed": "自我修复",
 }
 
-_SELF_REPAIR_KIND_CN = {
-    "model_billing": "模型账户余额不足",
-    "model_rate_limit": "模型限流",
-    "model_failure": "模型链路异常",
-    "tool_timeout": "工具调用超时",
-    "tool_failure": "工具调用失败",
-    "reply_qc_blocked": "回复质检拦截",
-    "coverage_gap": "覆盖缺口",
-    "budget_exhausted": "处理时间预算耗尽",
-    "turn_error": "回合执行异常",
-    "empty_answer": "最终答复为空",
-    "optional_model_failure": "可选辅助模型失败",
-}
+_REPAIR_SELECT_COLUMNS = (
+    "ts, trace_id, namespace, status, severity, primary_kind,"
+    " failure_kinds, actions, root_cause, advice, model_used, recurrence, summary")
 
 
 def _parse_ts(text: str) -> datetime | None:
@@ -922,6 +913,8 @@ def _load_trace_detail(trace_id: str) -> dict | None:
                         "advice", "model_used", "recurrence", "summary"):
                 if key in repair_ledger:
                     self_repair[key] = repair_ledger[key]
+        if self_repair:
+            _with_repair_labels(self_repair)
         # 控制台日志的 [TOOL] 行不带 trace= 前缀：按本 trace 的时间窗取，才能拿到
         # 工具入参/返回摘要/失败原因（老日志只有控制台记录了超时原因）。
         start_ts = str(events[0]["ts"]) if events else str(row["ts"] or "")
@@ -1040,6 +1033,26 @@ async def api_log_trace(request: web.Request) -> web.Response:
                         content_type="application/json")
 
 
+def _repair_item(row: sqlite3.Row) -> dict:
+    item = {key: row[key] for key in _REPAIR_SELECT_COLUMNS.split(", ")}
+    item["failure_kinds"] = _json_list(item.get("failure_kinds"))
+    item["actions"] = _json_list(item.get("actions"))
+    item["model_used"] = bool(item.get("model_used"))
+    item["recurrence"] = int(item.get("recurrence") or 0)
+    for key in ("ts", "trace_id", "namespace", "status", "severity",
+                "primary_kind", "root_cause", "advice", "summary"):
+        item[key] = str(item.get(key) or "")
+    return _with_repair_labels(item)
+
+
+def _with_repair_labels(item: dict) -> dict:
+    """面板展示标签由 self_repair.KIND_LABELS 唯一提供，前后端不再各维护一份。"""
+    item["primary_kind_cn"] = _cn(_SELF_REPAIR_KIND_CN, item.get("primary_kind"))
+    kinds = item.get("failure_kinds") if isinstance(item.get("failure_kinds"), list) else []
+    item["failure_kinds_cn"] = [_cn(_SELF_REPAIR_KIND_CN, k) for k in kinds]
+    return item
+
+
 def _load_repair_record(trace_id: str) -> dict:
     """只读 self_repair.sqlite：补齐旧事件的 root_cause/advice 等台账字段。"""
     path = state_path("self_repair.sqlite", "SELF_REPAIR_DB")
@@ -1052,19 +1065,13 @@ def _load_repair_record(trace_id: str) -> dict:
         return {}
     try:
         row = conn.execute(
-            "select * from repairs where trace_id = ? limit 1",
+            f"select {_REPAIR_SELECT_COLUMNS} from repairs where trace_id = ? limit 1",
             (str(trace_id),)).fetchone()
     except sqlite3.Error:
         return {}
     finally:
         conn.close()
-    if row is None:
-        return {}
-    item = dict(row)
-    item["failure_kinds"] = _json_list(item.get("failure_kinds"))
-    item["actions"] = _json_list(item.get("actions"))
-    item["model_used"] = bool(item.get("model_used"))
-    return item
+    return _repair_item(row) if row is not None else {}
 
 
 def _load_self_repairs(limit: int = 50) -> list[dict]:
@@ -1079,32 +1086,13 @@ def _load_self_repairs(limit: int = 50) -> list[dict]:
         return []
     try:
         rows = conn.execute(
-            "select ts, trace_id, namespace, status, severity, primary_kind,"
-            " failure_kinds, actions, root_cause, advice, model_used, recurrence,"
-            " summary from repairs order by id desc limit ?",
+            f"select {_REPAIR_SELECT_COLUMNS} from repairs order by id desc limit ?",
             (max(1, min(500, int(limit))),)).fetchall()
     except sqlite3.Error:
         return []
     finally:
         conn.close()
-    out: list[dict] = []
-    for r in rows:
-        out.append({
-            "ts": str(r["ts"] or ""),
-            "trace_id": str(r["trace_id"] or ""),
-            "namespace": str(r["namespace"] or ""),
-            "status": str(r["status"] or ""),
-            "severity": str(r["severity"] or ""),
-            "primary_kind": str(r["primary_kind"] or ""),
-            "failure_kinds": _json_list(r["failure_kinds"]),
-            "actions": _json_list(r["actions"]),
-            "root_cause": str(r["root_cause"] or ""),
-            "advice": str(r["advice"] or ""),
-            "model_used": bool(r["model_used"]),
-            "recurrence": int(r["recurrence"] or 0),
-            "summary": str(r["summary"] or ""),
-        })
-    return out
+    return [_repair_item(r) for r in rows]
 
 
 def _json_list(raw: object) -> list:

@@ -600,8 +600,6 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
     role = (args.get("role") or "").strip()
     gender = (args.get("gender") or "").strip()
     names = normalize_contact_names(args.get("names"))
-    if names and not name:
-        name = names[0]
     if not dept and not name and not role and not names:
         return "请提供 name（姓名）、dept（部门名）、names（多个姓名/姓氏批次）或 role（职位/岗位）"
     if dept:
@@ -612,6 +610,8 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
         except (TypeError, ValueError):
             batch_limit = 8
         return await _search_contacts_batch(names, gender, batch_limit)
+    if not name and names:
+        name = names[0]
     query = role or name
     people = None
     matched_role = role

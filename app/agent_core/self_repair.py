@@ -65,27 +65,68 @@ SELF_REPAIR_SYSTEM_PROMPT = (
     "拿不准就写「原因不确定」，不要编造切片里没有的事实。"
 )
 
-_ADVICE_BY_KIND = {
-    "model_billing": "模型账户余额不足时停止重试，由管理员充值或更换 API Key 后再恢复；期间保留固定命令可用。",
-    "model_rate_limit": "模型限流期间走固定命令或稍后重试，不要连续重试消耗额度。",
-    "model_failure": "模型链路异常时明确告知用户原因并保留固定命令；恢复前不要用降级结果冒充正常答案。",
-    "tool_timeout": "查询超时或预算不足时缩小查询范围/改用更具体条件，仍失败就如实说明并给出建议，不要同参数反复等待。",
-    "tool_failure": "工具失败时不要猜测结果，按失败原因补齐参数或换查询方式，仍失败就如实告知用户。",
-    "reply_qc_blocked": "只使用工具证据里可引用的事实和数量，避免输出内部标记；被质检拦截时按安全说明回复。",
-    "coverage_gap": "多诉求问题要逐条覆盖；出现覆盖缺口先补查缺失子问题，仍无法确认就明确说明未覆盖部分。",
-    "budget_exhausted": "处理时间不足时先保留已获得的证据并明确说明未完成部分，优先减少重复查询和缩小范围。",
-    "turn_error": "出现未预期异常时先检查日志切片与工具证据，向用户说明原因并避免静默失败或重复发送。",
-    "empty_answer": "出现空答复时检查模型与工具证据，向用户明确说明异常原因，不要静默或发送空消息。",
-}
+@dataclass(frozen=True)
+class RepairKind:
+    """一个失败大类的全部口径（中文名/默认建议/是否沉淀经验/是否升级/是否允许模型反思）。
 
-_ESCALATE_KINDS = {
-    "model_billing", "model_failure", "reply_qc_blocked",
-    "turn_error", "empty_answer",
+    新增失败类型只在这张表登记一次，归因/修复计划/面板展示都读取这里；
+    不再在多个字典和 if 分支里各维护一份。
+    """
+
+    label: str
+    advice: str = ""
+    learnable: bool = False
+    escalate: bool = False
+    model_reflection: bool = True
+
+
+_REPAIR_KINDS: dict[str, RepairKind] = {
+    "model_billing": RepairKind(
+        "模型账户余额不足",
+        "模型账户余额不足时停止重试，由管理员充值或更换 API Key 后再恢复；期间保留固定命令可用。",
+        escalate=True, model_reflection=False),
+    "model_rate_limit": RepairKind(
+        "模型限流",
+        "模型限流期间走固定命令或稍后重试，不要连续重试消耗额度。",
+        learnable=True, model_reflection=False),
+    "model_failure": RepairKind(
+        "模型链路异常",
+        "模型链路异常时明确告知用户原因并保留固定命令；恢复前不要用降级结果冒充正常答案。",
+        learnable=True, escalate=True),
+    "tool_timeout": RepairKind(
+        "工具调用超时",
+        "查询超时或预算不足时缩小查询范围/改用更具体条件，仍失败就如实说明并给出建议，不要同参数反复等待。",
+        learnable=True),
+    "tool_failure": RepairKind(
+        "工具调用失败",
+        "工具失败时不要猜测结果，按失败原因补齐参数或换查询方式，仍失败就如实告知用户。",
+        learnable=True),
+    "reply_qc_blocked": RepairKind(
+        "回复质检拦截",
+        "只使用工具证据里可引用的事实和数量，避免输出内部标记；被质检拦截时按安全说明回复。",
+        learnable=True, escalate=True),
+    "coverage_gap": RepairKind(
+        "覆盖缺口",
+        "多诉求问题要逐条覆盖；出现覆盖缺口先补查缺失子问题，仍无法确认就明确说明未覆盖部分。",
+        learnable=True),
+    "budget_exhausted": RepairKind(
+        "处理时间预算耗尽",
+        "处理时间不足时先保留已获得的证据并明确说明未完成部分，优先减少重复查询和缩小范围。",
+        learnable=True),
+    "turn_error": RepairKind(
+        "回合执行异常",
+        "出现未预期异常时先检查日志切片与工具证据，向用户说明原因并避免静默失败或重复发送。",
+        escalate=True),
+    "empty_answer": RepairKind(
+        "最终答复为空",
+        "出现空答复时检查模型与工具证据，向用户明确说明异常原因，不要静默或发送空消息。",
+        escalate=True),
+    "optional_model_failure": RepairKind(
+        "可选辅助模型失败", model_reflection=False),
 }
-_LEARNABLE_KINDS = {
-    "model_rate_limit", "model_failure", "tool_timeout", "tool_failure",
-    "reply_qc_blocked", "coverage_gap", "budget_exhausted",
-}
+# 派生视图：标签给面板/观测，advice 给确定性修复计划（唯一数据源仍是 _REPAIR_KINDS）。
+KIND_LABELS = {k: v.label for k, v in _REPAIR_KINDS.items()}
+_ADVICE_BY_KIND = {k: v.advice for k, v in _REPAIR_KINDS.items()}
 
 
 @dataclass
@@ -118,7 +159,6 @@ class RepairPlan:
     severity: str
     failure_kinds: list[str]
     actions: list[str]
-    advance: str
     root_cause: str
     advice: str
     findings: list[Finding]
@@ -301,15 +341,18 @@ def plan_repairs(findings: list[Finding], recurrence: int = 1) -> RepairPlan:
             primary_kind=findings[0].kind if findings else "",
             severity=_severity_max([f.severity for f in findings]),
             failure_kinds=[f.kind for f in findings],
-            actions=[], advance="", root_cause="", advice="", findings=findings,
+            actions=[], root_cause="", advice="", findings=findings,
             recurrence=recurrence,
             signature=(findings[0].signature or findings[0].kind) if findings else "")
     primary = _primary_finding(active) or active[0]
     severity = _severity_max([f.severity for f in active])
     actions: list[str] = ["memory_episode"]
-    if any(f.kind in _LEARNABLE_KINDS or f.suggestion for f in active):
+    specs = [_REPAIR_KINDS.get(f.kind, RepairKind("")) for f in active]
+    if any(spec.learnable or f.suggestion
+           for spec, f in zip(specs, active, strict=True)):
         actions.append("memory_procedure")
-    escalate = (any(f.kind in _ESCALATE_KINDS or f.severity == "critical" for f in active)
+    escalate = (any(spec.escalate or f.severity == "critical"
+                     for spec, f in zip(specs, active, strict=True))
                 or recurrence >= SELF_REPAIR_RECURRENCE_THRESHOLD)
     if escalate:
         actions.append("escalate_admin")
@@ -324,7 +367,6 @@ def plan_repairs(findings: list[Finding], recurrence: int = 1) -> RepairPlan:
         severity=severity,
         failure_kinds=list(dict.fromkeys(f.kind for f in active)),
         actions=actions,
-        advance="；".join(advice_parts)[:500],
         root_cause="；".join(root_parts)[:500],
         advice="；".join(advice_parts)[:500],
         findings=active,
@@ -358,11 +400,12 @@ def parse_model_reflection(content: Any) -> dict | None:
 
 
 def model_reflection_allowed(findings: list[Finding]) -> bool:
-    """模型链本身故障/余额不足/限流时不再调用模型反思，避免雪上加霜。"""
-    kinds = {f.kind for f in findings if f.severity in ("warning", "critical")}
-    if not kinds:
+    """是否允许调用模型反思：由失败类型登记表决定（余额不足/限流时不调用）。"""
+    active = [f for f in findings if f.severity in ("warning", "critical")]
+    if not active:
         return False
-    return not bool(kinds & {"model_billing", "model_rate_limit"})
+    return all(_REPAIR_KINDS.get(f.kind, RepairKind("")).model_reflection
+               for f in active)
 
 
 def _procedure_trigger(plan: RepairPlan, log_slice: LogSlice) -> str:
@@ -467,12 +510,14 @@ async def _run_reflector(reflector: Callable | None, log_slice: LogSlice,
         return None
 
 
-async def repair_slice(log_slice: LogSlice, *, store: RepairStore,
-                       memory_store: Any = None, reflector: Callable | None = None,
-                       now: datetime | None = None, allow_model: bool = True,
-                       model_state: dict | None = None) -> dict | None:
-    """对单个切片做诊断并落修复；没有可修复问题时返回 None。"""
-    findings = diagnose_slice(log_slice)
+async def _repair_diagnosed(log_slice: LogSlice, findings: list[Finding], *,
+                            store: RepairStore,
+                            memory_store: Any = None,
+                            reflector: Callable | None = None,
+                            now: datetime | None = None,
+                            allow_model: bool = True,
+                            model_state: dict | None = None) -> dict | None:
+    """消费已诊断 findings 落修复；没有可修复问题时返回 None。"""
     active = [f for f in findings if f.severity in ("warning", "critical")]
     if not active:
         return None
@@ -566,6 +611,17 @@ async def repair_slice(log_slice: LogSlice, *, store: RepairStore,
         slice_truncated=log_slice.truncated,
     )
     return repair
+
+
+async def repair_slice(log_slice: LogSlice, *, store: RepairStore,
+                       memory_store: Any = None, reflector: Callable | None = None,
+                       now: datetime | None = None, allow_model: bool = True,
+                       model_state: dict | None = None) -> dict | None:
+    """对单个切片做诊断并落修复；没有可修复问题时返回 None。"""
+    return await _repair_diagnosed(
+        log_slice, diagnose_slice(log_slice), store=store,
+        memory_store=memory_store, reflector=reflector, now=now,
+        allow_model=allow_model, model_state=model_state)
 
 
 async def repair_trace(trace_id: str, *, log_db_path: str | Path | None = None,
@@ -666,8 +722,8 @@ async def scan_and_repair(*, log_db_path: str | Path | None = None,
             if existing:
                 last_id = row_id
                 continue
-            repair = await repair_slice(
-                log_slice, store=store, memory_store=memory_store,
+            repair = await _repair_diagnosed(
+                log_slice, findings, store=store, memory_store=memory_store,
                 reflector=reflector if use_model else None,
                 now=now, allow_model=use_model, model_state=model_state)
             if repair is None:
@@ -835,7 +891,8 @@ if __name__ == "__main__":
 
 
 __all__ = [
-    "Finding", "RepairPlan", "diagnose_slice", "plan_repairs",
+    "Finding", "RepairPlan", "RepairKind", "KIND_LABELS",
+    "diagnose_slice", "plan_repairs",
     "parse_model_reflection", "model_reflection_allowed", "repair_slice",
     "repair_trace", "scan_and_repair", "default_reflector",
     "self_repair_loop", "main",

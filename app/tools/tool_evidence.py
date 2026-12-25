@@ -248,11 +248,11 @@ def _tool_subject(name: str, args: dict) -> str:
         n = str(a.get("name") or "").strip()
         d = str(a.get("dept") or "").strip()
         r = str(a.get("role") or "").strip()
-        names_val = a.get("names")
-        if isinstance(names_val, (list, tuple)) and names_val:
-            return "人员：" + "、".join(str(x) for x in names_val[:12])
-        if isinstance(names_val, str) and names_val.strip():
-            return "人员：" + names_val.strip()[:80]
+        if a.get("names"):
+            from app.tools.directory_tools import normalize_contact_names
+            names = normalize_contact_names(a.get("names"))
+            if names:
+                return "人员：" + "、".join(names[:12])[:80]
         if n:
             return f"人员：{n}"
         if d:
