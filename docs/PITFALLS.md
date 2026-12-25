@@ -2289,6 +2289,37 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 33：发给用户的答案没有统一质检（回复事实校验缺失，2026-12-25）
+
+### 现象
+
+- `answer_with_tools._finalize_text` 只对 ReAct 生成路径做人员字段/编号校验；
+  确定性 handler、多任务汇总、快路径、意图门禁答复等路径直接发送，绕过了校验；
+- 执行日志里没有「回复事实校验开始/完成」事件，事后无法判断一条答复是否过了事实/数量检查；
+- 若最终文本残留 `[TOOL]`、工具护栏、未解析 `$1` 或与证据不符的人数/人名，会直接发给用户。
+
+### 根因
+
+「回复质检」没有归属层：事实校验、数量校验、内部标记清理散落在局部路径，
+没有在唯一发送出口（`app/agent_core/turn.py::compose_turn`）统一执行。
+
+### 修法（唯一归属点）
+
+- 新增 `app/agent_core/reply_qc.py`：
+  - `begin_turn_observations` / `record_tool_observation` / `end_turn_observations`：
+    每回合收集 `_run_tool_impl` 成功返回的结构化证据；
+  - `check_reply` 统一做 5 项校验：非空、内部标记泄漏（工具护栏/`[TOOL]`/`[IMAGE]`/未解析 `$1.`）、
+    事实断言（`verify_grounding` 人员/部门字段）、人数一致性（「N 人/成员」必须出现在证据或原问题）、
+    引用编号（无依据构建号/提交号/E 编号自动脱敏）；
+  - 严重问题（空答复/内部标记/无证据事实/人数不一致）拦截并替换为安全说明，修正类问题保留但记录；
+  - `verify_and_trace` 写入 `reply.verify.started` / `reply.verify.completed`（含 checks/issues/summary）。
+- `app/agent_core/turn.py::compose_turn` 在 `polish`/`notice` 之后、发送之前调用 `verify_and_trace`，
+  所有文本出口统一生效；`handle_event` 负责本回合证据上下文 begin/end。
+- 日志面板 `answer_dashboard` 增加「回复事实校验开始/完成」事件标题、中文摘要、诊断条目与前端中文字段。
+- 黄金：`tests/test_reply_qc.py` + `run_verified.py::reply_qc_gate`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

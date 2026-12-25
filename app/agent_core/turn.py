@@ -73,6 +73,14 @@ async def compose_turn(
     if polish is not None:
         text = polish(text)
     text = notice(text)
+    # 回复质检唯一出口：所有文本发送前都在这里校验（事实断言/数量/内部标记/引用编号），
+    # 并记录 reply.verify.started / reply.verify.completed 供执行日志面板展示。
+    from app.agent_core.reply_qc import verify_and_trace
+    qc = verify_and_trace(
+        text, question=turn.question, sender=turn.sender,
+        sender_id=turn.sender_id, tag=turn.tag,
+        display_name=display_name(turn.sender, turn.sender_id))
+    text = qc.answer
     sent = bool(await send(turn.chat_id, text))
     if sent and record is not None:
         safe_q = safe_log(turn.chat_id, turn.question)

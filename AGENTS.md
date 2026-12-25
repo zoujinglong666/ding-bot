@@ -427,6 +427,11 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              `/api/logs/trace/{trace_id}`，前端 `evals/execution_log_panel.html`
              （统计卡片/工具循环调用含失败原因与建议/诊断/执行时间线，只读 agent_logs.sqlite；
              老日志从控制台 `[TOOL] 工具 -> ...` 按时间对齐补失败原因与返回摘要）；
+           · 回复质检唯一归属点：`app/agent_core/reply_qc.py`（`compose_turn` 发送前调用）：
+             每回合收集成功工具证据 → 校验非空/内部标记/事实断言/人数一致性/引用编号；
+             严重问题拦截替换安全说明，无依据编号脱敏；写 `reply.verify.started/completed`
+             事件供日志面板展示「回复事实校验开始/完成」；黄金 `tests/test_reply_qc.py` +
+             `run_verified.py::reply_qc_gate`；
            · 黄金用例 `tests/test_diagram_and_trace_panel.py` + `run_verified.py::diagram_dept_panel_loop`。
 已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
           · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：

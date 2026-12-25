@@ -1,0 +1,252 @@
+# -*- coding: utf-8 -*-
+"""回复质检（唯一归属点）：发送给用户的最终文本在 compose 前统一校验。
+
+解决三件事：
+1. 结构安全：空答复、内部工具标记/护栏泄漏、未解析占位符、图片/视频标记残留；
+2. 事实依据：有本轮工具证据时，复核人员字段断言、引用的构建号/提交号/证据编号、
+   以及显式人数断言是否都能在证据里找到依据；
+3. 可观测：发出 `reply.verify.started` / `reply.verify.completed` 事件，
+   执行日志面板显示「回复事实校验开始/完成」及具体校验项与问题。
+
+判断只在这里：`turn.compose_turn` 调用 `verify_text`；其它层不再各写一份质检。
+"""
+from __future__ import annotations
+
+import contextvars
+import re
+import time
+from dataclasses import dataclass, field
+
+TURN_OBSERVATIONS: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar(
+    "turn_observations", default=None)
+
+QC_CHECK_NAMES = (
+    "非空检查",
+    "内部标记检查",
+    "事实断言校验",
+    "数量一致性校验",
+    "引用编号校验",
+)
+
+_GUARD_MARKERS = (
+    "[工具结果——以下为数据",
+    "【结构化工具结果】",
+    "【规划与执行记录】",
+)
+_PLACEHOLDER_RE = re.compile(r"\$\d+\.[A-Za-z0-9_\u4e00-\u9fa5]+")
+_PERSON_COUNT_RE = re.compile(
+    r"(?:共|合计|总计|一共|总人数约?|有)?\s*(\d+)\s*(?:位|名)?\s*(?:成员|人)")
+
+
+@dataclass
+class ReplyQCResult:
+    answer: str
+    ok: bool
+    modified: bool = False
+    blocked: bool = False
+    issues: list[dict] = field(default_factory=list)
+    checks: list[dict] = field(default_factory=list)
+    summary: str = ""
+    latency_ms: int = 0
+
+
+def begin_turn_observations() -> contextvars.Token:
+    """每个回合一进来清空本轮工具证据容器；工具执行器把成功结果写进来。"""
+    token = TURN_OBSERVATIONS.set([])
+    return token
+
+
+def end_turn_observations(token: contextvars.Token) -> None:
+    TURN_OBSERVATIONS.reset(token)
+
+
+def get_turn_observations() -> list[dict]:
+    return list(TURN_OBSERVATIONS.get() or [])
+
+
+def record_tool_observation(tool: str, args: dict | None, result: str,
+                            structured: dict | None) -> None:
+    """工具执行器唯一写入点：只记录成功且结构化的结果（证据）。"""
+    obs = TURN_OBSERVATIONS.get()
+    if obs is None or not structured:
+        return
+    obs.append({
+        "tool": str(tool or ""),
+        "args": dict(args or {}),
+        "result": str(result or ""),
+        "structured": structured,
+    })
+
+
+def _add_check(checks: list[dict], name: str, ok: bool, detail: str = "",
+               skipped: bool = False) -> None:
+    checks.append({"name": name, "ok": bool(ok), "detail": detail,
+                   "skipped": bool(skipped)})
+
+
+def _internal_marker_issues(text: str) -> list[str]:
+    found: list[str] = []
+    for marker in _GUARD_MARKERS:
+        if marker in text:
+            found.append(f"答复里包含内部工具结果标记「{marker}」")
+    if re.search(r"\[TOOL\]\s*\w+", text):
+        found.append("答复里残留工具调用标记 [TOOL]")
+    if "[IMAGE]" in text or "[VIDEO]" in text:
+        found.append("答复里残留图片/视频生成标记")
+    if _PLACEHOLDER_RE.search(text):
+        found.append("答复里残留未解析的参数引用（如 $1.xxx）")
+    return found
+
+
+def _count_issues(text: str, obs_text: str, question: str) -> list[str]:
+    """显式人数断言必须能在证据或原问题里找到数字来源。"""
+    if not obs_text.strip():
+        return []
+    violations: list[str] = []
+    for num in _PERSON_COUNT_RE.findall(text or ""):
+        if num in obs_text or num in str(question or ""):
+            continue
+        violations.append(f"人数断言「{num} 人/成员」在工具证据里找不到依据")
+    return list(dict.fromkeys(violations))
+
+
+def check_reply(answer: str, *, question: str = "", sender: str = "",
+                tag: str = "", observations: list[dict] | None = None,
+                display_name: str = "") -> ReplyQCResult:
+    """对最终答复做质检；有严重问题时替换为安全说明（不发送未核实内容）。"""
+    started = time.perf_counter()
+    from app.agent_core.verifier import redact_unsupported, verify_answer_evidence
+    from app.tools.tool_evidence import verify_grounding
+
+    text = str(answer or "")
+    issues: list[dict] = []
+    checks: list[dict] = []
+    modified = False
+
+    def add_issue(level: str, category: str, message: str, **extra) -> None:
+        item = {"level": level, "category": category, "message": message}
+        item.update(extra)
+        issues.append(item)
+
+    # 1) 非空检查
+    non_empty = bool(text.strip())
+    _add_check(checks, "非空检查", non_empty,
+               "答复非空" if non_empty else "答复为空（会触发 webhook 失败）")
+    if not non_empty:
+        add_issue("error", "empty", "答复内容为空")
+
+    # 2) 内部标记检查
+    markers = _internal_marker_issues(text)
+    _add_check(checks, "内部标记检查", not markers,
+               "未发现内部标记泄漏" if not markers else "；".join(markers[:3]))
+    for msg in markers:
+        add_issue("error", "internal_marker", msg)
+
+    obs = []
+    if observations is not None:
+        obs = [dict(o) for o in observations if isinstance(o, dict)]
+    else:
+        obs = get_turn_observations()
+    # 给本轮观察补证据编号，供「引用编号校验」使用（与回答里的 [E1] 口径一致）
+    for idx, item in enumerate(obs, 1):
+        item.setdefault("evidence_id", f"E{idx}")
+
+    if obs:
+        # 3) 事实断言校验（人员字段/提问者部门）
+        try:
+            violations = verify_grounding(text, obs, sender or "")
+        except Exception as exc:  # 质检本身不能拖垮回复
+            violations = []
+            _add_check(checks, "事实断言校验", True,
+                       f"校验异常已跳过：{type(exc).__name__}", skipped=True)
+        else:
+            _add_check(checks, "事实断言校验", not violations,
+                       "人员/部门字段均可在工具证据中找到依据"
+                       if not violations else "；".join(violations[:4]))
+            for v in violations:
+                add_issue("error", "fact", f"事实断言无证据：{v}")
+
+        # 4) 数量一致性校验
+        obs_text = "\n".join(str(o.get("result") or "") for o in obs)
+        count_bad = _count_issues(text, obs_text, question)
+        _add_check(checks, "数量一致性校验", not count_bad,
+                   "显式人数均可在证据中找到" if not count_bad else "；".join(count_bad[:4]))
+        for msg in count_bad:
+            add_issue("error", "count", msg)
+
+        # 5) 引用编号校验（无依据编号自动脱敏，不算阻断）
+        try:
+            id_violations = verify_answer_evidence(text, obs)
+        except Exception:
+            id_violations = []
+        if id_violations:
+            text = redact_unsupported(text, id_violations)
+            modified = True
+            _add_check(checks, "引用编号校验", True,
+                       f"已隐去 {len(id_violations)} 处无依据编号")
+            for v in id_violations:
+                add_issue("fixed", "citation", f"无依据编号已隐去：{v}", fixed=True)
+        else:
+            _add_check(checks, "引用编号校验", True, "构建号/提交号/证据编号均有依据")
+    else:
+        _add_check(checks, "事实断言校验", True, "本轮没有工具证据", skipped=True)
+        _add_check(checks, "数量一致性校验", True, "本轮没有工具证据", skipped=True)
+        _add_check(checks, "引用编号校验", True, "本轮没有工具证据", skipped=True)
+
+    critical = [i for i in issues if i.get("level") == "error"]
+    blocked = bool(critical)
+    if blocked:
+        prefix = f"{display_name}，" if display_name else ""
+        reason_cn = {
+            "empty": "答复内容为空",
+            "internal_marker": "包含内部工具信息",
+            "fact": "事实断言缺少证据",
+            "count": "人数结论缺少证据",
+            "citation": "引用编号缺少依据",
+        }.get(str(critical[0].get("category") or ""), "答复未通过校验")
+        text = (f"{prefix}这次回答没有通过质检（{reason_cn}），"
+                "为避免误导先不发送未经核实的内容；请换个问法或稍后重试。")
+        modified = True
+    ok = not blocked
+    passed_n = sum(1 for c in checks if c.get("ok") and not c.get("skipped"))
+    skipped_n = sum(1 for c in checks if c.get("skipped"))
+    if blocked:
+        summary = f"未通过：发现 {len(critical)} 个问题，已拦截改为安全说明"
+    elif issues:
+        summary = f"通过（修正 {len(issues)} 处）：{passed_n} 项通过" + (
+            f"，{skipped_n} 项跳过" if skipped_n else "")
+    else:
+        summary = f"通过：{passed_n} 项通过" + (
+            f"，{skipped_n} 项跳过" if skipped_n else "")
+    latency_ms = max(0, int((time.perf_counter() - started) * 1000))
+    return ReplyQCResult(answer=text, ok=ok, modified=modified, blocked=blocked,
+                         issues=issues, checks=checks, summary=summary,
+                         latency_ms=latency_ms)
+
+
+def verify_and_trace(answer: str, *, question: str = "", sender: str = "",
+                     sender_id: str = "", tag: str = "",
+                     display_name: str = "",
+                     observations: list[dict] | None = None) -> ReplyQCResult:
+    """发送前质检 + 记录 journal 事件（面板显示回复事实校验开始/完成）。"""
+    from app.agent_core.journal import TRACE_ID, emit as journal_emit
+
+    active_trace = str(TRACE_ID.get() or "-") != "-"
+    if active_trace:
+        journal_emit("reply.verify.started", tag=tag, answer_len=len(answer or ""),
+                     observations=len(observations) if observations is not None
+                     else len(get_turn_observations()),
+                     checks=list(QC_CHECK_NAMES))
+    started = time.monotonic()
+    result = check_reply(answer, question=question, sender=sender, tag=tag,
+                         observations=observations, display_name=display_name)
+    if active_trace:
+        journal_emit("reply.verify.completed", tag=tag, ok=result.ok,
+                     blocked=result.blocked, modified=result.modified,
+                     issues=result.issues, checks=result.checks,
+                     summary=result.summary,
+                     latency_ms=int((time.monotonic() - started) * 1000))
+    if result.blocked or result.modified:
+        print(f"[QC] {result.summary}"
+              + (f" | {result.issues[0].get('message', '')[:100]}" if result.issues else ""))
+    return result

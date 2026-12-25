@@ -279,7 +279,8 @@ const EVENT_CN = {
   'tool.completed': '工具调用完成', 'tool.failed': '工具调用失败', 'turn.completed': '回合完成',
   'turn.answered': '最终答复', 'write.pending': '写操作挂起', 'write.executed': '写操作执行',
   'write.pending_answer': '写操作待确认', 'write.confirmed': '写操作已确认',
-  'write.cancelled': '写操作取消', 'write.denied': '写操作被拒绝', 'coverage.gap': '覆盖缺口'
+  'write.cancelled': '写操作取消', 'write.denied': '写操作被拒绝', 'coverage.gap': '覆盖缺口',
+  'reply.verify.started': '回复事实校验开始', 'reply.verify.completed': '回复事实校验完成'
 };
 const ACTION_CN = { continue: '继续', stop: '结束执行', reply: '直接答复', degrade: '降级处理', error: '异常' };
 const SCOPE_CN = {
@@ -307,7 +308,11 @@ const KEY_CN = {
   include_members: '包含直属成员', depth: '层级深度', limit: '返回条数',
   kind: '图表类型', title: '标题', data: '数据', user_id: '用户编号',
   budget_limited: '是否被剩余预算截断', timeout_s: '超时预算', failure_kind: '失败类型',
-  suggestion: '处理建议', result_preview: '返回摘要', args: '调用参数'
+  suggestion: '处理建议', result_preview: '返回摘要', args: '调用参数',
+  answer_len: '答复长度', observations: '工具证据条数', checks: '校验项目',
+  issues: '发现问题', summary: '质检结论', modified: '是否修正', blocked: '是否拦截',
+  skipped: '是否跳过', category: '问题类别', message: '问题说明', fixed: '是否已修正',
+  level: '级别'
 };
 const VALUE_CN = {
   read: '只读', write: '写入', continue: '继续', stop: '结束执行', reply: '直接答复',
@@ -327,7 +332,9 @@ const VALUE_CN = {
   profile: '本人档案', search: '查人/查部门成员', dept_tree: '部门组织架构树',
   timeout: '调用超时', permission: '权限不足', invalid_args: '参数不合法',
   empty: '未查询到结果', upstream: '上游接口异常', exception: '工具执行异常',
-  render: '图表渲染失败', failed: '工具返回失败'
+  render: '图表渲染失败', failed: '工具返回失败',
+  internal_marker: '内部标记泄漏', fact: '事实断言无依据', count: '数量不一致',
+  citation: '引用编号无依据', fixed: '已自动修正', blocked: '已拦截'
 };
 function cn(map, key) {
   const raw = String(key ?? '').trim();

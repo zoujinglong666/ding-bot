@@ -106,6 +106,7 @@ from app.agent_core.pipeline.degrade import (
     is_billing_error as _is_billing_error,
     is_rate_limit as _is_rate_limit,
 )
+from app.agent_core import reply_qc
 from app.agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
 from app.agent_core.semantic_router import route as semantic_route
 from app.agent_core.semantic_router import warmup as semantic_router_warmup
@@ -2592,6 +2593,7 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
                 print(f"[CACHE] hit {name}: {str(ckey)[:80]}")
                 if _evidence_ok(cached):
                     s = _structured_obs(name, args, cached, True)
+                    reply_qc.record_tool_observation(name, args, cached, s)
                     return f"{TOOL_GUARD_PREFIX}\n{_render_structured_obs(s)}", s
                 return f"{TOOL_GUARD_PREFIX}\n{cached}", None
     # ③ 执行（默认 TOOL_TIMEOUT，异常结构化降级）
@@ -2645,6 +2647,7 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
     if not ok:
         return f"{TOOL_GUARD_PREFIX}\n{obs}", None
     s = _structured_obs(name, args, obs, True)
+    reply_qc.record_tool_observation(name, args, obs, s)
     print(f"[TOOL] 结构化 {name} 主体={s['subject'] or '-'} 字段={list(s['fields'])[:8]}")
     return f"{TOOL_GUARD_PREFIX}\n{_render_structured_obs(s)}", s
 
@@ -7325,6 +7328,7 @@ async def handle_event(evt: dict, question: str):
     data_token = TRACE_DATA.set(data)
     model_err_token = MODEL_TURN_ERROR.set("")
     answer_token = TURN_ANSWER.set("")
+    qc_obs_token = reply_qc.begin_turn_observations()
     # 发送去重限定在本请求内：不同请求即使产出相同文案也必须各自投递。
     scope_token = bind_send_scope(trace_id)
     started = time.monotonic()
@@ -7365,6 +7369,7 @@ async def handle_event(evt: dict, question: str):
         record_request(trace_id, evt, question, started, data, error)
         reset_send_scope(scope_token)
         _ACTIVE_TURNS -= 1
+        reply_qc.end_turn_observations(qc_obs_token)
         TURN_ANSWER.reset(answer_token)
         MODEL_TURN_ERROR.reset(model_err_token)
         TRACE_DATA.reset(data_token)

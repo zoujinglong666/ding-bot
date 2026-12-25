@@ -388,6 +388,8 @@ _EVENT_TITLES = {
     "write.cancelled": "写操作取消",
     "write.denied": "写操作被拒绝",
     "coverage.gap": "覆盖缺口",
+    "reply.verify.started": "回复事实校验开始",
+    "reply.verify.completed": "回复事实校验完成",
 }
 
 
@@ -424,6 +426,10 @@ def _event_status(event: str, data: dict) -> str:
         return "warn"
     if event == "stage.completed" and data.get("error_type"):
         return "error"
+    if event == "reply.verify.completed":
+        if not data.get("ok", True):
+            return "error"
+        return "warn" if data.get("issues") else "ok"
     if event in ("tool.completed", "stage.completed", "model.called", "turn.completed"):
         return "ok"
     return "info"
@@ -484,6 +490,20 @@ def _event_summary(event: str, data: dict) -> str:
         sources = data.get("sources")
         src = "、".join(str(x) for x in sources) if isinstance(sources, list) else "内部上下文"
         return f"来源：{src} · 长度：{data.get('chars', '-')} 字"
+    if event == "reply.verify.started":
+        checks = data.get("checks")
+        names = "、".join(str(x) for x in checks) if isinstance(checks, list) else "基础校验"
+        return (f"校验项目：{names} · 答复长度 {data.get('answer_len', '-')} 字 · "
+                f"工具证据 {data.get('observations', 0)} 条")
+    if event == "reply.verify.completed":
+        summary = str(data.get("summary") or "")
+        issues = data.get("issues") if isinstance(data.get("issues"), list) else []
+        msgs = []
+        for item in issues[:2]:
+            if isinstance(item, dict) and item.get("message"):
+                msgs.append(str(item["message"])[:80])
+        extra = (" · " + "；".join(msgs)) if msgs else ""
+        return f"结论：{summary} · 用时 {_fmt_dur(data.get('latency_ms'))}{extra}"
     return ""
 
 
@@ -773,6 +793,17 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
                        "智能体在剩余预算不足 5 秒时停止")
         add("warn", "触发处理时间上限",
             f"{budget_note}；已返回「处理时间已用完」")
+    for ev in events:
+        if ev["event"] != "reply.verify.completed":
+            continue
+        payload = ev.get("payload") or {}
+        issues = payload.get("issues") if isinstance(payload.get("issues"), list) else []
+        detail = "；".join(str(i.get("message") or "") for i in issues[:3] if isinstance(i, dict))
+        if not payload.get("ok", True):
+            add("error", "回复质检拦截：答复未通过校验",
+                (detail or str(payload.get("summary") or "已改为安全说明")))
+        elif issues:
+            add("warn", "回复质检修正：" + str(payload.get("summary") or ""), detail)
     if "模型服务这次异常" in (answer or "") or "模型服务账户余额不足" in (answer or ""):
         add("error", "模型链路异常", "答复里包含模型异常/余额不足说明，请检查模型服务")
     if meta.get("rate_limited"):

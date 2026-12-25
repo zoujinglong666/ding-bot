@@ -5194,6 +5194,49 @@ def _diagram_dept_panel_loop() -> str:
     return (f"ok={str(ok).lower()} problems={len(problems)} {problems[:4]}")
 
 
+def _reply_qc_gate() -> str:
+    """2026-12-25 黄金：发送前回复质检（事实/数量/内部标记）+ 校验事件。"""
+    from app.agent_core import journal, reply_qc
+    from app.agent_core.turn import Turn, compose_turn
+
+    obs = [{"tool": "contacts", "result": "姓名：张三\n职位：工程师"}]
+    bad = reply_qc.check_reply("姓名：李四\n职位：工程师", observations=obs)
+    good = reply_qc.check_reply("张三的职位是工程师。", observations=obs)
+    marker = reply_qc.check_reply("[TOOL] contacts {}", observations=[])
+    count_bad = reply_qc.check_reply(
+        "人力资源部共 99 人。",
+        observations=[{"tool": "contacts", "result": "含子部门共 34 位成员"}])
+    sent: list[str] = []
+    events: list[tuple[str, dict]] = []
+
+    async def fake_send(_cid: str, text: str) -> bool:
+        sent.append(text)
+        return True
+
+    async def run() -> None:
+        tokens = journal.set_context(trace_id="tqc")
+        try:
+            with patch.object(journal, "emit",
+                              lambda ev, **kw: events.append((ev, kw))):
+                await compose_turn(
+                    Turn("cid", "张三", "u1", "查人", "[TOOL] contacts {}", "REPLY"),
+                    send=fake_send, record=None, notice=lambda x: x,
+                    safe_log=lambda _a, b: b, display_name=lambda a, _b: a)
+        finally:
+            journal.reset_context(tokens)
+
+    _run(run())
+    completed = [kw for ev, kw in events if ev == "reply.verify.completed"]
+    ok = (not bad.ok and bad.blocked and good.ok and not marker.ok
+          and not count_bad.ok and "[TOOL]" not in (sent[0] if sent else "")
+          and any(ev == "reply.verify.started" for ev, _ in events)
+          and bool(completed) and completed[0].get("blocked") is True)
+    return (f"ok={str(ok).lower()} blocked={bad.blocked} clean={good.ok} "
+            f"marker_blocked={marker.blocked} count_blocked={count_bad.blocked} "
+            f"sent_clean={'[TOOL]' not in (sent[0] if sent else '')} "
+            f"verify_events={len(events)}")
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -5734,6 +5777,13 @@ def build_cases() -> list[Case]:
           _calendar_time_range_owner, match="eq",
           repro="问「我最近有什么日程」：slots.time=最近 在契约点被当幻觉丢弃，"
                 "工具只查今天，答「今天没有日程，需要我帮你查明天吗」"),
+        C("reply_qc_gate",
+          "2026-12-25 黄金：发送前回复质检（事实/数量/内部标记）并记录校验事件",
+          "ok=true blocked=True clean=True marker_blocked=True count_blocked=True "
+          "sent_clean=True verify_events=2",
+          _reply_qc_gate, match="eq",
+          repro="发给用户的最终答案此前只有 answer_with_tools 的局部校验，"
+                "deterministic handler/多任务/快路径绕过；且无回复事实校验事件可观测"),
         C("diagram_dept_panel_loop",
           "2026-12-25 黄金（tfb1d9da1）：通用绘图 + 部门多候选人数 + 执行日志时间线",
           "ok=true problems=0 []",
