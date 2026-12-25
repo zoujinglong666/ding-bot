@@ -302,6 +302,69 @@ async def api_feedback(request: web.Request) -> web.Response:
 # console_logs；不改业务库、不触发任何业务动作。轨迹详情按 trace_id 聚合成
 # 「统计卡片 + 诊断摘要 + 执行时间线」供前端渲染。
 
+_INTENT_CN = {
+    "multi_task": "多任务拆解", "dept_members": "按部门查人", "role_members": "按岗位查人",
+    "speaker_stats": "群发言统计", "chitchat": "闲聊", "general": "通用问答",
+    "knowledge": "知识问答", "image_gen": "图片生成", "image_batch": "批量图片",
+    "action": "操作指令", "build": "构建任务", "calendar": "日程",
+    "minutes": "会议纪要", "document_qa": "文档问答", "web_search": "联网搜索",
+    "code_qa": "代码问答", "contact_info": "联系方式", "executives": "高管查询",
+    "group_members": "群成员统计", "group_owner": "群主查询", "top_leader": "最高负责人",
+    "leader": "汇报线查询", "relationship": "汇报关系", "self_attribute": "本人属性",
+    "person_profile": "人员档案", "unspoken": "未发言统计", "redpacket": "红包统计",
+    "whole_org": "全公司统计", "work_chat_export": "工作聊天导出", "leave_query": "请假查询",
+    "leave_create": "发起请假", "document_send": "文档发送", "abstain": "弃权/澄清",
+}
+_STAGE_CN = {
+    "admission": "准入检查", "intent": "意图识别", "plan": "计划执行",
+    "coverage": "覆盖校验", "compose": "发送答复", "degrade": "降级处理",
+}
+_PURPOSE_CN = {
+    "intent": "意图识别", "tool_choice": "工具选择", "planner": "任务规划",
+    "answer": "回答生成", "rewrite": "重写", "taxonomy": "分类解析",
+    "vision": "图像理解", "route": "路由判断", "clarify": "澄清生成",
+}
+_TOOL_CN = {
+    "contacts": "通讯录查询", "search_chat": "群消息检索", "search_web": "联网搜索",
+    "search_drive": "钉盘搜索", "read_doc": "文档读取", "search_calendar": "日程查询",
+    "minutes": "会议纪要", "render_diagram": "图表绘制", "run_calculation": "代码计算",
+    "agent_reach": "外部平台读取", "mcp": "高德地图查询", "memory_search": "长期记忆检索",
+    "memory_save": "长期记忆保存", "send_dm": "私聊发送", "send_group_message": "群消息发送",
+    "trigger_build": "触发构建", "jenkins_log": "构建日志查询", "create_todo": "创建待办",
+    "list_approvals": "审批查询", "approval_detail": "审批详情", "handle_approval": "审批处理",
+    "submit_leave": "发起请假", "set_reminder": "定时提醒", "reminders": "提醒管理",
+    "fetch_url": "网页抓取", "gitlab_search_code": "代码搜索", "gitlab_tree": "仓库目录",
+    "gitlab_read_file": "源码读取", "create_calendar_event": "创建日程",
+}
+_ACTION_CN = {"continue": "继续", "stop": "结束执行", "reply": "直接答复",
+              "degrade": "降级处理", "error": "异常"}
+_SCOPE_CN = {"org": "组织范围", "group": "群聊范围", "external": "外部信息",
+             "self": "本人", "dept": "部门范围"}
+_ROUTE_CN = {"planner": "任务规划", "fast_path": "快速路径", "direct": "直接处理",
+             "llm": "大模型", "vector": "向量路由", "rule": "规则兜底"}
+
+
+def _cn(mapping: dict, key: object, default: str = "-") -> str:
+    raw = str(key or "").strip()
+    if not raw:
+        return default
+    return mapping.get(raw, raw)
+
+
+def _fmt_dur(ms: object) -> str:
+    try:
+        n = int(float(ms or 0))
+    except (TypeError, ValueError):
+        return "-"
+    if n >= 60000:
+        minutes, rem = divmod(n, 60000)
+        seconds = rem / 1000
+        return f"{minutes}分{seconds:.2f}秒"
+    if n >= 1000:
+        return f"{n / 1000:.2f}秒"
+    return f"{n}毫秒"
+
+
 _EVENT_TITLES = {
     "turn.started": "会话开始",
     "trigger.message": "触发消息",
@@ -367,29 +430,55 @@ def _event_status(event: str, data: dict) -> str:
 
 def _event_summary(event: str, data: dict) -> str:
     if event == "stage.completed":
+        stage = _cn(_STAGE_CN, data.get("stage"))
+        action = _cn(_ACTION_CN, data.get("action"))
         extra = data.get("tag") or data.get("reason") or ""
-        return f"stage={data.get('stage', '')} {data.get('action', '')} {extra}".strip()
+        return f"阶段：{stage} · 动作：{action}" + (f" · {extra}" if extra else "")
     if event == "model.called":
-        return (f"purpose={data.get('purpose', '')} model={data.get('model', '')} "
-                f"{data.get('latency_ms', 0)}ms tokens={data.get('total_tokens', '-')}")
+        purpose = _cn(_PURPOSE_CN, data.get("purpose"))
+        return (f"用途：{purpose} · 模型：{data.get('model', '-')} · "
+                f"耗时：{_fmt_dur(data.get('latency_ms'))} · "
+                f"词元：{data.get('total_tokens', '-')}")
     if event == "intent.decided":
         dec = data.get("decision") if isinstance(data.get("decision"), dict) else {}
-        return (f"intent={dec.get('intent', '')} route={dec.get('route', '')} "
-                f"confidence={dec.get('confidence', '-')}")
+        return (f"意图：{_cn(_INTENT_CN, dec.get('intent'))} · "
+                f"路由：{_cn(_ROUTE_CN, dec.get('route'))} · "
+                f"置信度：{dec.get('confidence', '-')}")
     if event in ("tool.called", "tool.completed", "tool.failed"):
-        return f"{data.get('tool', '')} {data.get('latency_ms', '')}".strip()
+        tool = _cn(_TOOL_CN, data.get("tool"))
+        if event == "tool.called":
+            return f"工具：{tool} · 开始调用"
+        ok_text = "证据有效" if data.get("evidence_ok") else "证据无效"
+        return f"工具：{tool} · 耗时：{_fmt_dur(data.get('latency_ms'))} · {ok_text}"
     if event == "content.analyzed":
         sem = data.get("semantics") if isinstance(data.get("semantics"), dict) else {}
-        return (f"intent={sem.get('intent', '')} scope={sem.get('scope', '')} "
-                f"command={sem.get('command', '')}")
+        return (f"意图：{_cn(_INTENT_CN, sem.get('intent'))} · "
+                f"范围：{_cn(_SCOPE_CN, sem.get('scope'))} · "
+                f"命令：{sem.get('command') or '无'}")
     if event == "memory.recall":
-        return (f"atoms={data.get('atoms', 0)} latency={data.get('latency_ms', 0)}ms")
+        return (f"召回记忆 {data.get('atoms', 0)} 条 · "
+                f"耗时：{_fmt_dur(data.get('latency_ms'))}")
     if event == "turn.answered":
         q = str(data.get("question") or "")
         return q[:120]
     if event == "turn.completed":
         stages = data.get("stages") if isinstance(data.get("stages"), dict) else {}
-        return " / ".join(f"{k}:{v}ms" for k, v in stages.items())
+        return " · ".join(
+            f"{_cn(_STAGE_CN, k)} {_fmt_dur(v)}" for k, v in stages.items())
+    if event == "turn.started":
+        source = {"dingtalk_group": "钉钉群聊", "dingtalk_dm": "钉钉私聊",
+                  "proactive": "主动触发"}.get(str(data.get("source") or ""),
+                                              data.get("source") or "未知")
+        return f"来源：{source} · 问题长度：{data.get('question_len', '-')} 字"
+    if event == "trigger.message":
+        kind = {"message": "群消息", "recall": "撤回事件",
+                "clock": "定时触发"}.get(str(data.get("kind") or ""),
+                                       data.get("kind") or "消息")
+        return f"来自：{data.get('actor') or '-'} · 类型：{kind}"
+    if event == "context.built":
+        sources = data.get("sources")
+        src = "、".join(str(x) for x in sources) if isinstance(sources, list) else "内部上下文"
+        return f"来源：{src} · 长度：{data.get('chars', '-')} 字"
     return ""
 
 
@@ -461,25 +550,99 @@ def _trace_events(conn: sqlite3.Connection, trace_id: str) -> list[dict]:
                        str(r["event"] or ""), _json_obj(r["payload"])))
     base = next((x[2] for x in parsed if x[2] is not None), None)
     events: list[dict] = []
+    tool_loop = 0
+    model_round = 0
+    pending_tools: dict[str, list[int]] = {}
     for eid, ts, dt, event, data in parsed:
+        if event.startswith("bus."):
+            continue  # 事件总线转发是内部镜像，不重复展示
         offset = int((dt - base).total_seconds() * 1000) if (dt and base) else None
         latency = data.get("latency_ms")
         try:
             latency = int(latency) if latency is not None else None
         except (TypeError, ValueError):
             latency = None
+        loop_index = None
+        model_round_index = None
+        title = _EVENT_TITLES.get(event, event)
+        tool_name = str(data.get("tool") or "")
+        if event == "model.called":
+            model_round += 1
+            model_round_index = model_round
+        elif event == "tool.called":
+            tool_loop += 1
+            loop_index = tool_loop
+            pending_tools.setdefault(tool_name, []).append(loop_index)
+            title = f"工具循环 #{loop_index} 开始：{_cn(_TOOL_CN, tool_name)}"
+        elif event in ("tool.completed", "tool.failed"):
+            queued = pending_tools.get(tool_name) or []
+            if queued:
+                loop_index = queued.pop(0)
+            else:
+                tool_loop += 1
+                loop_index = tool_loop
+            verb = "完成" if event == "tool.completed" else "失败"
+            title = f"工具循环 #{loop_index} {verb}：{_cn(_TOOL_CN, tool_name)}"
         events.append({
             "id": eid,
             "ts": ts,
             "offset_ms": offset,
             "event": event,
-            "title": _EVENT_TITLES.get(event, event),
+            "title": title,
             "summary": _event_summary(event, data),
             "status": _event_status(event, data),
             "latency_ms": latency,
             "payload": data,
+            "loop_index": loop_index,
+            "model_round": model_round_index,
+            "tool_name": tool_name,
+            "tool_name_cn": _cn(_TOOL_CN, tool_name) if tool_name else "",
         })
     return events
+
+
+def _build_tool_loops(events: list[dict]) -> list[dict]:
+    """把 tool.called 与 tool.completed/failed 配成「工具循环」条目，供前端展示循环链路。"""
+    loops: dict[int, dict] = {}
+    for ev in events:
+        idx = ev.get("loop_index")
+        if not idx:
+            continue
+        item = loops.setdefault(int(idx), {
+            "index": int(idx),
+            "tool": ev.get("tool_name") or "",
+            "tool_cn": ev.get("tool_name_cn") or "",
+            "started_ts": "",
+            "ended_ts": "",
+            "started_offset_ms": None,
+            "ended_offset_ms": None,
+            "latency_ms": None,
+            "status": "running",
+            "evidence_ok": None,
+            "model_round": None,
+        })
+        if ev["event"] == "tool.called":
+            item["tool"] = ev.get("tool_name") or item["tool"]
+            item["tool_cn"] = ev.get("tool_name_cn") or item["tool_cn"]
+            item["started_ts"] = ev.get("ts") or ""
+            item["started_offset_ms"] = ev.get("offset_ms")
+        elif ev["event"] in ("tool.completed", "tool.failed"):
+            item["ended_ts"] = ev.get("ts") or ""
+            item["ended_offset_ms"] = ev.get("offset_ms")
+            item["latency_ms"] = ev.get("latency_ms")
+            item["status"] = "ok" if ev["event"] == "tool.completed" else "error"
+            item["evidence_ok"] = (ev.get("payload") or {}).get("evidence_ok")
+    # 把每次工具循环前最近一次模型调用轮次标出来，前端可展示「模型→工具」循环
+    ordered = sorted(loops.values(), key=lambda x: x["index"])
+    for item in ordered:
+        last_model = None
+        for ev in events:
+            if ev["event"] == "model.called" and ev.get("model_round"):
+                if ev.get("offset_ms") is not None and item["started_offset_ms"] is not None \
+                        and ev["offset_ms"] <= item["started_offset_ms"]:
+                    last_model = ev["model_round"]
+        item["model_round"] = last_model
+    return ordered
 
 
 def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
@@ -495,23 +658,26 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
         slow_stages = [(k, int(v or 0)) for k, v in stages.items()
                        if int(v or 0) >= 5000]
         for name, ms in sorted(slow_stages, key=lambda x: -x[1])[:4]:
-            add("warn", f"阶段 {name} 耗时 {ms} ms",
+            add("warn", f"阶段「{_cn(_STAGE_CN, name)}」耗时 {_fmt_dur(ms)}",
                 "该阶段超过 5 秒，是本次总耗时的主要来源")
     for ev in events:
         if ev["event"] == "model.called" and not ev["payload"].get("ok", True):
-            add("error", f"模型调用失败（{ev['payload'].get('purpose', '')}）",
-                json.dumps(ev["payload"], ensure_ascii=False)[:240])
+            add("error", f"模型调用失败（{_cn(_PURPOSE_CN, ev['payload'].get('purpose'))}）",
+                "请检查模型服务连接、限流或余额状态")
         if ev["event"] == "stage.completed" and ev["payload"].get("error_type"):
-            add("error", f"阶段异常（{ev['payload'].get('stage', '')}）",
+            add("error", f"阶段异常（{_cn(_STAGE_CN, ev['payload'].get('stage'))}）",
                 str(ev["payload"].get("error_type")))
     if meta.get("tool_failures"):
-        add("error", f"工具失败 {meta.get('tool_failures')} 次",
+        failed_tools = [e.get("tool_name_cn") or e.get("tool")
+                        for e in events if e["event"] == "tool.failed"]
+        names = "、".join(dict.fromkeys(x for x in failed_tools if x))
+        add("error", f"工具失败 {meta.get('tool_failures')} 次" + (f"（{names}）" if names else ""),
             "失败的工具结果不算证据、不缓存；检查工具权限/参数/上游接口")
     if meta.get("error"):
         add("error", "链路错误", str(meta.get("error")))
     if "处理时间已用完" in (answer or ""):
         add("warn", "触发处理时间上限",
-            "ReAct 在剩余预算 ≤5s 时停止并返回「处理时间已用完」")
+            "智能体在剩余预算不足 5 秒时停止，并返回「处理时间已用完」")
     if "模型服务这次异常" in (answer or "") or "模型服务账户余额不足" in (answer or ""):
         add("error", "模型链路异常", "答复里包含模型异常/余额不足说明，请检查模型服务")
     if meta.get("rate_limited"):
@@ -559,16 +725,25 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             plan_tools = []
         model_events = [e for e in events if e["event"] == "model.called"]
         tool_starts = [e for e in events if e["event"] == "tool.called"]
-        tool_latencies = [e["latency_ms"] for e in events
+        tool_loops = _build_tool_loops(events)
+        tool_latencies = [(e["latency_ms"], e.get("tool_name_cn") or e.get("tool_name") or "")
+                          for e in events
                           if e["event"] in ("tool.completed", "tool.failed")
                           and e["latency_ms"] is not None]
-        slowest = max(tool_latencies) if tool_latencies else 0
+        slowest, slowest_tool = max(tool_latencies, key=lambda x: x[0]) if tool_latencies else (0, "")
+        purpose_counts: dict[str, int] = {}
+        for ev in model_events:
+            purpose = _cn(_PURPOSE_CN, (ev.get("payload") or {}).get("purpose"))
+            purpose_counts[purpose] = purpose_counts.get(purpose, 0) + 1
         stats = {
             "total_ms": int(row["latency_ms"] or 0),
             "model_rounds": len(model_events),
+            "model_purpose_counts": purpose_counts,
             "tool_calls": len(tool_starts) or len(tools),
+            "tool_loops": len(tool_loops),
             "tool_failures": int(row["tool_failures"] or 0),
             "slowest_tool_ms": slowest,
+            "slowest_tool_name": slowest_tool,
             "events": len(events),
         }
         stages = completed.get("stages") if isinstance(completed.get("stages"), dict) else {}
@@ -586,6 +761,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "ts": str(row["ts"] or ""),
             "sender": str(row["sender"] or ""),
             "intent": str(row["intent"] or ""),
+            "intent_cn": _cn(_INTENT_CN, row["intent"]),
             "latency_ms": int(row["latency_ms"] or 0),
             "tools": tools if isinstance(tools, list) else [],
             "plan_tools": plan_tools if isinstance(plan_tools, list) else [],
@@ -602,6 +778,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "meta": meta,
             "stats": stats,
             "diagnosis": _diagnose_trace(meta, stats, events, meta["answer"]),
+            "tool_loops": tool_loops,
             "events": events,
             "console": console,
         }

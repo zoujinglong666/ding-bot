@@ -29,11 +29,10 @@
       font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     button, input { font: inherit; }
-    a { color: var(--blue); text-decoration: none; }
-    .app { display: grid; grid-template-columns: 320px minmax(0, 1fr); min-height: 100vh; }
+    .app { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: 100vh; }
     .sidebar {
       border-right: 1px solid var(--border);
-      background: rgba(13, 17, 25, .86);
+      background: rgba(13, 17, 25, .88);
       backdrop-filter: blur(14px);
       display: flex; flex-direction: column; min-height: 0;
       position: sticky; top: 0; height: 100vh;
@@ -41,7 +40,7 @@
     .brand { padding: 18px 16px 12px; border-bottom: 1px solid var(--border); }
     .brand h1 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
     .brand p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
-    .search-wrap { padding: 12px 12px 8px; display: flex; gap: 8px; }
+    .search-wrap { padding: 12px 12px 6px; display: flex; gap: 8px; }
     .search {
       flex: 1; min-width: 0; background: var(--panel); color: var(--text);
       border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; outline: none;
@@ -49,10 +48,18 @@
     .search:focus { border-color: rgba(96, 165, 250, .6); box-shadow: 0 0 0 3px rgba(96, 165, 250, .12); }
     .icon-btn {
       background: var(--panel); color: var(--text); border: 1px solid var(--border);
-      border-radius: 9px; padding: 0 10px; cursor: pointer;
+      border-radius: 9px; padding: 0 10px; cursor: pointer; white-space: nowrap;
     }
     .icon-btn:hover { border-color: var(--border-strong); background: var(--panel-2); }
-    .trace-list { overflow-y: auto; padding: 4px 8px 14px; flex: 1; }
+    .refresh-row {
+      padding: 2px 13px 8px; color: var(--muted); font-size: 11px;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    }
+    .link-btn {
+      background: transparent; border: 0; color: var(--blue); cursor: pointer;
+      padding: 0; font-size: 11px; white-space: nowrap; flex: 0 0 auto;
+    }
+    .trace-list { overflow-y: auto; padding: 2px 8px 14px; flex: 1; }
     .trace-item {
       width: 100%; text-align: left; border: 1px solid transparent; color: inherit;
       background: transparent; border-radius: 10px; padding: 9px 10px; margin: 4px 0; cursor: pointer;
@@ -72,8 +79,9 @@
     }
     .trace-sub { margin-top: 3px; display: flex; gap: 7px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
     .pill {
-      display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
       border: 1px solid var(--border); background: rgba(148, 163, 184, .07); font-size: 11px; color: var(--muted);
+      white-space: nowrap;
     }
     .pill.blue { color: #bfdbfe; border-color: rgba(96, 165, 250, .3); background: rgba(37, 99, 235, .14); }
     .pill.green { color: #a7f3d0; border-color: rgba(52, 211, 153, .3); background: rgba(16, 185, 129, .12); }
@@ -87,6 +95,7 @@
     .question {
       margin: 10px 0 16px; padding: 12px 14px; border-radius: 12px;
       border: 1px solid var(--border); background: var(--panel); color: #dbeafe; font-size: 13.5px;
+      white-space: pre-wrap;
     }
     .cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
     .card {
@@ -94,15 +103,15 @@
       box-shadow: 0 8px 22px rgba(0, 0, 0, .16);
     }
     .card .label { color: var(--muted); font-size: 11.5px; }
-    .card .value { margin-top: 4px; font-size: 23px; font-weight: 750; letter-spacing: -.02em; }
-    .card .hint { margin-top: 2px; color: var(--muted); font-size: 11px; }
+    .card .value { margin-top: 4px; font-size: 22px; font-weight: 750; letter-spacing: -.02em; }
+    .card .hint { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.45; }
     .panel {
       background: var(--panel); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 16px;
       overflow: hidden;
     }
     .panel-head {
       padding: 12px 15px; border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; gap: 9px;
+      display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
     }
     .panel-head h2 { margin: 0; font-size: 13.5px; }
     .panel-head .sub { color: var(--muted); font-size: 12px; }
@@ -114,12 +123,40 @@
     .diag-item.error { background: rgba(239, 68, 68, .08); border-color: rgba(248, 113, 113, .22); }
     .diag-item.warn { background: rgba(245, 158, 11, .08); border-color: rgba(251, 191, 36, .22); }
     .diag-item.ok { background: rgba(16, 185, 129, .07); border-color: rgba(52, 211, 153, .18); }
-    .diag-badge { font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 7px; margin-top: 1px; }
+    .diag-badge { font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 7px; margin-top: 1px; white-space: nowrap; }
     .diag-item.error .diag-badge { color: #fecaca; background: rgba(239, 68, 68, .2); }
     .diag-item.warn .diag-badge { color: #fde68a; background: rgba(245, 158, 11, .2); }
     .diag-item.ok .diag-badge { color: #a7f3d0; background: rgba(16, 185, 129, .2); }
     .diag-title { font-size: 13px; font-weight: 600; }
     .diag-detail { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-word; }
+
+    /* 工具循环调用链路 */
+    .loop-panel { padding: 14px 15px 16px; display: grid; gap: 10px; }
+    .loop-summary { color: var(--muted); font-size: 12px; margin-bottom: -2px; }
+    .loop-card {
+      position: relative; border: 1px solid var(--border); border-radius: 12px;
+      background: var(--panel-2); padding: 11px 13px;
+    }
+    .loop-card.ok { border-color: rgba(52, 211, 153, .26); }
+    .loop-card.error { border-color: rgba(248, 113, 113, .36); background: rgba(239, 68, 68, .05); }
+    .loop-card.running { border-color: rgba(96, 165, 250, .3); }
+    .loop-card:not(:last-child)::after {
+      content: "↓"; position: absolute; left: 24px; bottom: -15px; color: var(--muted);
+      font-size: 12px; line-height: 1; z-index: 1; background: var(--panel); padding: 0 3px;
+    }
+    .loop-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .loop-index {
+      font-family: var(--mono); font-size: 11px; color: #dbeafe; background: rgba(37, 99, 235, .2);
+      border: 1px solid rgba(96, 165, 250, .32); border-radius: 7px; padding: 1px 7px;
+    }
+    .loop-tool { font-size: 13.5px; font-weight: 700; }
+    .loop-meta { margin-top: 6px; display: flex; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+    .loop-meta b { color: var(--text); font-weight: 600; }
+    .loop-bar { margin-top: 8px; height: 4px; border-radius: 999px; background: rgba(148, 163, 184, .14); overflow: hidden; }
+    .loop-bar span { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
+    .loop-card.ok .loop-bar span { background: var(--green); }
+    .loop-card.error .loop-bar span { background: var(--red); }
+
     .timeline { padding: 14px 15px 18px; display: grid; gap: 10px; }
     .timeline-item {
       border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2);
@@ -128,28 +165,42 @@
     .timeline-item.error { border-color: rgba(248, 113, 113, .32); }
     .timeline-item.warn { border-color: rgba(251, 191, 36, .28); }
     .timeline-item.ok { border-color: rgba(52, 211, 153, .16); }
+    .timeline-item.tool { background: linear-gradient(90deg, rgba(37, 99, 235, .08), transparent 55%), var(--panel-2); }
     .event-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .event-seq {
-      font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 24px;
-    }
+    .event-seq { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 24px; }
     .event-title { font-size: 13px; font-weight: 650; }
-    .event-summary { margin-left: auto; color: var(--muted); font-size: 12px; font-family: var(--mono); text-align: right; }
+    .event-summary { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
     .event-meta { margin-top: 5px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 11.5px; }
-    .event-payload {
+    .event-time { font-variant-numeric: tabular-nums; }
+    details.event-details summary {
+      cursor: pointer; color: var(--muted); font-size: 11.5px; margin-top: 7px; user-select: none;
+    }
+    details.event-details[open] summary { color: var(--blue); }
+    .kv-grid {
+      margin-top: 8px; background: rgba(0, 0, 0, .22); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 11px; display: grid; gap: 5px;
+    }
+    .kv-row { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 10px; font-size: 12px; }
+    .kv-key { color: var(--muted); }
+    .kv-val { color: #dbeafe; word-break: break-word; white-space: pre-wrap; }
+    .raw-payload {
       margin-top: 8px; background: rgba(0, 0, 0, .24); border: 1px solid var(--border);
       border-radius: 9px; padding: 9px 11px; font-family: var(--mono); font-size: 11.5px;
       color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
       max-height: 260px; overflow: auto;
     }
-    details.event-details summary {
-      cursor: pointer; color: var(--muted); font-size: 11.5px; margin-top: 7px; user-select: none;
+    .answer-box {
+      margin: 12px 15px; padding: 11px 13px; border-radius: 10px; background: rgba(0, 0, 0, .22);
+      border: 1px solid var(--border); white-space: pre-wrap; color: #e5e7eb; font-size: 13px;
     }
-    details.event-details[open] summary { color: var(--blue); }
-    .empty { color: var(--muted); padding: 28px; text-align: center; }
     .console-box { padding: 12px 15px; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; white-space: pre-wrap; max-height: 260px; overflow: auto; }
+    .console-details { padding: 10px 15px 14px; }
+    .console-details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+    .empty { color: var(--muted); padding: 28px; text-align: center; }
+    .loading-line { color: var(--muted); font-size: 12px; padding: 8px 2px; }
     @media (max-width: 1080px) {
       .app { grid-template-columns: 1fr; }
-      .sidebar { position: static; height: auto; max-height: 320px; border-right: 0; border-bottom: 1px solid var(--border); }
+      .sidebar { position: static; height: auto; max-height: 340px; border-right: 0; border-bottom: 1px solid var(--border); }
       .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
@@ -159,117 +210,400 @@
   <aside class="sidebar">
     <div class="brand">
       <h1>执行日志面板</h1>
-      <p>只读 agent_logs.sqlite · 逐事件执行时间线</p>
+      <p>只读本地运行日志 · 逐事件执行时间线</p>
     </div>
     <div class="search-wrap">
       <input id="search" class="search" placeholder="搜索 trace / 问题 / 意图…">
-      <button id="refresh" class="icon-btn" title="刷新">↻</button>
+      <button id="refresh" class="icon-btn" title="立即刷新">刷新</button>
+    </div>
+    <div class="refresh-row">
+      <span id="refreshHint">每 20 秒静默刷新</span>
+      <button id="toggleAuto" class="link-btn">暂停刷新</button>
     </div>
     <div id="traceList" class="trace-list"></div>
   </aside>
   <main class="main">
-    <div id="content"><div class="empty">从左侧选择一条 trace 查看执行时间线</div></div>
+    <div id="content"><div class="empty">从左侧选择一条记录查看执行时间线</div></div>
   </main>
 </div>
 <script>
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmtMs = (ms) => {
-  const n = Number(ms || 0);
-  if (n >= 60000) return (n / 1000).toFixed(1) + 's';
-  if (n >= 1000) return (n / 1000).toFixed(2) + 's';
-  return n + 'ms';
-};
-const statusPill = (status) => {
-  const cls = status === 'ok' ? 'green' : status === 'warn' ? 'amber' : status === 'error' ? 'red' : 'blue';
-  const label = status === 'ok' ? '成功' : status === 'warn' ? '警告' : status === 'error' ? '失败' : '信息';
-  return `<span class="pill ${cls}">${label}</span>`;
-};
-let state = { traces: [], active: '', timer: null };
 
-async function loadTraces(selectId) {
-  const q = encodeURIComponent($('#search').value.trim());
-  const res = await fetch(`/api/logs/traces?limit=80&q=${q}`);
-  const data = await res.json();
-  state.traces = data.traces || [];
-  renderTraceList();
-  if (selectId) {
-    await selectTrace(selectId);
-  } else if (!state.active && state.traces.length) {
-    await selectTrace(state.traces[0].trace_id);
+const INTENT_CN = {
+  multi_task: '多任务拆解', dept_members: '按部门查人', role_members: '按岗位查人',
+  speaker_stats: '群发言统计', chitchat: '闲聊', general: '通用问答', knowledge: '知识问答',
+  image_gen: '图片生成', image_batch: '批量图片', action: '操作指令', build: '构建任务',
+  calendar: '日程', minutes: '会议纪要', document_qa: '文档问答', web_search: '联网搜索',
+  code_qa: '代码问答', contact_info: '联系方式', executives: '高管查询',
+  group_members: '群成员统计', group_owner: '群主查询', top_leader: '最高负责人',
+  leader: '汇报线查询', relationship: '汇报关系', self_attribute: '本人属性',
+  person_profile: '人员档案', unspoken: '未发言统计', redpacket: '红包统计',
+  whole_org: '全公司统计', work_chat_export: '工作聊天导出', leave_query: '请假查询',
+  leave_create: '发起请假', document_send: '文档发送', abstain: '弃权或澄清'
+};
+const STAGE_CN = {
+  admission: '准入检查', intent: '意图识别', plan: '计划执行',
+  coverage: '覆盖校验', compose: '发送答复', degrade: '降级处理'
+};
+const PURPOSE_CN = {
+  intent: '意图识别', tool_choice: '工具选择', planner: '任务规划', answer: '回答生成',
+  rewrite: '重写', taxonomy: '分类解析', vision: '图像理解', route: '路由判断', clarify: '澄清生成'
+};
+const TOOL_CN = {
+  contacts: '通讯录查询', search_chat: '群消息检索', search_web: '联网搜索',
+  search_drive: '钉盘搜索', read_doc: '文档读取', search_calendar: '日程查询',
+  minutes: '会议纪要', render_diagram: '图表绘制', run_calculation: '代码计算',
+  agent_reach: '外部平台读取', mcp: '高德地图查询', memory_search: '长期记忆检索',
+  memory_save: '长期记忆保存', send_dm: '私聊发送', send_group_message: '群消息发送',
+  trigger_build: '触发构建', jenkins_log: '构建日志查询', create_todo: '创建待办',
+  list_approvals: '审批查询', approval_detail: '审批详情', handle_approval: '审批处理',
+  submit_leave: '发起请假', set_reminder: '定时提醒', reminders: '提醒管理',
+  fetch_url: '网页抓取', gitlab_search_code: '代码搜索', gitlab_tree: '仓库目录',
+  gitlab_read_file: '源码读取', create_calendar_event: '创建日程'
+};
+const EVENT_CN = {
+  'turn.started': '会话开始', 'trigger.message': '收到消息', 'content.analyzed': '内容语义分析',
+  'stage.completed': '阶段完成', 'model.called': '模型调用', 'intent.decided': '意图裁决',
+  'context.built': '上下文构建', 'memory.recall': '记忆召回', 'tool.called': '工具调用开始',
+  'tool.completed': '工具调用完成', 'tool.failed': '工具调用失败', 'turn.completed': '回合完成',
+  'turn.answered': '最终答复', 'write.pending': '写操作挂起', 'write.executed': '写操作执行',
+  'write.pending_answer': '写操作待确认', 'write.confirmed': '写操作已确认',
+  'write.cancelled': '写操作取消', 'write.denied': '写操作被拒绝', 'coverage.gap': '覆盖缺口'
+};
+const ACTION_CN = { continue: '继续', stop: '结束执行', reply: '直接答复', degrade: '降级处理', error: '异常' };
+const SCOPE_CN = { org: '组织范围', group: '群聊范围', external: '外部信息', self: '本人', dept: '部门范围' };
+const ROUTE_CN = { planner: '任务规划', fast_path: '快速路径', direct: '直接处理', llm: '大模型', vector: '向量路由', rule: '规则兜底' };
+const KEY_CN = {
+  stage: '阶段', action: '动作', latency_ms: '耗时', tag: '标签', reason: '原因', purpose: '用途',
+  model: '模型', requested_model: '请求模型', attempts: '尝试次数', ok: '是否成功', chars: '字符数',
+  prompt_tokens: '提示词词元', completion_tokens: '补全词元', total_tokens: '总词元', cached_tokens: '缓存词元',
+  tool: '工具', side_effects: '副作用', idempotent: '幂等', permissions: '权限', evidence_ok: '证据有效',
+  question: '问题', answer: '答复', intent: '意图', raw_intent: '原始意图', capability: '能力',
+  capability_mismatch: '能力冲突', tools: '工具列表', plan_tools: '计划工具', error: '错误',
+  stages: '阶段耗时', decision: '裁决', scope: '范围', route: '路由', confidence: '置信度',
+  rationale: '理由', conflicts: '冲突', source: '来源', question_len: '问题长度', actor: '操作人',
+  chat_id: '群标识', salience: '重要度', evidence: '证据', semantics: '语义结果', time_ref: '时间指代',
+  target: '目标', answer_shape: '答复形态', command: '命令', atoms: '记忆条数', episodes: '摘要条数',
+  procedures: '流程条数', keyword_backend: '关键词后端', embedding_backend: '向量后端',
+  topic: '主题', payload: '内容', kind: '类型', risk_flags: '风险标记', is_media_only: '仅媒体消息',
+  next_action: '下一步动作', missing: '缺失槽位', gate: '门禁', mode: '模式', version: '版本',
+  write_denied: '写操作拒绝数', rate_limited: '限流次数', tool_failures: '工具失败数',
+  sender: '提问人', trace_id: '链路编号', ts: '时间', run_id: '运行编号'
+};
+const VALUE_CN = {
+  read: '只读', write: '写入', continue: '继续', stop: '结束执行', reply: '直接答复',
+  execute: '执行', answer: '回答', clarify: '澄清', confirm: '确认', reject: '拒绝',
+  llm: '大模型', vector: '向量路由', rule: '规则兜底', org: '组织范围', group: '群聊范围',
+  dept: '部门范围', external: '外部信息', self: '本人', planner: '任务规划', fast_path: '快速路径',
+  direct: '直接处理', intent: '意图识别', tool_choice: '工具选择', answer_purpose: '回答生成',
+  python_bm25: '本地关键词检索', disabled: '未启用', enabled: '已启用', local: '本地模型',
+  api: '远程接口', commit: '提交执行', true: '是', false: '否', none: '无',
+  dingtalk_group: '钉钉群聊', dingtalk_dm: '钉钉私聊', proactive: '主动触发',
+  message: '群消息', recall: '撤回事件', clock: '定时触发',
+  group_owner: '群主查询', top_leader: '最高负责人', whole_org: '全公司统计',
+  image_gen: '图片生成', multi_task: '多任务拆解', dept_members: '按部门查人',
+  role_members: '按岗位查人', general: '通用问答', knowledge: '知识问答',
+  speaker_stats: '群发言统计', unspoken: '未发言统计', chitchat: '闲聊'
+};
+function cn(map, key) {
+  const raw = String(key ?? '').trim();
+  return raw ? (map[raw] || raw) : '-';
+}
+function fmtTime(ts, withMs = true) {
+  const raw = String(ts || '').trim();
+  if (!raw) return '-';
+  const normalized = raw.replace('T', ' ');
+  return withMs ? normalized.slice(0, 23) : normalized.slice(0, 19);
+}
+function fmtTimeShort(ts) {
+  const raw = String(ts || '').trim().replace('T', ' ');
+  return raw ? raw.slice(5, 19) : '-';
+}
+function fmtDur(ms) {
+  const n = Number(ms || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0毫秒';
+  if (n >= 60000) {
+    const minutes = Math.floor(n / 60000);
+    const seconds = (n % 60000) / 1000;
+    return `${minutes}分${seconds.toFixed(2)}秒`;
   }
+  if (n >= 1000) return `${(n / 1000).toFixed(2)}秒`;
+  return `${Math.round(n)}毫秒`;
+}
+function fmtOffset(ms) {
+  if (ms == null) return '';
+  return `+${fmtDur(ms)}`;
+}
+function statusInfo(status) {
+  const map = {
+    ok: { cls: 'green', text: '成功' },
+    warn: { cls: 'amber', text: '注意' },
+    error: { cls: 'red', text: '失败' },
+    running: { cls: 'blue', text: '进行中' },
+    info: { cls: 'blue', text: '信息' }
+  };
+  return map[status] || map.info;
+}
+function statusPill(status) {
+  const info = statusInfo(status);
+  return `<span class="pill ${info.cls}">${info.text}</span>`;
+}
+function formatKey(key) {
+  return KEY_CN[key] || key;
+}
+function formatNestedValue(key, value, depth = 0) {
+  if (depth > 3) return String(value ?? '');
+  if (value === null || value === undefined) return '无';
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (typeof value === 'number') {
+    if (key === 'latency_ms' || key === 'slowest_tool_ms') return fmtDur(value);
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) return '无';
+    return value.map((item) => formatNestedValue(key, item, depth + 1)).join('、');
+  }
+  if (typeof value === 'object') {
+    if (key === 'stages') {
+      return Object.entries(value).map(([k, v]) => `${cn(STAGE_CN, k)} ${fmtDur(v)}`).join(' · ');
+    }
+    if (key === 'decision') {
+      return Object.entries(value).map(([k, v]) => `${formatKey(k)}：${formatNestedValue(k, v, depth + 1)}`).join('；');
+    }
+    return Object.entries(value).map(([k, v]) => `${formatKey(k)}：${formatNestedValue(k, v, depth + 1)}`).join('；');
+  }
+  const text = String(value);
+  if (key === 'tool') return cn(TOOL_CN, text);
+  if (key === 'intent' || key === 'raw_intent') return cn(INTENT_CN, text);
+  if (key === 'capability') return cn(INTENT_CN, text);
+  if (key === 'stage') return cn(STAGE_CN, text);
+  if (key === 'purpose') return cn(PURPOSE_CN, text);
+  if (key === 'action') return cn(ACTION_CN, text);
+  if (key === 'scope') return cn(SCOPE_CN, text);
+  if (key === 'route') return cn(ROUTE_CN, text);
+  if (key === 'ts') return fmtTime(text);
+  if (key === 'tools' || key === 'plan_tools') return text.split(',').map((x) => cn(TOOL_CN, x.trim())).join('、');
+  if (VALUE_CN[text]) return VALUE_CN[text];
+  return text;
+}
+function payloadRows(payload) {
+  return Object.entries(payload || {}).map(([k, v]) => {
+    let val;
+    if (k === 'tools' || k === 'plan_tools') {
+      val = Array.isArray(v) ? v.map((x) => cn(TOOL_CN, x)).join('、') : String(v || '无');
+    } else {
+      val = formatNestedValue(k, v);
+    }
+    return `<div class="kv-row"><span class="kv-key">${esc(formatKey(k))}</span><span class="kv-val">${esc(val)}</span></div>`;
+  }).join('');
+}
+
+let state = {
+  traces: [],
+  tracesSig: '',
+  active: '',
+  detail: null,
+  detailSig: '',
+  openDetails: new Set(),
+  inflight: false,
+  timer: null,
+  auto: true,
+  lastRefresh: ''
+};
+
+function captureOpenDetails() {
+  const keys = new Set();
+  document.querySelectorAll('details[data-key][open]').forEach((el) => keys.add(el.dataset.key));
+  return keys;
+}
+function restoreOpenDetails(keys) {
+  document.querySelectorAll('details[data-key]').forEach((el) => {
+    if (keys.has(el.dataset.key)) el.open = true;
+  });
+}
+function updateRefreshHint() {
+  const autoText = state.auto ? '每 20 秒静默刷新' : '自动刷新已暂停';
+  $('#refreshHint').textContent = state.lastRefresh ? `${autoText} · 上次 ${state.lastRefresh}` : autoText;
+  $('#toggleAuto').textContent = state.auto ? '暂停刷新' : '继续刷新';
+}
+
+async function fetchTraces(query) {
+  const q = encodeURIComponent(query || '');
+  const res = await fetch(`/api/logs/traces?limit=80&q=${q}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error('日志列表加载失败');
+  const data = await res.json();
+  return data.traces || [];
 }
 
 function renderTraceList() {
   const box = $('#traceList');
+  const sig = state.active + '|' + JSON.stringify(state.traces);
+  if (sig === state.tracesSig) return;
+  state.tracesSig = sig;
   if (!state.traces.length) {
-    box.innerHTML = '<div class="empty">没有匹配的 trace</div>';
+    box.innerHTML = '<div class="empty">没有匹配的记录</div>';
     return;
   }
+  const scrollTop = box.scrollTop;
   box.innerHTML = state.traces.map((t) => `
     <button class="trace-item ${t.trace_id === state.active ? 'active' : ''}" data-id="${esc(t.trace_id)}">
       <div class="trace-top">
         <span class="dot ${esc(t.status)}"></span>
         <span class="trace-id">${esc(t.trace_id)}</span>
-        <span class="trace-time">${esc(String(t.ts || '').slice(5, 19).replace('T', ' '))}</span>
+        <span class="trace-time">${esc(fmtTimeShort(t.ts))}</span>
       </div>
-      <div class="trace-q">${esc(t.question || '(无问题文本)')}</div>
+      <div class="trace-q">${esc(t.question || '(无问题原文)')}</div>
       <div class="trace-sub">
-        <span class="pill ${t.intent === 'multi_task' ? 'purple' : 'blue'}">${esc(t.intent || '未知意图')}</span>
-        <span>${fmtMs(t.latency_ms)}</span>
-        <span>工具 ${t.tools.length}</span>
-        ${t.tool_failures ? `<span style="color:var(--red)">失败 ${t.tool_failures}</span>` : ''}
+        <span class="pill ${t.intent === 'multi_task' ? 'purple' : 'blue'}">${esc(cn(INTENT_CN, t.intent))}</span>
+        <span>${esc(fmtDur(t.latency_ms))}</span>
+        <span>工具 ${t.tools.length} 次</span>
+        ${t.tool_failures ? `<span style="color:var(--red)">失败 ${t.tool_failures} 次</span>` : ''}
         <span style="margin-left:auto">${esc(t.sender || '')}</span>
       </div>
     </button>`).join('');
+  box.scrollTop = scrollTop;
   box.querySelectorAll('.trace-item').forEach((el) => {
     el.addEventListener('click', () => selectTrace(el.dataset.id));
   });
 }
 
-async function selectTrace(traceId) {
+async function selectTrace(traceId, { silent = false } = {}) {
   if (!traceId) return;
-  state.active = traceId;
-  renderTraceList();
-  const url = new URL(location.href);
-  url.searchParams.set('trace', traceId);
-  history.replaceState(null, '', url);
-  $('#content').innerHTML = '<div class="empty">加载中…</div>';
+  const changed = traceId !== state.active;
+  if (changed) {
+    state.active = traceId;
+    state.detail = null;
+    state.detailSig = '';
+    renderTraceList();
+    const url = new URL(location.href);
+    url.searchParams.set('trace', traceId);
+    history.replaceState(null, '', url);
+  }
+  if (!silent && changed) {
+    $('#content').innerHTML = '<div class="loading-line">正在加载执行记录…</div>';
+  }
   try {
-    const res = await fetch(`/api/logs/trace/${encodeURIComponent(traceId)}`);
-    if (!res.ok) throw new Error('trace 不存在或接口失败');
+    const res = await fetch(`/api/logs/trace/${encodeURIComponent(traceId)}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('没有找到这条执行记录');
     const detail = await res.json();
+    if (traceId !== state.active) return; // 用户已切到别的记录，丢弃过期响应
+    const sig = JSON.stringify(detail);
+    if (sig === state.detailSig) return; // 内容没变：不重绘，避免闪烁/折叠被重置
+    const openKeys = captureOpenDetails();
+    const scrollY = window.scrollY;
+    state.detail = detail;
+    state.detailSig = sig;
     renderDetail(detail);
+    restoreOpenDetails(openKeys);
+    requestAnimationFrame(() => window.scrollTo(0, scrollY));
   } catch (err) {
+    if (silent && state.detail) return;
     $('#content').innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
   }
 }
 
+function loopsHtml(detail) {
+  const loops = detail.tool_loops || [];
+  if (!loops.length) {
+    return '<div class="loop-panel"><div class="empty">本轮没有调用工具（模型直接回答或规则路由完成）</div></div>';
+  }
+  const maxLatency = Math.max(1, ...loops.map((l) => Number(l.latency_ms || 0)));
+  const ok = loops.filter((l) => l.status === 'ok').length;
+  const failed = loops.filter((l) => l.status === 'error').length;
+  return `<div class="loop-panel">
+    <div class="loop-summary">共 ${loops.length} 轮工具循环 · 成功 ${ok} 轮${failed ? ` · 失败 ${failed} 轮` : ''}</div>
+    ${loops.map((loop) => {
+      const info = statusInfo(loop.status === 'ok' ? 'ok' : loop.status === 'error' ? 'error' : 'running');
+      const width = Math.max(4, Math.round(100 * Number(loop.latency_ms || 0) / maxLatency));
+      const evidence = loop.evidence_ok === true ? '证据有效，可用于回答'
+        : loop.evidence_ok === false ? '证据无效，不进入回答' : '调用进行中';
+      return `<div class="loop-card ${loop.status === 'ok' ? 'ok' : loop.status === 'error' ? 'error' : 'running'}">
+        <div class="loop-head">
+          <span class="loop-index">第 ${loop.index} 轮</span>
+          <span class="loop-tool">${esc(loop.tool_cn || cn(TOOL_CN, loop.tool))}</span>
+          <span class="pill ${info.cls}">${info.text}</span>
+          ${loop.latency_ms != null ? `<span class="pill">耗时 ${esc(fmtDur(loop.latency_ms))}</span>` : ''}
+          ${loop.model_round ? `<span class="pill blue">由第 ${loop.model_round} 轮模型触发</span>` : ''}
+        </div>
+        <div class="loop-meta">
+          <span>开始 <b>${esc(fmtTime(loop.started_ts))}</b>${loop.started_offset_ms != null ? `（${esc(fmtOffset(loop.started_offset_ms))}）` : ''}</span>
+          <span>结束 <b>${esc(fmtTime(loop.ended_ts))}</b>${loop.ended_offset_ms != null ? `（${esc(fmtOffset(loop.ended_offset_ms))}）` : ''}</span>
+          <span>${esc(evidence)}</span>
+        </div>
+        <div class="loop-bar"><span style="width:${width}%"></span></div>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
 function renderDetail(detail) {
   const { meta, stats, diagnosis, events, console: consoleLines } = detail;
+  const loops = detail.tool_loops || [];
   const status = meta.error || stats.tool_failures ? 'error'
     : (diagnosis.some((d) => d.level === 'warn') ? 'warn' : 'ok');
-  const stages = Object.entries(meta.stages || {}).map(([k, v]) => `${k} ${fmtMs(v)}`).join(' · ');
+  const stages = Object.entries(meta.stages || {}).map(([k, v]) => `${cn(STAGE_CN, k)} ${fmtDur(v)}`).join(' · ');
+  const purposes = Object.entries(stats.model_purpose_counts || {})
+    .map(([k, v]) => `${k} ${v} 次`).join(' · ');
+  const okLoops = loops.filter((l) => l.status === 'ok').length;
+  const failedLoops = loops.filter((l) => l.status === 'error').length;
   const cards = [
-    ['总耗时', fmtMs(stats.total_ms), stages || '—'],
-    ['模型轮次', stats.model_rounds, 'model.called 事件数'],
-    ['工具调用', stats.tool_calls, `失败 ${stats.tool_failures} 次`],
-    ['最慢工具', stats.slowest_tool_ms ? fmtMs(stats.slowest_tool_ms) : '—', '单次工具耗时'],
-    ['事件总数', stats.events, 'journal_events 条数'],
+    ['总耗时', fmtDur(stats.total_ms), stages || '未记录阶段耗时'],
+    ['模型轮次', `${stats.model_rounds} 次`, purposes || '未调用模型'],
+    ['工具循环调用', `${loops.length || stats.tool_calls || 0} 轮`,
+      loops.length ? `成功 ${okLoops} 轮${failedLoops ? ` · 失败 ${failedLoops} 轮` : ''}` : '本轮未调用工具'],
+    ['最慢工具', stats.slowest_tool_ms ? fmtDur(stats.slowest_tool_ms) : '无',
+      stats.slowest_tool_name ? `工具：${stats.slowest_tool_name}` : '本轮没有工具调用'],
+    ['时间线事件', `${stats.events} 条`, '按发生顺序记录的关键事件'],
   ];
+  const eventsHtml = events.length ? events.map((e, i) => {
+    const isTool = e.event && e.event.startsWith('tool.');
+    const badges = [
+      e.model_round ? `<span class="pill blue">模型第 ${e.model_round} 轮</span>` : '',
+      e.loop_index ? `<span class="pill purple">工具循环第 ${e.loop_index} 轮</span>` : '',
+      e.latency_ms != null ? `<span class="pill">耗时 ${esc(fmtDur(e.latency_ms))}</span>` : '',
+      e.offset_ms != null ? `<span class="pill">${esc(fmtOffset(e.offset_ms))}</span>` : '',
+    ].join('');
+    return `<div class="timeline-item ${esc(e.status)} ${isTool ? 'tool' : ''}">
+      <div class="event-head">
+        <span class="event-seq">#${i + 1}</span>
+        <span class="event-title">${esc(e.title)}</span>
+        ${statusPill(e.status)}
+        ${badges}
+      </div>
+      <div class="event-meta">
+        <span class="event-time">${esc(fmtTime(e.ts))}</span>
+        <span>事件类型：${esc(EVENT_CN[e.event] || e.title)}</span>
+        ${e.summary ? `<span class="event-summary">${esc(e.summary)}</span>` : ''}
+      </div>
+      <details class="event-details" data-key="event-${e.id}">
+        <summary>查看事件详情</summary>
+        <div class="kv-grid">${payloadRows(e.payload)}</div>
+        <details class="event-details" data-key="raw-${e.id}">
+          <summary>查看技术原始数据</summary>
+          <div class="raw-payload">${esc(JSON.stringify(e.payload, null, 2))}</div>
+        </details>
+      </details>
+    </div>`;
+  }).join('') : '<div class="empty">这条记录没有可展示的执行事件</div>';
+
   $('#content').innerHTML = `
     <div class="topline">
       <span class="trace-title">${esc(meta.trace_id)}</span>
       ${statusPill(status)}
-      <span class="meta">${esc(meta.ts)} · 提问人 ${esc(meta.sender || '-')} · 意图 ${esc(meta.intent || '-')} · 总耗时 ${fmtMs(meta.latency_ms)}</span>
-      <button class="icon-btn" id="copyTrace" style="margin-left:auto">复制 trace 链接</button>
+      <span class="meta">时间 ${esc(fmtTime(meta.ts, false))} · 提问人 ${esc(meta.sender || '-')} · 意图 ${esc(cn(INTENT_CN, meta.intent))} · 总耗时 ${esc(fmtDur(meta.latency_ms))}</span>
+      <button class="icon-btn" id="copyTrace" style="margin-left:auto">复制当前链接</button>
     </div>
-    <div class="question">${meta.question ? esc(meta.question) : '(本次 trace 没有捕获到问题原文)'}</div>
+    <div class="question">${meta.question ? esc(meta.question) : '(这条记录没有捕获到问题原文)'}</div>
     <div class="cards">
       ${cards.map(([label, value, hint]) => `
         <div class="card"><div class="label">${esc(label)}</div>
           <div class="value">${esc(value)}</div><div class="hint">${esc(hint)}</div></div>`).join('')}
     </div>
+    <section class="panel">
+      <div class="panel-head"><h2>工具调用循环</h2><span class="sub">每次“模型决定 → 调用工具 → 拿到证据”组成一轮循环</span></div>
+      ${loopsHtml(detail)}
+    </section>
     <section class="panel">
       <div class="panel-head"><h2>慢在哪 / 诊断</h2><span class="sub">${diagnosis.length} 条结论</span></div>
       <div class="diag-list">
@@ -282,38 +616,20 @@ function renderDetail(detail) {
       </div>
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>执行时间线</h2><span class="sub">${events.length} 个事件</span></div>
-      <div class="timeline">
-        ${events.length ? events.map((e, i) => `
-          <div class="timeline-item ${esc(e.status)}">
-            <div class="event-head">
-              <span class="event-seq">#${i + 1}</span>
-              <span class="event-title">${esc(e.title)}</span>
-              ${statusPill(e.status)}
-              ${e.latency_ms != null ? `<span class="pill">${fmtMs(e.latency_ms)}</span>` : ''}
-              ${e.offset_ms != null ? `<span class="pill">+${fmtMs(e.offset_ms)}</span>` : ''}
-              <span class="event-summary">${esc(e.summary || '')}</span>
-            </div>
-            <div class="event-meta">
-              <span style="font-family:var(--mono)">${esc(e.event)}</span>
-              <span>${esc(e.ts)}</span>
-            </div>
-            <details class="event-details">
-              <summary>查看原始 payload</summary>
-              <div class="event-payload">${esc(JSON.stringify(e.payload, null, 2))}</div>
-            </details>
-          </div>`).join('') : '<div class="empty">这条 trace 没有 journal 事件</div>'}
-      </div>
+      <div class="panel-head"><h2>执行时间线</h2><span class="sub">${events.length} 个事件 · 按发生顺序排列</span></div>
+      <div class="timeline">${eventsHtml}</div>
     </section>
     ${meta.answer ? `
     <section class="panel">
       <div class="panel-head"><h2>最终答复</h2></div>
-      <div class="event-payload" style="margin:12px 15px">${esc(meta.answer)}</div>
+      <div class="answer-box">${esc(meta.answer)}</div>
     </section>` : ''}
     ${consoleLines && consoleLines.length ? `
     <section class="panel">
-      <div class="panel-head"><h2>控制台日志</h2><span class="sub">${consoleLines.length} 行</span></div>
-      <div class="console-box">${esc(consoleLines.join('\n'))}</div>
+      <details class="console-details" data-key="console">
+        <summary>控制台开发日志（${consoleLines.length} 行，含英文技术信息，默认折叠）</summary>
+        <div class="console-box">${esc(consoleLines.join('\n'))}</div>
+      </details>
     </section>` : ''}
   `;
   const copyBtn = $('#copyTrace');
@@ -321,19 +637,54 @@ function renderDetail(detail) {
     copyBtn.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(location.href); copyBtn.textContent = '已复制'; }
       catch (e) { copyBtn.textContent = '复制失败'; }
-      setTimeout(() => { copyBtn.textContent = '复制 trace 链接'; }, 1400);
+      setTimeout(() => { copyBtn.textContent = '复制当前链接'; }, 1400);
     });
+  }
+}
+
+async function loadAll({ silent = false, selectId = '' } = {}) {
+  if (state.inflight) return;
+  state.inflight = true;
+  try {
+    const traces = await fetchTraces($('#search').value.trim());
+    state.traces = traces;
+    renderTraceList();
+    const target = selectId || state.active || (traces[0] && traces[0].trace_id) || '';
+    if (target) {
+      const exists = traces.some((t) => t.trace_id === target);
+      if (exists || !traces.length || selectId) {
+        await selectTrace(target, { silent: silent && state.active === target });
+      }
+    }
+    state.lastRefresh = new Date().toTimeString().slice(0, 8);
+    updateRefreshHint();
+  } catch (err) {
+    if (!state.detail) {
+      $('#content').innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
+    }
+  } finally {
+    state.inflight = false;
   }
 }
 
 $('#search').addEventListener('input', () => {
   clearTimeout(state.timer);
-  state.timer = setTimeout(() => loadTraces(''), 250);
+  state.timer = setTimeout(() => loadAll({ silent: true }), 280);
 });
-$('#refresh').addEventListener('click', () => loadTraces(state.active));
-const initialTrace = new URLSearchParams(location.search).get('trace');
-loadTraces(initialTrace || '');
-setInterval(() => { if (document.visibilityState === 'visible') loadTraces(state.active); }, 15000);
+$('#refresh').addEventListener('click', () => loadAll({ silent: true, selectId: state.active }));
+$('#toggleAuto').addEventListener('click', () => {
+  state.auto = !state.auto;
+  updateRefreshHint();
+});
+
+const initialTrace = new URLSearchParams(location.search).get('trace') || '';
+updateRefreshHint();
+loadAll({ silent: false, selectId: initialTrace });
+setInterval(() => {
+  if (state.auto && document.visibilityState === 'visible') {
+    loadAll({ silent: true });
+  }
+}, 20000);
 </script>
 </body>
 </html>

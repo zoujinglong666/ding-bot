@@ -241,20 +241,29 @@ class TestExecutionLogPanel(unittest.TestCase):
         self.assertEqual(detail["stats"]["model_rounds"], 2)
         self.assertEqual(detail["stats"]["tool_failures"], 1)
         self.assertEqual(detail["stats"]["slowest_tool_ms"], 31141)
+        self.assertEqual(detail["stats"]["slowest_tool_name"], "通讯录查询")
+        self.assertEqual(len(detail["tool_loops"]), 2)
+        self.assertEqual(detail["tool_loops"][1]["status"], "error")
+        self.assertEqual(detail["tool_loops"][1]["tool_cn"], "通讯录查询")
         self.assertEqual(len(detail["events"]), 7)
         titles = [e["title"] for e in detail["events"]]
         self.assertIn("模型调用", titles)
-        self.assertIn("工具调用失败", titles)
+        self.assertIn("工具循环 #2 失败：通讯录查询", titles)
+        summaries = " ".join(e["summary"] for e in detail["events"])
+        self.assertIn("用途：意图识别", summaries)
+        self.assertIn("工具：通讯录查询", summaries)
+        self.assertNotIn("purpose=", summaries)
         diag = " ".join(x["title"] + x["detail"] for x in detail["diagnosis"])
-        self.assertIn("阶段 plan 耗时 106375", diag)
-        self.assertIn("工具失败 1 次", diag)
+        self.assertIn("阶段「计划执行」耗时 1分46.38秒", diag)
+        self.assertIn("工具失败 1 次（通讯录查询）", diag)
         self.assertIn("处理时间上限", diag)
         self.assertEqual(detail["console"], ["[trace=tdeadbeef] plan timeout"])
 
     def test_log_panel_html_served_content(self) -> None:
         page = (ROOT / "evals" / "execution_log_panel.html").read_text(encoding="utf-8")
-        for marker in ("执行时间线", "慢在哪 / 诊断", "总耗时", "模型轮次", "工具调用",
-                       "最慢工具", "/api/logs/traces"):
+        for marker in ("执行时间线", "慢在哪 / 诊断", "总耗时", "模型轮次", "工具循环调用",
+                       "最慢工具", "/api/logs/traces", "每 20 秒静默刷新",
+                       "fmtDur", "工具循环第", "上次"):
             self.assertIn(marker, page)
 
 
