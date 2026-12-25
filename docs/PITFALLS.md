@@ -2402,6 +2402,44 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 36：同一份 DWS 数据反复起 node 进程，整体慢且同回合数据不一致（2026-12-25）
+
+### 现象
+
+- 查人、查部门、查群消息、查审批等每次工具调用都重新起一次 `node dws.js`（单次约 1.5s）；
+- 同一回合里多子任务/候选重试/多步规划会重复请求同一接口：
+  - `contacts` 多候选计数逐项查 `get-info`、`dept_tree` 多路径查同一部门；
+  - 查群消息时 `+chat-messages` / `+search-msg` / `+messages-mget` 被多个工具重复拉；
+  - 工具层各自写局部缓存（`CACHE`/`_SELF_INFO_CACHE`…），口径不一，漏掉的地方仍然慢；
+- 同一问题重复查询可能拿到不同顺序/部分结果，影响人数统计与事实一致性（"更准确"要的是同一事实稳定复用）。
+
+### 根因
+
+`run_dws` / `run_dws_json` 是全部 dws CLI 调用的唯一出口，但传输层没有缓存：
+「哪些命令可缓存、缓存多久、写后怎么失效、并发同参数怎么合并」四个判断没有归属点，
+于是散落在各工具里，且大量读接口完全没有缓存。
+
+### 修法（判断上移到 `app/integrations/dws_client.py` 传输层唯一归属）
+
+- **只读白名单（默认 deny）**：`_DWS_READ_COMMANDS` 明确登记 `(命令前缀, 缓存族, TTL)`，
+  `_dws_read_rule` 是唯一裁决点；带 `--yes`/`--dry-run`、`stdin_text` 非空、未知命令
+  一律直通不缓存。写命令（`chat +messages-send`、`calendar +book`、`oa approval approve/reject/create-instance` 等）
+  绝不缓存。
+- **失败不缓存**：`_exec_dws` 区分 stdout 成功与非空错误回退；`_dws_output_cacheable` 排除
+  空串、`success=false`、`error` 及明显报错文本（超时/权限错误不会被固化成「没有」）。
+- **写后按族失效**：`_DWS_WRITE_INVALIDATES` 把写命令映射到缓存族（如发消息→`chat_read/chat_meta`，
+  建日程→`calendar`，审批动作→`approval`）；写命令发出即失效（含超时结果未知），
+  用族代数 `_DWS_FAMILY_GEN` 阻止失效前在途结果回填。
+- **并发同 key 单飞**：`_DWS_INFLIGHT` 合并同一 `(family, args)` 的在途调用，
+  多个子任务并发查询同一接口只起一次 CLI；无等待者时取消任务回收子进程。
+- **可观测/可关闭**：命中打印 `[DWS-CACHE] hit <族>: ...`；`dws_cache_stats()` 暴露命中率；
+  `DWS_CACHE=0` 整体关闭；`DWS_CACHE_MAXSIZE` / `DWS_CACHE_MAX_CHARS` / `DWS_CACHE_TTL_FACTOR` 可调。
+- **回放隔离**：`replay.runner._reset_runtime_state` 每回合调用 `clear_dws_cache()`，
+  与 `CACHE` / 向量路由缓存同口径，避免上一轮读缓存污染下一轮回放。
+- 黄金：`tests/test_dws_cache.py`（13 项）+ `run_verified.py::dws_read_cache`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

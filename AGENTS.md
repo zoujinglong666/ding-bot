@@ -157,6 +157,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 词表唯一出处 | `app/agent_core/common/words.py`：泛词（`GENERIC_STOPWORDS`/`ORGANIZATION_WORDS`/`NAME_STOPWORDS`）、人名排除（`PERSON_GENERIC_WORDS`/`PRONOUN_WORDS`/`BAD_NAME_CHARS`）、角色与高管判据（`ROLE_WORD_PATTERN`/`EXECUTIVE_*`/`LEADER_TITLE_PATTERN`/`ASSISTANT_TITLE_PATTERN`/`BOSS_ALIAS_PATTERN`/`MID_LEVEL_TITLE_WORDS`）、高管口径词表（`EXEC_TITLE_INCLUDE`/`EXEC_TITLE_EXCLUDE`/`EXEC_SEARCH_TITLES`）。**只放词，不放编译好的正则**；调用方自行 `re.compile` |
 | 字段断言行解析（唯一实现） | `app/agent_core/common/text.py::iter_claims`（+`DEFAULT_CLAIM_FIELDS`/`MEMORY_CLAIM_FIELDS`/`CLAIM_VALUE_STOP`）：「字段名: 值」抽断言，记忆门禁与证据门禁共用，差异由参数表达 |
 | 工具参数装配（契约点） | `app/agent_core/tools/registry.py` `ToolRegistry.fill_slot_params`：契约里 `params.<name>.slot` 声明「这个参数来自哪个意图槽位」，调用方没给就补上（用户语义不能因参数名对不上被静默丢弃） |
+| DWS 读缓存（唯一归属） | `app/integrations/dws_client.py` `run_dws`/`run_dws_json`：只读白名单 `_DWS_READ_COMMANDS` 才缓存（未知/写命令/`--yes`/`--dry-run`/`stdin_text` 一律直通），失败不缓存，写命令按族失效 `_DWS_WRITE_INVALIDATES` + 族代数 `_DWS_FAMILY_GEN`，并发同 key 单飞 `_DWS_INFLIGHT`；`clear_dws_cache()` 供回放/测试隔离 |
 | 策略分发 | `app/agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
 | 覆盖校验（I2 唯一入口） | `app/agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
 | 覆盖兜底补答 | `app/agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
@@ -452,6 +453,19 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              日志面板对可选失败/被取消调用降为 warn 并说明「已降级/非模型故障」；
              `model_gateway._emit_model_called` 错误 payload 增加 `cancelled` 字段区分
              `CancelledError`（上层取消 ≠ 模型链路故障）；坑 35 见 `docs/PITFALLS.md`。
+  已落地（2026-12-25）：DWS 传输层读缓存（唯一归属 `dws_client.run_dws`）
+           · `_DWS_READ_COMMANDS` 只读白名单（按命令前缀登记缓存族与 TTL：contact 600s、
+             chat_read 60s、chat_meta 300s、docs/minutes 120–600s、calendar 120s、
+             approval 60–600s、attendance 600s）；未知/写命令/`--yes`/`--dry-run`/
+             `stdin_text` 一律直通不缓存，默认 deny；
+           · 失败不缓存（空输出/超时/`success=false`/`error` 响应都不固化）；
+           · 写命令 `_DWS_WRITE_INVALIDATES` 映射缓存族，发出即失效（含超时结果未知），
+             用族代数 `_DWS_FAMILY_GEN` 阻止失效前在途结果回填；
+           · 并发同 key 单飞 `_DWS_INFLIGHT`（多子任务查同一接口只起一次 CLI）；
+           · `DWS_CACHE=0` 关闭、`DWS_CACHE_MAXSIZE`/`DWS_CACHE_MAX_CHARS`/
+             `DWS_CACHE_TTL_FACTOR` 可调；命中日志 `[DWS-CACHE] hit <族>`；
+             `clear_dws_cache()` 接入 `replay.runner._reset_runtime_state`；
+           · 黄金 `tests/test_dws_cache.py` + `run_verified.py::dws_read_cache`；坑 36 见 `docs/PITFALLS.md`。
 已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
           · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：
             casual_chat.PERSONA_RE/PERSONA_SOURCE_RE/is_persona、fast_path 旧别名视图、

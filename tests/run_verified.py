@@ -5278,6 +5278,45 @@ def _group_delivery_single_exit() -> str:
         dm_entry.clear()
 
 
+def _dws_read_cache_contract() -> str:
+    """2026-12-25 黄金：DWS 只读命令在传输层统一缓存（写/未知直通、写后按族失效）。"""
+    from app.integrations import dws_client as dws
+
+    calls: list[list[str]] = []
+
+    async def fake_exec(args, timeout, stdin_text):
+        calls.append(list(args))
+        return '{"ok":true,"data":{"n":1}}', True
+
+    async def delta(cmd, times=1):
+        before = len(calls)
+        for _ in range(times):
+            await dws.run_dws_json(cmd)
+        return len(calls) - before
+
+    async def scenario():
+        dws.clear_dws_cache()
+        read_cmd = ["contact", "user", "search", "--query", "张三", "-f", "json"]
+        send_cmd = ["chat", "+messages-send", "--as", "user", "--group", "g",
+                    "--text", "hi", "-f", "json", "--yes"]
+        chat_read = ["chat", "+chat-messages", "--group", "g", "--limit", "5", "-f", "json"]
+        with patch.object(dws, "_exec_dws", side_effect=fake_exec):
+            read_first = await delta(read_cmd)
+            read_cached = await delta(read_cmd)
+            write_calls = await delta(send_cmd, 2)
+            await delta(chat_read)
+            after_cache = len(calls)
+            await dws.run_dws_json(send_cmd)      # 写：chat 族失效
+            await dws.run_dws_json(chat_read)     # 失效后必须重新调用 CLI
+            invalidated = len(calls) - after_cache
+        dws.clear_dws_cache()
+        return read_first, read_cached, write_calls, invalidated
+
+    read_first, read_cached, write_calls, invalidated = _run(scenario())
+    return (f"read_first={read_first} read_cached={read_cached} "
+            f"write_calls={write_calls} invalidated_calls={invalidated}")
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -5837,6 +5876,12 @@ def build_cases() -> list[Case]:
           _diagram_dept_panel_loop, match="eq",
           repro="tfb1d9da1：规划器 600 tokens 截断 JSON 回退 ReAct，无绘图工具，"
                 "HR 部门名多候选只回「匹配到 7 个部门」不统计人数，执行日志无时间线面板"),
+        C("dws_read_cache",
+          "2026-12-25 黄金：DWS 只读命令在传输层统一缓存，写/未知命令直通，写后按族失效",
+          "read_first=1 read_cached=0 write_calls=2 invalidated_calls=2",
+          _dws_read_cache_contract, match="eq",
+          repro="每次查人/查部门/查群消息都重新起 node 进程（约 1.5s），"
+                "同回合多子任务与候选重试重复调用；并发同参数也各起一次进程"),
         C("legacy_lexicon_removed",
           "P6 黄金：死代码与重复词表清掉后不许复活（代聊命令/组织后缀各只留一份）",
           "problems=0 [] ok=true",
