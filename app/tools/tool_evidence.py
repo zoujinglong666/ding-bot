@@ -147,6 +147,12 @@ def classify_tool_failure(obs: str) -> dict:
             "reason": f"图表渲染或图片上传失败：{short}",
             "suggestion": "检查数据格式是否为合法树形/流程/数值结构，或稍后重试图床上传",
         }
+    if text.startswith("计算失败"):
+        return {
+            "kind": "code_error",
+            "reason": f"计算代码无法执行：{short}",
+            "suggestion": "检查代码语法与参数引用（如 $N 引用需作为完整参数值且前序步骤成功），简化代码后重试",
+        }
     if text.startswith(("工具执行", "查询失败", "联系人查询失败", "MCP 工具调用失败",
                         "外部平台查询失败")) or "失败：" in text[:30]:
         return {
@@ -193,7 +199,9 @@ def _contacts_scope(args: dict) -> str:
         return scope
     if str(a.get("user_id") or "").strip():
         return "profile"
-    if any(str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender")):
+    names_val = a.get("names")
+    has_names = bool(names_val) if isinstance(names_val, (list, tuple)) else bool(str(names_val or "").strip())
+    if has_names or any(str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender")):
         return "search"
     return "profile"  # 无参数 = 查本人
 _KV_LINE_RE = re.compile(
@@ -249,6 +257,11 @@ def _tool_subject(name: str, args: dict) -> str:
         n = str(a.get("name") or "").strip()
         d = str(a.get("dept") or "").strip()
         r = str(a.get("role") or "").strip()
+        names_val = a.get("names")
+        if isinstance(names_val, (list, tuple)) and names_val:
+            return "人员：" + "、".join(str(x) for x in names_val[:12])
+        if isinstance(names_val, str) and names_val.strip():
+            return "人员：" + names_val.strip()[:80]
         if n:
             return f"人员：{n}"
         if d:
@@ -443,9 +456,9 @@ def _unresolved_refs(obj) -> list[str]:
     if isinstance(obj, list):
         return [x for v in obj for x in _unresolved_refs(v)]
     if isinstance(obj, str):
-        m = _REF_RE.fullmatch(obj.strip())
-        if m and m.group(1):
-            return [m.group(0)]
+        # 引用必须作为完整参数值出现；嵌在代码/文本里的 $N（如
+        # `members = $2`）无法可靠替换，同样视为未解析，禁止带着字面量硬跑。
+        return list(dict.fromkeys(m.group(0) for m in _REF_RE.finditer(obj)))
     return []
 
 

@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import importlib
+import json
+import re
 import sys
 from collections.abc import Mapping
 from typing import Any, Callable
@@ -166,6 +168,23 @@ class ToolRegistry(Mapping):
                     return False, f"参数校验失败：{key} 必须是整数，收到「{value}」。请修正后重新输出 [TOOL] 指令", args
             elif value is not None and rule.get("type") == "str" and not isinstance(value, str):
                 args[key] = str(value)
+            elif value is not None and rule.get("type") == "list":
+                # 批量查询参数（如 contacts.names）：模型可能给数组或
+                # 逗号/顿号分隔字符串，这里统一成去重后的短字符串列表。
+                if isinstance(value, (list, tuple)):
+                    items = [str(x).strip() for x in value]
+                else:
+                    raw_list = str(value).strip()
+                    if raw_list.startswith("["):
+                        try:
+                            parsed_list = json.loads(raw_list)
+                        except Exception:
+                            parsed_list = None
+                        items = ([str(x).strip() for x in parsed_list]
+                                 if isinstance(parsed_list, list) else [raw_list])
+                    else:
+                        items = [x.strip() for x in re.split(r"[,，、;；\n]+", raw_list)]
+                args[key] = list(dict.fromkeys(x for x in items if x))
         # 未声明参数在唯一契约点剔除：工具实际读取的参数（含别名）都已在
         # params 声明，留下的只可能是模型幻觉。仍留痕，便于追查幻觉来源。
         unknown = sorted(k for k in args if k not in declared)

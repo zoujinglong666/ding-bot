@@ -2440,6 +2440,79 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 37：失败回合只留在日志里，同类问题反复发生无法沉淀修复（2026-12-25）
+
+### 现象
+
+- 工具超时、模型链路异常、回复质检拦截、覆盖缺口等事故只在 `agent_logs.sqlite` 留痕，
+  事后靠人翻日志排查；同类问题（如某工具反复超时）没有自动归因与修复动作；
+- 若把整段日志直接塞给模型「自我修复」，会带来三个风险：
+  日志无界撑爆上下文、日志里含密钥/手机号/邮箱被外发、模型给出写操作/群发指令被当真执行。
+
+### 修法（唯一归属 `app/agent_core/self_repair.py` + `log_slice.py` + `repair_store.py`）
+
+- **有界脱敏切片**：`log_slice.build_log_slice(trace_id, db_path)` 只读（`mode=ro`）按 trace 汇总
+  traces/events/console/write_audits，事件 ≤80、控制台 ≤40、prompt ≤6000 字符、工具循环/模型调用
+  各 ≤20；`redact_text` 统一脱敏密钥/令牌/Bearer/`sk-*`/手机号/邮箱/证件号并计数；
+  过滤 `bus.*` 镜像事件；`to_prompt()` 只输出有界 JSON。
+- **确定性优先**：`diagnose_slice` 只读结构化事件/字段（模型错误分类复用 `pipeline.degrade` 口径、
+  `cancelled` 与可选辅助模型 purpose 不算故障），不靠正则猜文案；`plan_repairs` 动作被白名单
+  限制为 `memory_procedure` / `memory_episode` / `escalate_admin`（按风险与重复次数升级）。
+- **模型只做建议**：可选反思器通过 `purpose_scope("self_repair")` 调用（登记在
+  `degrade.OPTIONAL_MODEL_PURPOSES`，失败不记作用户可见模型故障、不进入模型熔断）；
+  `parse_model_reflection` 只接受 `root_cause/advice/severity`，模型给的 `actions` 一律丢弃；
+  写操作/群发/运维指令类建议被 `_model_advice_usable` 丢弃；402/429 时不调用模型。
+- **安全边界（硬约束）**：自我修复**绝不**调用写工具、发送消息、修改代码或重启服务；
+  只写分层记忆（`MemoryStore.save_procedure/save_episode`，命名空间=`chat_id`，`evidence_refs=[trace_id]`）、
+  独立台账 `self_repair.sqlite`（`state_path`）与 `self_repair.completed` 观测事件；
+  AST 守卫断言三个模块不导入 `reply_bot/message_delivery`、不调用 `send_reply/send_group_message` 等。
+- **幂等与水位线**：`repairs(trace_id UNIQUE)` 去重；`meta.last_trace_row_id` 水位线只在整行成功后推进，
+  异常 break 保留水位线；首次运行从最近 50 条起步，之后按 `SELF_REPAIR_MAX_TRACES` 分批追赶。
+- **后台与可观测**：`reply_bot.app()` 通过 `spawn(supervise(...))` 启动 `self_repair_loop`
+  （`SELF_REPAIR_ENABLED=0` 关闭）；日志面板新增 `/api/self-repair`、trace 详情 `self_repair` 区块、
+  `self_repair.completed` 中文事件与诊断项。
+- 黄金：`tests/test_self_repair.py` + `run_verified.py::self_repair_slice_loop`。
+
+---
+
+## 坑 38：多姓氏逐个工具调用耗尽轮次，且自我修复归因/反思失真（2026-12-25 t653acc75）
+
+### 现象
+
+- 「找百家姓前十，再找公司对应每个人名」：子任务用 `contacts{scope:search,name:姓氏}` 逐个查，
+  每查一个姓氏都要一次回答模型调用（2–5s）+ 工具（1–3s），8 轮 ReAct 用完只查了 5 个姓氏，
+  答复自认「本轮查询次数已用完」，4 个姓氏没查；总耗时 84.4s（规划 72s）。
+- 规划器同一步 `run_calculation` 的代码写着 `members = $2`，前序 contacts 失败后仍带着
+  `$2` 字面量执行，报 `语法错误：invalid syntax`，被归为 `upstream` 严重故障并给出误导建议
+  「上游服务暂时不可用」。
+- 自我修复把 `contacts invalid_args` 与 `run_calculation 语法错误` 合并成一条 `tool_failure`
+  （建议只剩第 1 条），又按大类统计重复次数 → 与其它历史工具失败凑成 `recurrence=6`
+  升级管理员；`self_repair.completed` 事件没带 `root_cause/advice`，面板显示根因 `-`；
+  模型反思 `max_tokens=260` 经常把 JSON 截断，`chars=260` 被判无法解析 → `model_used=false`；
+  另外 `total_tokens/prompt_tokens` 等计数字段被密钥脱敏规则抹掉，切片 `redaction_count=48`。
+
+### 修法（判断上移到归属层，不新增单题专用工具/关键词补丁）
+
+- **批量查询参数（工具契约层）**：`contacts` 新增通用 `names`（`type="list"`，数组/分隔串归一），
+  `directory_tools._search_contacts_batch` 并发上限 5、按查询词分组返回，每条复用同一
+  `_tool_search_contact` 口径；planner 规则/示例/契约 desc 同步说明多个姓氏一次批量查。
+  实测 10 个姓氏 2.5–7s 返回（原 10 次顺序查询 + 8 次模型调用约 46s）。
+- **引用解析完整性（规划参数层）**：`tool_evidence._unresolved_refs` 识别嵌在代码/文本中的
+  `$N`（引用必须作为完整参数值），`_run_plan` 判未执行并如实说明，不再带字面量硬跑；
+  `classify_tool_failure` 把「计算失败」归 `code_error`（建议检查语法与参数引用）。
+- **自我修复归因粒度**：`Finding` 带 `signature`，工具失败按 `工具+失败类型` 拆分；
+  重复计数用 `repairs.signature`（`count_recent_signature`，旧库启动时自动 ALTER 迁移），
+  `tool_failure` 不再默认 `escalate_admin`（critical 或同签名重复达阈值才升级）。
+- **反思可用性**：`SELF_REPAIR_SYSTEM_PROMPT` 限定每字段 ≤60 字，`max_tokens` 420，
+  解析失败打日志；`to_prompt()` 收缩列表字段保持 JSON 有效；`log_slice._is_secret_key`
+  排除 token 用量计数字段；`self_repair.completed` 带 `root_cause/advice`，
+  日志面板 `_load_repair_record` 合并台账补齐旧事件，诊断区与详情展示完整根因/建议。
+- 黄金：`tests/test_contact_names.py::test_batch_names_concurrent_grouped_and_contract_normalizes`、
+  `tests/test_self_repair.py`（新增 7 项）、`tests/test_diagram_and_trace_panel.py::test_embedded_plan_reference_is_unresolved` +
+  `run_verified.py::long_tool_batch_and_ref_guard`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

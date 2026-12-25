@@ -591,6 +591,45 @@ function loopsHtml(detail) {
   </div>`;
 }
 
+const SELF_REPAIR_KIND_CN = {
+  model_billing: '模型账户余额不足',
+  model_rate_limit: '模型限流',
+  model_failure: '模型链路异常',
+  tool_timeout: '工具调用超时',
+  tool_failure: '工具调用失败',
+  reply_qc_blocked: '回复质检拦截',
+  coverage_gap: '覆盖缺口',
+  budget_exhausted: '处理时间预算耗尽',
+  turn_error: '回合执行异常',
+  empty_answer: '最终答复为空',
+  optional_model_failure: '可选辅助模型失败',
+};
+
+function selfRepairHtml(detail) {
+  const r = detail.self_repair || {};
+  if (!r || !r.primary_kind) return '';
+  const actions = Array.isArray(r.actions) ? r.actions : [];
+  const kinds = Array.isArray(r.failure_kinds) ? r.failure_kinds : [];
+  const severity = r.severity === 'critical' ? 'error' : (r.severity === 'warning' ? 'warn' : 'ok');
+  const badge = r.severity === 'critical' ? '严重' : (r.severity === 'warning' ? '注意' : '提示');
+  const recurrence = Number(r.recurrence || 0);
+  return `<section class="panel">
+    <div class="panel-head"><h2>日志切片自我修复</h2><span class="sub">${esc(cn(SELF_REPAIR_KIND_CN, r.primary_kind))} · ${esc(r.status || '')}</span></div>
+    <div class="diag-list">
+      <div class="diag-item ${severity}">
+        <span class="diag-badge">${badge}</span>
+        <div>
+          <div class="diag-title">${esc(r.summary || r.primary_kind)}</div>
+          <div class="diag-detail">根因：${esc(r.root_cause || '-')}</div>
+          <div class="diag-detail">建议：${esc(r.advice || '-')}</div>
+          <div class="diag-detail">修复动作：${esc(actions.join('、') || '仅记录')}${r.model_used ? ' · 已做模型反思' : ''}${recurrence > 1 ? ` · 近期重复 ${esc(recurrence)} 次` : ''}</div>
+          ${kinds.length ? `<div class="diag-detail">识别问题：${esc(kinds.join('、'))}</div>` : ''}
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
 function renderDetail(detail) {
   const { meta, stats, diagnosis, events, console: consoleLines } = detail;
   const loops = detail.tool_loops || [];
@@ -669,6 +708,7 @@ function renderDetail(detail) {
           </div>`).join('')}
       </div>
     </section>
+    ${selfRepairHtml(detail)}
     <section class="panel">
       <div class="panel-head"><h2>执行时间线</h2><span class="sub">${events.length} 个事件 · 按发生顺序排列</span></div>
       <div class="timeline">${eventsHtml}</div>

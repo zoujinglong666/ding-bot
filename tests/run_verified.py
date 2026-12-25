@@ -5317,6 +5317,115 @@ def _dws_read_cache_contract() -> str:
             f"write_calls={write_calls} invalidated_calls={invalidated}")
 
 
+def _self_repair_slice_loop() -> str:
+    """2026-12-25 黄金：日志切片 → 确定性归因 → 安全修复（记忆/台账/事件）→ 去重。"""
+    import json
+    import sqlite3
+    import tempfile
+    from app.agent_core import self_repair
+    from app.agent_core.log_slice import build_log_slice
+    from app.agent_core.repair_store import RepairStore
+    from app.memory.memory_store import MemoryStore
+
+    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    log_db = Path(tmp.name) / "agent_logs.sqlite"
+    repair_db = Path(tmp.name) / "self_repair.sqlite"
+    memory = MemoryStore(str(Path(tmp.name) / "memory.sqlite"))
+    try:
+        conn = sqlite3.connect(str(log_db))
+        conn.executescript(log_store._SCHEMA)
+        ts = "2026-12-25T10:00:00.000"
+        conn.execute(
+            "INSERT INTO request_traces(trace_id,ts,chat_id,sender,sender_id,"
+            "intent,tools,tool_failures) VALUES(?,?,?,?,?,?,?,?)",
+            ("t-golden", ts, "cid-golden", "测试用户", "u-1", "contacts",
+             json.dumps(["contacts"]), 1))
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            (ts, "tool.called", "t-golden",
+             json.dumps({"tool": "contacts", "args": {"name": "张三"}})))
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            (ts, "tool.failed", "t-golden", json.dumps({
+                "tool": "contacts", "failure_kind": "timeout",
+                "error": "工具执行超时：超过 35.00 秒",
+                "suggestion": "缩小查询范围", "timeout_s": 35})))
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            (ts, "turn.answered", "t-golden", json.dumps({
+                "question": "查张三 key=sk-golden123456789 手机 13812345678",
+                "answer": "查询超时了，请稍后缩小范围再试",
+                "model_error": ""})))
+        conn.commit()
+        conn.close()
+
+        sl = build_log_slice("t-golden", log_db)
+        redacted = ("sk-golden" not in json.dumps(sl.to_dict(), ensure_ascii=False)
+                    and "13812345678" not in json.dumps(sl.to_dict(), ensure_ascii=False))
+
+        def scan():
+            return asyncio.run(self_repair.scan_and_repair(
+                log_db_path=log_db, repair_db_path=repair_db,
+                memory_store=memory, allow_model=False))
+
+        report = scan()
+        store = RepairStore(repair_db)
+        rows = store.list_recent()
+        repair = rows[0] if rows else {}
+        actions = set(repair.get("actions") or [])
+        safe = bool(actions) and actions.issubset(self_repair.SAFE_ACTIONS)
+        procs = memory.recall_procedures("cid-golden", "自我修复 超时")
+        memory_ok = any("缩小查询范围" in str(p.get("rule") or "") for p in procs)
+        second = scan()
+        ok = (report.get("repaired") == 1 and second.get("repaired") == 0
+              and safe and memory_ok and redacted
+              and repair.get("primary_kind") == "tool_timeout")
+        return (f"ok={str(ok).lower()} repaired={report.get('repaired')} "
+                f"dedupe={second.get('repaired')} safe={safe} "
+                f"memory={memory_ok} redacted={redacted}")
+    finally:
+        memory.close()
+        tmp.cleanup()
+
+
+def _long_tool_batch_and_ref_guard() -> str:
+    """2026-12-25 黄金：多值查询一次批量并发（不逐个姓氏耗尽 ReAct 轮次）+ 代码内 $N 未解析禁止硬跑。"""
+    from app.tools import directory_tools
+    from app.tools.tool_evidence import _has_unresolved, classify_tool_failure
+
+    calls = []
+    active = 0
+    peak = 0
+
+    async def fake_raw(query, filter_role=""):
+        nonlocal active, peak
+        calls.append(query)
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.05)
+        active -= 1
+        if query == "钱":
+            return {}
+        return {f"u-{query}": {"userId": f"u-{query}", "nick": f"{query}一", "title": "运营"}}
+
+    with patch.object(directory_tools, "_search_people_raw", side_effect=fake_raw):
+        out = asyncio.run(directory_tools._tool_search_contact(
+            {"names": ["赵", "钱", "孙", "李", "周"], "limit": 1}, {}))
+    ok_contract, _err, normalized = reply_bot.TOOL_REGISTRY.validate_params(
+        "contacts", {"scope": "search", "names": "赵、钱，孙", "limit": 1})
+    batch_ok = (set(calls) == {"赵", "钱", "孙", "李", "周"}
+                and peak >= 2
+                and "并行查询 5 个姓名/姓氏" in out
+                and "【钱】\n没有找到「钱」" in out
+                and ok_contract and normalized["names"] == ["赵", "钱", "孙"])
+    ref_ok = _has_unresolved({"code": "members = $2\nprint(members)"})
+    calc = classify_tool_failure("计算失败：语法错误：invalid syntax（第 1 行）")
+    calc_ok = calc["kind"] == "code_error" and "参数引用" in calc["suggestion"]
+    ok = batch_ok and ref_ok and calc_ok
+    return (f"ok={str(ok).lower()} batch={batch_ok} names={len(calls)} "
+            f"ref_guard={ref_ok} calc_kind={calc['kind']}")
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -5882,6 +5991,18 @@ def build_cases() -> list[Case]:
           _dws_read_cache_contract, match="eq",
           repro="每次查人/查部门/查群消息都重新起 node 进程（约 1.5s），"
                 "同回合多子任务与候选重试重复调用；并发同参数也各起一次进程"),
+        C("self_repair_slice_loop",
+          "2026-12-25 黄金：日志切片脱敏有界 → 确定性归因 → 安全修复写记忆/台账并去重",
+          "ok=true repaired=1 dedupe=0 safe=True memory=True redacted=True",
+          _self_repair_slice_loop, match="eq",
+          repro="失败回合（工具超时/模型异常/质检拦截）只留在日志里："
+                "没有统一的日志切片与安全修复闭环，同类问题反复发生无法沉淀修复经验"),
+        C("long_tool_batch_and_ref_guard",
+          "2026-12-25 黄金：多个姓氏/姓名一次批量并发查（按词分组）+ 嵌入代码的 $N 引用禁止硬跑",
+          "ok=true batch=True names=5 ref_guard=True calc_kind=code_error",
+          _long_tool_batch_and_ref_guard, match="eq",
+          repro="t653acc75：10 个姓氏逐个 contacts 查询耗尽 8 轮 ReAct，"
+                "只答前 5 个；plan 里 run_calculation 的 `members = $2` 未解析却照样执行报语法错误"),
         C("legacy_lexicon_removed",
           "P6 黄金：死代码与重复词表清掉后不许复活（代聊命令/组织后缀各只留一份）",
           "problems=0 [] ok=true",

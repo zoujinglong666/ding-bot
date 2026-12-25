@@ -2111,7 +2111,10 @@ async def _tool_contacts(args: dict, ctx: dict) -> str:
         return await _tool_list_group_members({}, ctx)
     if scope == "dept_tree":
         return await _tool_dept_tree(a, ctx)
-    has_filter = any(str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender"))
+    names_val = a.get("names")
+    has_names = bool(names_val) if isinstance(names_val, (list, tuple)) else bool(str(names_val or "").strip())
+    has_filter = (has_names or any(
+        str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender")))
     is_profile = (scope == "profile"
                   or (scope != "search" and str(a.get("user_id") or "").strip())
                   or (scope != "search" and not has_filter))
@@ -2121,6 +2124,7 @@ async def _tool_contacts(args: dict, ctx: dict) -> str:
     return await _tool_search_contact(
         {"name": str(a.get("name") or ""), "dept": str(a.get("dept") or ""),
          "role": str(a.get("role") or ""), "gender": str(a.get("gender") or ""),
+         "names": names_val,
          "limit": a.get("limit")}, ctx)
 
 
@@ -2172,13 +2176,15 @@ TOOL_REGISTRY = ToolRegistry({
         "requires_confirmation": False,
     },
     "contacts": {
-        "desc": "通讯录统一入口：scope=search 按 name/dept/role/gender 查人（默认，仅公开字段，"
-                "中文姓名优先，limit 控制条数默认 8）；scope=profile 查档案（部门/职位/直属主管/角色；"
+        "desc": "通讯录统一入口：scope=search 按 name/names/dept/role/gender 查人（默认，仅公开字段，"
+                "中文姓名优先，limit 控制条数默认 8，names 为多个姓名/姓氏数组时一次调用并发查询并按词分组返回）；"
+                "scope=profile 查档案（部门/职位/直属主管/角色；"
                 "传 name 或 user_id，不传=提问者本人）；scope=group 查本群群名/群主/全量成员；"
                 "scope=dept_tree 查部门层级树（dept 可选，include_members=1 含直属成员，depth 默认 3），"
                 "返回带负责人/人数的 JSON，可交给 render_diagram 画组织架构图",
         "params": {"scope": {"required": False, "type": "str"},
                    "name": {"required": False, "type": "str"},
+                   "names": {"required": False, "type": "list"},
                    "dept": {"required": False, "type": "str"},
                    "role": {"required": False, "type": "str"},
                    "gender": {"required": False, "type": "str"},
@@ -4545,6 +4551,10 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
     failed_tools: list[dict] = []
 
     def _failure_answer() -> str:
+        # 结构化观测：自我修复只读事件不猜文案（turn.budget_exhausted）。
+        journal_emit("turn.budget_exhausted",
+                     reason="回答轮次耗尽" if failed_tools else "剩余时间不足 5 秒",
+                     failed_tools=len(failed_tools))
         if not failed_tools:
             return "（处理时间已用完，先回复到这里；换个问法再 @ 我试试）"
         parts = []
@@ -10244,6 +10254,12 @@ async def app():
     if APPROVAL_NOTIFY_ENABLED:
         spawn(supervise("审批到达通知", approval_notify_poller))
         print(f"[BOOT] 审批到达通知已注册 every={APPROVAL_NOTIFY_SECONDS}s")
+    from app.agent_core.self_repair import (
+        SELF_REPAIR_ENABLED, SELF_REPAIR_INTERVAL, self_repair_loop,
+    )
+    if SELF_REPAIR_ENABLED:
+        spawn(supervise("日志切片自我修复", self_repair_loop))
+        print(f"[BOOT] 日志切片自我修复已启用 every={SELF_REPAIR_INTERVAL}s")
     print(f"[BOOT] 并发模型就绪：{WORKER_COUNT} 个工作协程，队列上限 {QUEUE_MAX}，卡片/撤回监听已注册")
     while True:
         try:

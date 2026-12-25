@@ -393,6 +393,22 @@ _EVENT_TITLES = {
     "reply.verify.started": "回复事实校验开始",
     "reply.verify.completed": "回复事实校验完成",
     "reply.auto_delivery": "回复自动投递",
+    "turn.budget_exhausted": "处理预算耗尽",
+    "self_repair.completed": "自我修复",
+}
+
+_SELF_REPAIR_KIND_CN = {
+    "model_billing": "模型账户余额不足",
+    "model_rate_limit": "模型限流",
+    "model_failure": "模型链路异常",
+    "tool_timeout": "工具调用超时",
+    "tool_failure": "工具调用失败",
+    "reply_qc_blocked": "回复质检拦截",
+    "coverage_gap": "覆盖缺口",
+    "budget_exhausted": "处理时间预算耗尽",
+    "turn_error": "回合执行异常",
+    "empty_answer": "最终答复为空",
+    "optional_model_failure": "可选辅助模型失败",
 }
 
 
@@ -437,6 +453,13 @@ def _event_status(event: str, data: dict) -> str:
         if not data.get("ok", True):
             return "error"
         return "warn" if data.get("issues") else "ok"
+    if event == "self_repair.completed":
+        severity = str(data.get("severity") or "info")
+        if severity == "critical":
+            return "error"
+        return "warn" if severity == "warning" else "ok"
+    if event == "turn.budget_exhausted":
+        return "warn"
     if event in ("tool.completed", "stage.completed", "model.called", "turn.completed"):
         return "ok"
     return "info"
@@ -524,6 +547,14 @@ def _event_summary(event: str, data: dict) -> str:
                 msgs.append(str(item["message"])[:80])
         extra = (" · " + "；".join(msgs)) if msgs else ""
         return f"结论：{summary} · 用时 {_fmt_dur(data.get('latency_ms'))}{extra}"
+    if event == "self_repair.completed":
+        kind = _cn(_SELF_REPAIR_KIND_CN, data.get("primary_kind"))
+        actions = data.get("actions") if isinstance(data.get("actions"), list) else []
+        action_text = "、".join(str(x) for x in actions) or "仅记录"
+        return (f"问题：{kind} · 状态：{data.get('status', '-')} · "
+                f"动作：{action_text} · {str(data.get('summary') or '')[:100]}")
+    if event == "turn.budget_exhausted":
+        return f"原因：{data.get('reason') or '处理时间不足'} · 已返回真实部分结果"
     return ""
 
 
@@ -841,6 +872,15 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
         add("error", "模型链路异常", "答复里包含模型异常/余额不足说明，请检查模型服务")
     if meta.get("rate_limited"):
         add("warn", "本轮触发模型限流", "429 冷却期间走降级答复")
+    repair = meta.get("self_repair") if isinstance(meta.get("self_repair"), dict) else {}
+    if repair:
+        severity = str(repair.get("severity") or "info")
+        level = "error" if severity == "critical" else ("warn" if severity == "warning" else "ok")
+        actions = repair.get("actions") if isinstance(repair.get("actions"), list) else []
+        add(level,
+            f"自我修复：{_cn(_SELF_REPAIR_KIND_CN, repair.get('primary_kind'))}"
+            f"（{repair.get('status', '-')}）",
+            f"根因：{repair.get('root_cause') or '-'}；动作：{'、'.join(str(a) for a in actions) or '仅记录'}")
     if not notes:
         add("ok", "未发现明显异常", "所有阶段与工具调用均在阈值内")
     return notes
@@ -870,6 +910,18 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "and event='turn.completed' order by id desc limit 1",
             (trace_id,)).fetchone()
         completed = _json_obj(completed_row["payload"]) if completed_row else {}
+        repair_row = conn.execute(
+            "select payload from journal_events where trace_id = ? "
+            "and event='self_repair.completed' order by id desc limit 1",
+            (trace_id,)).fetchone()
+        self_repair = _json_obj(repair_row["payload"]) if repair_row else {}
+        repair_ledger = _load_repair_record(trace_id)
+        if repair_ledger:
+            for key in ("ts", "trace_id", "namespace", "status", "severity",
+                        "primary_kind", "failure_kinds", "actions", "root_cause",
+                        "advice", "model_used", "recurrence", "summary"):
+                if key in repair_ledger:
+                    self_repair[key] = repair_ledger[key]
         # 控制台日志的 [TOOL] 行不带 trace= 前缀：按本 trace 的时间窗取，才能拿到
         # 工具入参/返回摘要/失败原因（老日志只有控制台记录了超时原因）。
         start_ts = str(events[0]["ts"]) if events else str(row["ts"] or "")
@@ -943,6 +995,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "answer": str(answer_data.get("answer") or ""),
             "model_error": str(answer_data.get("model_error") or ""),
             "tool_loops": tool_loops,
+            "self_repair": self_repair,
         }
         return {
             "meta": meta,
@@ -951,6 +1004,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "tool_loops": tool_loops,
             "events": events,
             "console": console,
+            "self_repair": self_repair,
         }
     finally:
         conn.close()
@@ -986,6 +1040,92 @@ async def api_log_trace(request: web.Request) -> web.Response:
                         content_type="application/json")
 
 
+def _load_repair_record(trace_id: str) -> dict:
+    """只读 self_repair.sqlite：补齐旧事件的 root_cause/advice 等台账字段。"""
+    path = state_path("self_repair.sqlite", "SELF_REPAIR_DB")
+    if not path.exists() or not str(trace_id or "").strip():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return {}
+    try:
+        row = conn.execute(
+            "select * from repairs where trace_id = ? limit 1",
+            (str(trace_id),)).fetchone()
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    if row is None:
+        return {}
+    item = dict(row)
+    item["failure_kinds"] = _json_list(item.get("failure_kinds"))
+    item["actions"] = _json_list(item.get("actions"))
+    item["model_used"] = bool(item.get("model_used"))
+    return item
+
+
+def _load_self_repairs(limit: int = 50) -> list[dict]:
+    """只读 self_repair.sqlite 的最近修复记录（库不存在返回空）。"""
+    path = state_path("self_repair.sqlite", "SELF_REPAIR_DB")
+    if not path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return []
+    try:
+        rows = conn.execute(
+            "select ts, trace_id, namespace, status, severity, primary_kind,"
+            " failure_kinds, actions, root_cause, advice, model_used, recurrence,"
+            " summary from repairs order by id desc limit ?",
+            (max(1, min(500, int(limit))),)).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    out: list[dict] = []
+    for r in rows:
+        out.append({
+            "ts": str(r["ts"] or ""),
+            "trace_id": str(r["trace_id"] or ""),
+            "namespace": str(r["namespace"] or ""),
+            "status": str(r["status"] or ""),
+            "severity": str(r["severity"] or ""),
+            "primary_kind": str(r["primary_kind"] or ""),
+            "failure_kinds": _json_list(r["failure_kinds"]),
+            "actions": _json_list(r["actions"]),
+            "root_cause": str(r["root_cause"] or ""),
+            "advice": str(r["advice"] or ""),
+            "model_used": bool(r["model_used"]),
+            "recurrence": int(r["recurrence"] or 0),
+            "summary": str(r["summary"] or ""),
+        })
+    return out
+
+
+def _json_list(raw: object) -> list:
+    try:
+        data = json.loads(str(raw or "[]"))
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
+async def api_self_repair(request: web.Request) -> web.Response:
+    limit = request.query.get("limit", "50")
+    try:
+        limit = int(limit)
+    except ValueError:
+        limit = 50
+    return web.Response(
+        text=json.dumps({"repairs": _load_self_repairs(limit)}, ensure_ascii=False),
+        content_type="application/json")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="答复日志分析面板")
     parser.add_argument("--host", default="127.0.0.1")
@@ -999,6 +1139,7 @@ def main() -> None:
     app.router.add_post("/api/feedback", api_feedback)
     app.router.add_get("/api/logs/traces", api_log_traces)
     app.router.add_get("/api/logs/trace/{trace_id}", api_log_trace)
+    app.router.add_get("/api/self-repair", api_self_repair)
     web.run_app(app, host=args.host, port=args.port, print=None)
 
 

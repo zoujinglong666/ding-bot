@@ -532,16 +532,61 @@ async def _search_people_raw(query: str, filter_role: str = "") -> dict[str, dic
     return people
 
 
+_BATCH_NAMES_MAX = 20
+_BATCH_CONTACT_CONCURRENCY = 5
+
+
+def _normalize_names_arg(raw) -> list[str]:
+    """contacts.names 归一：数组或逗号/顿号分隔字符串 → 去重短列表。"""
+    if isinstance(raw, (list, tuple)):
+        items = [str(x).strip() for x in raw]
+    else:
+        items = [x.strip() for x in re.split(r"[,，、;；\n]+", str(raw or ""))]
+    return list(dict.fromkeys(x for x in items if x))[:_BATCH_NAMES_MAX]
+
+
+async def _search_contacts_batch(names: list[str], gender: str,
+                                       limit: int) -> str:
+    """一次调用批量查多个姓名/姓氏：并发查询（有界），按查询词分组返回。
+
+    长工具链（如逐个姓氏查 10 次、每次间隔一次模型调用）会耗尽 ReAct 轮次并
+    让答复只完成一半；批量入口把「多个互不依赖的查人」收进一次工具调用，
+    每条查询仍复用同一 `_tool_search_contact` 口径（公开字段/limit/性别过滤），
+    这里只负责并发编排与分组呈现。
+    """
+    sem = asyncio.Semaphore(_BATCH_CONTACT_CONCURRENCY)
+
+    async def _one(q: str) -> tuple[str, str]:
+        async with sem:
+            out = await _tool_search_contact(
+                {"name": q, "gender": gender, "limit": limit}, {})
+        return q, out
+
+    results = await asyncio.gather(*(_one(q) for q in names))
+    blocks = [f"【{q}】\n{out}" for q, out in results]
+    return (f"并行查询 {len(names)} 个姓名/姓氏（每个只返回公开字段，"
+            f"每组最多 {limit} 位）：\n" + "\n\n".join(blocks))
+
+
 async def _tool_search_contact(args: dict, ctx: dict) -> str:
     """F9 查人/部门/职位（QC：只保留公开字段，脱敏由输出层兜底；结果含个人信息不缓存 §5.9）"""
     dept = (args.get("dept") or "").strip()
     name = (args.get("name") or "").strip()
     role = (args.get("role") or "").strip()
     gender = (args.get("gender") or "").strip()
-    if not dept and not name and not role:
-        return "请提供 name（姓名）、dept（部门名）或 role（职位/岗位）"
+    names = _normalize_names_arg(args.get("names"))
+    if names and not name:
+        name = names[0]
+    if not dept and not name and not role and not names:
+        return "请提供 name（姓名）、dept（部门名）、names（多个姓名/姓氏批次）或 role（职位/岗位）"
     if dept:
         return await _search_dept_members(dept, gender)
+    if len(names) > 1 and not role:
+        try:
+            batch_limit = min(20, max(1, int(args.get("limit") or 8)))
+        except (TypeError, ValueError):
+            batch_limit = 8
+        return await _search_contacts_batch(names, gender, batch_limit)
     query = role or name
     people = None
     matched_role = role

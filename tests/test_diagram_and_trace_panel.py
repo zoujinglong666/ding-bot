@@ -361,7 +361,18 @@ class TestToolFailureHandling(unittest.TestCase):
         upstream = classify_tool_failure("查询失败（无权限或服务异常）")
         self.assertEqual(upstream["kind"], "upstream")
         render = classify_tool_failure("图表生成失败：上传图床失败")
+        calc = classify_tool_failure("计算失败：语法错误：invalid syntax（第 1 行）")
+        self.assertEqual(calc["kind"], "code_error")
+        self.assertIn("参数引用", calc["suggestion"])
         self.assertEqual(render["kind"], "render")
+
+    def test_embedded_plan_reference_is_unresolved(self) -> None:
+        """$N 嵌在代码/文本里（如 members = $2）无法解析，必须判未执行而不是带字面量硬跑。"""
+        from app.tools.tool_evidence import _has_unresolved, _unresolved_refs
+        self.assertTrue(_has_unresolved({"code": "members = $2\nprint(members)"}))
+        self.assertIn("$2", _unresolved_refs({"code": "members = $2\nprint(members)"}))
+        # 已无引用的普通参数不误判
+        self.assertFalse(_has_unresolved({"name": "张三", "dept": "研发中心"}))
 
     def test_run_tool_impl_logs_failure_reason_args_and_budget(self) -> None:
         from app.agent_core.execution.tool_executor import ToolExecution

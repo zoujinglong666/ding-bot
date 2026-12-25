@@ -158,6 +158,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 字段断言行解析（唯一实现） | `app/agent_core/common/text.py::iter_claims`（+`DEFAULT_CLAIM_FIELDS`/`MEMORY_CLAIM_FIELDS`/`CLAIM_VALUE_STOP`）：「字段名: 值」抽断言，记忆门禁与证据门禁共用，差异由参数表达 |
 | 工具参数装配（契约点） | `app/agent_core/tools/registry.py` `ToolRegistry.fill_slot_params`：契约里 `params.<name>.slot` 声明「这个参数来自哪个意图槽位」，调用方没给就补上（用户语义不能因参数名对不上被静默丢弃） |
 | DWS 读缓存（唯一归属） | `app/integrations/dws_client.py` `run_dws`/`run_dws_json`：只读白名单 `_DWS_READ_COMMANDS` 才缓存（未知/写命令/`--yes`/`--dry-run`/`stdin_text` 一律直通），失败不缓存，写命令按族失效 `_DWS_WRITE_INVALIDATES` + 族代数 `_DWS_FAMILY_GEN`，并发同 key 单飞 `_DWS_INFLIGHT`；`clear_dws_cache()` 供回放/测试隔离 |
+| 日志切片自我修复（唯一归属） | `app/agent_core/log_slice.py`（按 trace 构造有界脱敏只读切片：`MAX_EVENTS`/`MAX_CONSOLE_LINES`/`MAX_PROMPT_CHARS`/`MAX_TOOL_LOOPS`/`MAX_MODEL_CALLS`，`redact_text` 脱敏密钥/令牌/Bearer/手机号/邮箱/证件号并计数，过滤 `bus.*`，`to_prompt()` 有界 JSON，缺库/缺 trace 返回 None）+ `app/agent_core/repair_store.py`（`self_repair.sqlite` 台账 `repairs` + `meta` 水位线）+ `app/agent_core/self_repair.py`（`diagnose_slice` 确定性归因、`plan_repairs` 安全动作白名单 `SAFE_ACTIONS`、可选模型反思只补根因建议、后台 `self_repair_loop`、CLI `run/status`）；只读日志、绝不自动执行写工具/发送消息，模型建议不可信会被过滤；`SELF_REPAIR_ENABLED=0` 可关闭 |
 | 策略分发 | `app/agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
 | 覆盖校验（I2 唯一入口） | `app/agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
 | 覆盖兜底补答 | `app/agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
@@ -466,6 +467,46 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              `DWS_CACHE_TTL_FACTOR` 可调；命中日志 `[DWS-CACHE] hit <族>`；
              `clear_dws_cache()` 接入 `replay.runner._reset_runtime_state`；
            · 黄金 `tests/test_dws_cache.py` + `run_verified.py::dws_read_cache`；坑 36 见 `docs/PITFALLS.md`。
+  已落地（2026-12-25）：基于日志切片的 Agent 自我修复（唯一归属 `app/agent_core/self_repair.py`）
+           · 日志切片唯一归属 `log_slice.py`：只读 `agent_logs.sqlite`（URI `mode=ro`），
+             按 trace 汇总 `request_traces`/`journal_events`/`console_logs`/`write_audits`；
+             有界截断 + 脱敏（密钥/令牌/Bearer/`sk-*`/手机号/邮箱/证件号，计数脱敏次数）；
+             过滤 `bus.*` 镜像事件；`to_prompt()` 产出有界 JSON；缺库/缺 trace/缺表返回 None；
+           · 修复台账唯一归属 `repair_store.py`：独立 `self_repair.sqlite`（`state_path`），
+             `repairs(trace_id UNIQUE)` + `meta` 水位线（`last_trace_row_id`）；
+           · 确定性归因 `diagnose_slice`：模型账户余额不足/限流/链路异常/可选辅助模型失败、
+             工具超时/失败、回复质检拦截、覆盖缺口、处理预算耗尽、回合异常、最终答复为空；
+           · 安全修复 `plan_repairs`：动作白名单 `SAFE_ACTIONS={"memory_procedure","memory_episode","escalate_admin"}`；
+             critical 或同 kind 近期重复达阈值升级 `escalate_admin`；可选模型反思只补
+             root_cause/advice/severity，不能增删动作，写操作/群发类建议被丢弃，
+             402/429 时不调用模型（均为 `OPTIONAL_MODEL_PURPOSES` 的 `self_repair`）；
+           · 修复动作只写分层记忆（`MemoryStore.save_procedure/save_episode`，命名空间=`chat_id`、
+             `evidence_refs=[trace_id]`）与台账/`self_repair.completed` 事件；
+             **绝不自动执行写工具、发送消息、修改代码或重启服务**；
+           · 后台 `self_repair_loop` 由 `reply_bot.app()` supervise 启动（`SELF_REPAIR_ENABLED` 控制），
+             水位线只在行成功后推进，失败 break 保留水位线；`SELF_REPAIR_DB`/`SELF_REPAIR_INTERVAL`/
+             `SELF_REPAIR_MAX_TRACES`/`SELF_REPAIR_MODEL`/`SELF_REPAIR_MODEL_MAX_CALLS`/
+             `SELF_REPAIR_MODEL_TIMEOUT`/`SELF_REPAIR_RECURRENCE_*` 可调；
+             CLI：`python -m app.agent_core.self_repair run --once [--no-model] [--no-memory]` /
+             `status --limit N`；日志面板 `/api/self-repair` + trace 详情展示修复结论与动作；
+           · 黄金 `tests/test_self_repair.py` + `run_verified.py::self_repair_slice_loop`；坑 37 见 `docs/PITFALLS.md`。
+  已修（2026-12-25 t653acc75）：长工具链（多姓氏逐个查）与小问题自我修复失真
+           · `contacts` 契约新增通用批量参数 `names`（`type="list"`，数组或逗号/顿号分隔归一；
+             `directory_tools._search_contacts_batch` 并发上限 5、按查询词分组返回，limit 每组条数）；
+             planner 规则/示例/契约 desc 明确「多个姓氏/姓名用 names 一次批量查」，不再逐项走 ReAct；
+           · 工具参数里的 `$N` 引用必须作为完整参数值；`tool_evidence._unresolved_refs` 现在也识别
+             嵌在代码/文本里的 `$N`（`members = $2` 判未执行而非带字面量硬跑），
+             `classify_tool_failure` 把「计算失败」归为 `code_error`（建议检查语法与参数引用），
+             不再误报为上游故障；
+           · 自我修复归因按「工具+失败类型」拆分（`tool_failure:contacts:invalid_args` 等），
+             重复计数按签名（`repairs.signature`，旧库自动 ALTER 迁移）而不是大类，
+             `tool_failure` 不再默认升级管理员；`self_repair.completed` 事件带 `root_cause/advice`，
+             面板详情合并台账补齐旧事件缺字段；
+           · 可选模型反思 `max_tokens` 260→420 并在提示词限定每字段 ≤60 字、记录无法解析日志；
+             `to_prompt()` 收缩列表字段保持 JSON 有效而非硬截断；`log_slice` 不把
+             `total_tokens/prompt_tokens/...` 计数字段误当密钥脱敏；`SELF_REPAIR_MODEL_MAX_CALLS` 默认 5→8；
+           · 黄金 `tests/test_contact_names.py::test_batch_names_...`、
+             `tests/test_self_repair.py` 新增 7 项 + `run_verified.py::long_tool_batch_and_ref_guard`；坑 38 见 `docs/PITFALLS.md`。
 已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
           · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：
             casual_chat.PERSONA_RE/PERSONA_SOURCE_RE/is_persona、fast_path 旧别名视图、

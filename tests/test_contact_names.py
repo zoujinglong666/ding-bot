@@ -60,8 +60,43 @@ class TestContactNames(unittest.TestCase):
         self.assertNotIn("surname_roster_by_initial", TOOL_REGISTRY)
         spec = TOOL_REGISTRY["contacts"]
         self.assertIn("limit", spec["params"])
+        self.assertIn("names", spec["params"])
         self.assertIn("scope", spec["params"])
         self.assertFalse(spec["requires_confirmation"])
+
+    def test_batch_names_concurrent_grouped_and_contract_normalizes(self) -> None:
+        """多个姓氏/姓名一次批量并发查（长工具链优化）：按词分组返回，不再逐个姓氏走模型轮次。"""
+        calls = []
+        active = 0
+        peak = 0
+
+        async def fake_raw(query, filter_role=""):
+            nonlocal active, peak
+            calls.append(query)
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.05)
+            active -= 1
+            if query == "钱":
+                return {}
+            return {f"u-{query}": {
+                "userId": f"u-{query}", "nick": f"{query}一", "title": "运营"}}
+
+        with patch.object(directory_tools, "_search_people_raw", side_effect=fake_raw):
+            out = asyncio.run(directory_tools._tool_search_contact(
+                {"names": ["赵", "钱", "孙", "李", "周"], "limit": 1}, {}))
+        self.assertEqual(set(calls), {"赵", "钱", "孙", "李", "周"})
+        # 并发执行：同时有多个在途查询（串行时 peak=1）
+        self.assertGreaterEqual(peak, 2)
+        self.assertIn("并行查询 5 个姓名/姓氏", out)
+        self.assertIn("【赵】", out)
+        self.assertIn("查到 1 位人员", out)  # limit=1 只展示一位
+        self.assertIn("【钱】\n没有找到「钱」", out)
+
+        ok, err, normalized = TOOL_REGISTRY.validate_params(
+            "contacts", {"scope": "search", "names": "赵、钱，孙", "limit": 1})
+        self.assertTrue(ok, err)
+        self.assertEqual(normalized["names"], ["赵", "钱", "孙"])
 
 
 if __name__ == "__main__":

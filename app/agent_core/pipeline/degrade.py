@@ -34,7 +34,7 @@ GENERIC_ANSWER = "AI 开小差了，稍后再 @ 我一次吧 🙏"
 # 可选辅助模型调用：失败/超时时业务本来就有确定性降级（工具路由 fail-open、
 # 群消息重排退回字面排序），不应记成用户可见的「模型异常」，也不该在日志面板
 # 里算作红色错误。唯一分类口径；reply_bot 与日志面板共用。
-OPTIONAL_MODEL_PURPOSES = frozenset({"tool_choice", "rag_rerank"})
+OPTIONAL_MODEL_PURPOSES = frozenset({"tool_choice", "rag_rerank", "self_repair"})
 
 
 def is_rate_limit(exc: BaseException | None) -> bool:

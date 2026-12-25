@@ -74,11 +74,12 @@ PLANNER_SYSTEM = (
     "缺少职务代理人/入职日期时按工具提示向用户追问\n"
     "- 多步依赖：先搜索拿 nodeId/userId/id，再读取；参数可用 \"$1\"、\"$1.nodeId\"、\"$1.userId\" 引用上一步结果\n"
     "- 涉及中文姓名/姓氏/拼音首字母时，姓氏一律指**中文姓名首字**（拼音首字母），不是英文名首字母；"
-    "用 contacts{scope:search,name:中文姓氏} 等通用工具逐项取证，必要时用 limit 取更多结果；"
+    "用 contacts{scope:search,name:中文姓氏} 等通用工具取证（多个姓氏/姓名一次查："
+    "contacts{scope:search,names:[...],limit:每人条数} 一次并发分组返回），必要时用 limit 取更多结果；"
     "不得凭少量样本拼出完整 A–Z 表，查不到就如实标注\n"
-    "- 「百家姓第N个姓氏的人员各查M个」：先确定第N个姓氏（百家姓依次赵/钱/孙/李…，不确定先用 search_web 查），"
-    "再用 contacts{scope:search,name:姓氏} 分别查人并从结果取前 M 个；姓氏是明确约束，不得解释成性别，"
-    "也不得因为「不知道姓氏」就反问用户\n"
+    "- 「百家姓第N个姓氏的人员各查M个」「多个姓氏/姓名各取一人」：先确定姓氏清单（不确定先用 search_web 查），"
+    "再用 contacts{scope:search,names:[姓氏1,姓氏2,...],limit:M} 一次批量查（不要逐个姓氏反复调用），"
+    "并从每组结果取前 M 个；姓氏是明确约束，不得解释成性别，也不得因为「不知道姓氏」就反问用户\n"
     "- 查人/主管优先 contacts{scope:profile}；查文档/表格先 search_drive；查纪要先用 minutes（传 id 读摘要/行动项）；查群消息用 search_chat\n"
     "- 问 example_repo 公共组件/指令/hook 用法（PlusTable、PlusPage、DataSelect、v-hasPermi、组件 props 等）："
     "必须用 gitlab_search_code 搜组件名/关键字定位文件，必要时 gitlab_tree 列目录，再用 gitlab_read_file "
@@ -108,6 +109,10 @@ PLANNER_SYSTEM = (
     '{"need_tools":true,"goal":"找文档并阅读","steps":['
     '{"tool":"search_drive","args":{"query":"XX 需求"},"purpose":"定位文档"},'
     '{"tool":"read_doc","args":{"node":"$1.nodeId"},"purpose":"读取正文"}]}\n'
+    '问：公司里姓赵、钱、孙的各找一位同事\n'
+    '{"need_tools":true,"goal":"批量查询三个姓氏并各取一位","steps":['
+    '{"tool":"contacts","args":{"scope":"search","names":["赵","钱","孙"],"limit":1},'
+    '"purpose":"一次批量并发查三个姓氏"}]}\n'
     '问：把11月绩效文档链接找到发群里\n'
     '{"need_tools":true,"goal":"找到11月绩效文档并把链接发到群里","steps":['
     '{"tool":"search_drive","args":{"query":"11月绩效"},"purpose":"定位文档并拿到链接"}]}\n'
@@ -134,7 +139,8 @@ PLANNER_TOOL_HINTS = {
     "search_drive": '查钉盘/文档空间文件；参数 query（文件名关键词）',
     "read_doc": '读在线文档或表格；参数 node（nodeId），表格可传 range',
     "search_chat": '群消息统一入口；参数 keyword、days、message_id。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论；读单条消息/引用链传 message_id',
-    "contacts": '通讯录统一入口：scope=search 查人/部门成员/某职位（name 姓名或单个姓氏、dept、role、gender）；'
+    "contacts": '通讯录统一入口：scope=search 查人/部门成员/某职位（name 姓名或单个姓氏、'
+                'names=[多个姓名/姓氏] 一次批量并发查询并按词分组、dept、role、gender、limit 每组条数）；'
                 'scope=profile 查档案/部门/职位/直属主管（name 或 user_id；不传=提问者本人）；'
                 'scope=group 查本群是什么群 + 全量成员（人类/机器人分开）；'
                 'scope=dept_tree 查部门组织架构树（dept 可选；include_members=1 含直属成员），'
