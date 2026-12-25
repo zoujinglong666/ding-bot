@@ -593,7 +593,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 
 <rules>
 1 明确说网上/联网/百度/谷歌 → web_search；问 example_repo 组件用法 → code_qa；要画/生成图片 → image_gen。
-2 多个编号问题或「先…再…」串联 → multi_task；subtasks 按原文顺序保留。
+2 多个编号问题或「先…再…」串联 → multi_task；subtasks 按原文顺序保留。注意：把本轮生成的结果/图片/链接「发到群里/发到本群/发给我/回复我」只是投递方式，不是独立子任务，不要拆进 subtasks/sub_questions；本轮最终回答会自动发送到当前群。只有明确要求艾特全群、发本地文件、私聊某人或发到其他群才拆成写操作。
 3 relationship/person_profile/leader 尽量填 slots：target_ref(原指代)、target_name(仅明确人名)、target_type(person/bot/unknown)、relation、attribute、comparison；机器人名/职位名/组织名不能填 target_name。两人关系人名明确就 commit，不得因 comparison/attribute 空而 ask_clarify。
 4 unspoken/redpacket/whole_org 必给 slots.time；whole_org 另给 category、scope=org。「群里几个人/群里有谁」→ group_members，scope=group。
 5 问群主身份 → person_profile，target/target_ref 填「群主」；问群主性格/偏好 → chitchat(casual_mode=persona_observation)。
@@ -606,13 +606,13 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 12 规则层关键词片段逐条映射到 slots.dept/role/gender/answer_shape/time：有就填，没有不添加，允许组合（「我们部门+女+运维+有哪几个」→ dept=我们部门,gender=女,role=运维,answer_shape=list）。
 13 高管 criteria 由代码补全，无需输出。
 14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list；要求逐人/分别评价或汇总每个成员（每人画风/性格锐评等）→list，问整体氛围/群体观察→text。
-15 sub_questions 覆盖每个独立诉求，answer_type=count|list|link|boolean|text；同一请求的修饰性要求（画质/风格/数量/格式等约束）并入该诉求文本，不拆成独立子问题。
+15 sub_questions 覆盖每个独立诉求，answer_type=count|list|link|boolean|text；同一请求的修饰性要求（画质/风格/数量/格式等约束）以及「发到群里/发给我/回复我」这类投递方式并入该诉求，不拆成独立子问题。
 15b 涉及群聊内容时必给 slots.content_need：count=只要计数；transcript=要原话/按内容找人；summary=总结群聊；creative=按原话创作；none=不需要群聊。按需求语义填。
 15b2 地理/生活服务必给 slots.poi_geo=true；有中心地标（大厦/商圈/景区，带城市如「深圳市龙华区创通新科大厦」）填 slots.poi_center，poi_query 给品类词；无地标时 poi_query 给「区域 品类」（如「信丰 火锅店」）、poi_center 留空；系统自动走高德。
 15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
 16 只有用户私有、工具也无法查到的关键槽位缺失且无法可靠推出时才 ask_clarify、need_clarify=true，clarify_question 只问一个点；公开常识、外部信息或可由工具检索到的未知项（如百家姓排序、天气、通讯录）不得反问用户，应在 plan 中用工具查证后再执行。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
-18 写操作 commit 后系统挂起，别自问确认；仅「艾特全群发固定消息」填 action=mention_all，逐人创作填 content_need=creative/transcript。
+18 写操作 commit 后系统挂起，别自问确认；仅「艾特全群发固定消息」填 action=mention_all，逐人创作填 content_need=creative/transcript。当前群普通发消息/发图片/发链接不是写操作：不要规划 send_group_message，本轮最终回答会自动发到当前群。
 19 需要外部数据或内部工具取证的意图必须在 plan 给工具步骤；公开常识/可检索信息也必须先用工具查证，不得把已知或可查事实反问用户；多步依赖用 $1 引用上一步结果；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 20 capability 填要用的能力名（上方清单里的名字就是能力名）；intent 是同一件事的旧标签，仍照填，两者不一致时以 capability 为准。
 </rules>

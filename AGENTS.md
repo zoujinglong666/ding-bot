@@ -432,6 +432,12 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              严重问题拦截替换安全说明，无依据编号脱敏；写 `reply.verify.started/completed`
              事件供日志面板展示「回复事实校验开始/完成」；黄金 `tests/test_reply_qc.py` +
              `run_verified.py::reply_qc_gate`；
+           · 群聊「发到群里」单出口（I1）：`_is_auto_reply_group_delivery` 判定当前群
+             普通 `send_group_message`（非 mention_all/文件/私聊/主动）由本轮回答直接投递，
+             不挂起确认不二次群发；`_auto_reply_answer` 由 ReAct 直接作为最终答复；
+             `_dedupe_multi_task_delivery` 去掉多任务里重复图片；`reply.auto_delivery`
+             事件可观测；黄金 `tests/test_group_delivery_dedup.py` +
+             `run_verified.py::group_delivery_single_exit`；
            · 黄金用例 `tests/test_diagram_and_trace_panel.py` + `run_verified.py::diagram_dept_panel_loop`。
 已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
           · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：

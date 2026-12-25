@@ -58,8 +58,9 @@ PLANNER_SYSTEM = (
     "没说时长就把 end 省略（默认 1 小时）\n"
     "- 用户要「建个待办/提醒某人做某事/记个任务」：用 create_todo{title,due,assignee}；"
     "只给自己记就用 create_todo{title}，不要用 set_reminder（那是循环提醒）\n"
-    "- 用户要「把结果/文件发到群里」：用 send_group_message{text/markdown/file}；"
-    "只是回答我自己的默认回复不需要它\n"
+    "- 当前群对话里，用户说「把结果/图片/链接发到群里/发给我/回复我」不需要 send_group_message："
+    "本轮最终回答会自动发到当前群，把要发送的内容直接写进回答即可；"
+    "只有艾特全群（mention_all=1）、发送本地文件（file）、私聊某人或发到其他群才用发送类工具\n"
     "- 用户说「上面那条/引用的消息/某人刚说的」且上下文里有 messageId：用 search_chat"
     "{message_id} 精确读取；没有 messageId 时用 search_chat{keyword,days} 取最近消息\n"
     "- 用户问「群里有谁/这是什么群/谁没发言/谁在潜水」：先 contacts{scope:group} 拿全量成员，"
@@ -93,8 +94,8 @@ PLANNER_SYSTEM = (
     "- 用户说「我/我的」时，contacts{scope:profile} 不传参数\n"
     "- 工具清单已按权限过滤：普通成员只有 contacts(scope=search/group，或 profile 仅本人)/search_chat；"
     "不要规划未列出的工具，也不要用 contacts{scope:profile} 查他人\n"
-    "- 用户说「发群里/发我/回复我」时，不需要额外的发送工具：你最终回答会自动发到当前群；"
-    "找到文档后把真实链接写进回答，不要以「我先去检索」作为回答\n"
+    "- 用户说「发群里/发到本群/发给我/回复我」时，不需要额外的发送工具：你最终回答会自动发到当前群；"
+    "找到文档或生成图片后把真实链接/图片写进回答，不要以「我先去检索」作为回答\n"
     "- 不要编造任何 ID；不确定的参数留空，让执行器根据上一步结果补\n"
     "</rules>\n"
     "<tools>\n可用工具：\n{tools}\n</tools>\n"
@@ -164,7 +165,8 @@ PLANNER_TOOL_HINTS = {
     "memory_search": '检索本群已审核生效的长期记忆；参数 query、kind（可选）、limit（可选）',
     "send_dm": '给某同事发私聊消息；参数 name（收件人姓名或「群主」）、text（内容）；仅管理员',
     "create_calendar_event": '建日程/约会议；参数 title、start、end（ISO8601）、attendees（姓名逗号分隔）；仅管理员',
-    "send_group_message": '往当前群发消息；参数 text 或 markdown（可选 file）；仅管理员',
+    "send_group_message": '仅用于当前群艾特全群（mention_all=1）或发送本地文件（file）；'
+                            '当前群普通文字/图片/链接无需调用（本轮回答会自动发送到当前群）',
     "create_todo": '建待办；参数 title、due（ISO8601）、assignee（姓名，不传=给自己）；仅管理员',
     "list_approvals": '查审批；参数 scope（pending/submitted/executed/cc）、keyword、days；仅管理员',
     "approval_detail": '读审批详情与当前待办任务；参数 instance_id',

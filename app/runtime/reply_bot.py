@@ -1542,9 +1542,9 @@ def build_messages(chat_id: str, sender: str, question: str,
         '- create_calendar_event {"title":"会议标题","start":"2026-12-02T14:00:00+08:00",'
         '"end":"2026-12-02T15:00:00+08:00","attendees":"张三,李四"} 建日程/约会议'
         "（仅管理员；会自动检测时间冲突并按姓名邀请参会人，没给 end 时默认 1 小时）\n"
-        '- send_group_message {"text":"内容"} 或 {"markdown":"## 标题\\n正文"} '
-        "往当前群主动发消息（仅管理员；用于把检索/生成结果推到群里）；"
-        '艾特全群用 {"text":"正文","mention_all":1}\n'
+        '- send_group_message {"text":"正文","mention_all":1} 艾特全群（需确认），'
+        '{"file":"路径"} 发送本地文件（需确认）；当前群普通文字/图片/链接不要调用它——'
+        "本轮最终回答会自动发送到当前群\n"
         '- search_chat {"message_id":"消息ID"} 读单条消息及其引用/回复链'
         "（用户说「上面那条/引用的内容/某人刚说的」时用）\n"
         '- contacts {"scope":"group"} 查本群群名/群主/全量成员（人类与机器人分开）；'
@@ -2334,8 +2334,8 @@ TOOL_REGISTRY = ToolRegistry({
         "requires_confirmation": False,
     },
     "send_group_message": {
-        "desc": "往当前群发消息/文件（把结果主动推到群里，仅管理员）；"
-                "mention_all=1 时改为艾特全体成员并附上 text/markdown",
+        "desc": "在当前群艾特全群（mention_all=1，需确认）或发送本地文件（file，需确认）；"
+                "当前群普通文字/图片/链接不要用它——本轮最终回答会自动发送到当前群",
         "params": {"text": {"required": False, "type": "str"},
                    "markdown": {"required": False, "type": "str"},
                    "file": {"required": False, "type": "str"},
@@ -2486,6 +2486,28 @@ def _tool_args_brief(args: dict | None) -> dict:
     return out
 
 
+def _is_auto_reply_group_delivery(name: str, args: dict, ctx: dict) -> bool:
+    """当前群对话里普通 send_group_message 是重复出口（I1），由本轮回答直接投递。
+
+    例外仍需真实写操作：mention_all=1（艾特全群）、file（发本地文件）、
+    私聊会话、主动触发路径。只有「群聊里发文字/图片/链接到当前群」自动由
+    最终回答发送，不再挂起确认，也不再二次群发。
+    """
+    if name != "send_group_message":
+        return False
+    a = args or {}
+    if str(a.get("mention_all") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if str(a.get("file") or "").strip():
+        return False
+    if PROACTIVE_CTX.get():
+        return False
+    chat_id = str(ctx.get("chat_id") or "")
+    if not chat_id or dm_entry.is_direct(chat_id):
+        return False
+    return True
+
+
 def _confirm_when_triggered(name: str, args: dict) -> bool:
     """契约声明的参数触发确认条件：任一 {param: value} 命中即需用户确认。
 
@@ -2540,6 +2562,17 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
     valid, param_error, args = reg.validate_params(name, args)
     if not valid:
         return param_error, None
+    if _is_auto_reply_group_delivery(name, args, ctx):
+        # 单出口（I1）：群聊里最终回答本身就会发到当前群。模型调用 send_group_message
+        # 发文字/图片只是重复投递，不能挂起确认也不能二次群发；把内容作为本轮回复正文返回。
+        body = str(args.get("markdown") or args.get("text") or "").strip()
+        journal_emit("reply.auto_delivery", tool=name,
+                     reason="current_reply_is_group_delivery",
+                     content_chars=len(body))
+        ctx["_auto_reply_answer"] = body or "已随本条回复发送到当前群。"
+        obs = "无需再次调用 send_group_message：本条最终回复会自动发送到当前群，已把要发送的内容作为本轮回复正文。"
+        s = _structured_obs(name, args, obs, True)
+        return f"{TOOL_GUARD_PREFIX}\n{_render_structured_obs(s)}", s
     # ③ 写操作闸门：内容必须是最终确定值，条件/占位文本一律不发。
     # 参数触发的破坏性子动作（confirm_when）与显式写工具同等对待：鉴权、审计、去重。
     need_confirm = (spec_meta.requires_confirmation
@@ -4580,6 +4613,11 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                 #（它曾把「确认要向陈潘发送吗？」说成已经发送）。
                 journal_emit("write.pending_answer", tool=tool_name)
                 return parked_question, tool_used
+            auto_answer = str(tool_ctx.pop("_auto_reply_answer", "") or "")
+            if auto_answer:
+                # 群聊普通 send_group_message 已判定为「由本轮回答直接投递」：
+                # 直接以该内容作为最终答复，单出口发送，不再让模型二次改写或挂确认。
+                return auto_answer, tool_used
         print(f"[TOOL] 回喂 {tool_name}: {obs[:100]}")
         if struct:
             ev = _evidence_entry(
@@ -4894,6 +4932,18 @@ def _subtask_routing_intent(intent: dict, task: str, idx: int) -> dict | None:
     }
 
 
+def _dedupe_multi_task_delivery(answer: str, prior: str) -> str:
+    """多任务里「把图片发到群里」这类投递子任务：图片已在上文结果里时不再重复贴图。"""
+    text = str(answer or "").strip()
+    prior_text = str(prior or "")
+    if not text or not prior_text:
+        return text
+    urls = re.findall(r"!\[[^\]]*\]\(([^)\s]+)\)", text)
+    if urls and any(url in prior_text for url in urls):
+        return "（图片已包含在上方回答中，并已随本条消息发送到本群）"
+    return text
+
+
 def _group_tasks(tasks: list[str], *, size: int = 2, threshold: int = 5) -> list[list[str]]:
     """多任务发送分组：少于 threshold 个一次发完；达到 threshold 起每 size 个一组。
 
@@ -4966,6 +5016,8 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
                       f"![图片]({url})" if url else "（图片生成失败）",
                       text_after]
             answer = "\n\n".join(x for x in blocks if x)
+        if results:
+            answer = _dedupe_multi_task_delivery(answer, "\n".join(results))
         one = f"**{idx}/{total} {task}**\n{answer or '（没有生成答案）'}"
         results.append(one)
     # 分组发送：<5 个一次发完；≥5 个按 1,2 / 3,4 / 5… 分组，防止单条超长。

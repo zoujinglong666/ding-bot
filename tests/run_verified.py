@@ -5237,6 +5237,42 @@ def _reply_qc_gate() -> str:
             f"verify_events={len(events)}")
 
 
+def _group_delivery_single_exit() -> str:
+    """2026-12-25 黄金：当前群「把图片/结果发到群里」不得二次群发或要求确认。"""
+    from app.agent_core import pending_action
+    from app.runtime import dm_entry, reply_bot
+
+    pending_action.clear_all()
+    dm_entry.clear()
+    try:
+        ctx = {"chat_id": "cid-group-golden", "sender": "邹京龙",
+               "sender_id": "u-admin", "question": "把图片发到群里"}
+        with patch.object(reply_bot, "is_admin", return_value=True):
+            text, struct = _run(reply_bot._run_tool_impl(
+                "send_group_message",
+                {"markdown": "![组织架构图](https://example.com/a.png)"}, ctx))
+            ask, struct2 = _run(reply_bot._run_tool_impl(
+                "send_group_message", {"mention_all": 1, "text": "新年快乐"},
+                {"chat_id": "cid-group-golden2", "sender": "邹京龙",
+                 "sender_id": "u-admin", "question": "艾特全群"}))
+        auto_ok = (struct is not None
+                   and ctx.get("_auto_reply_answer") == "![组织架构图](https://example.com/a.png)"
+                   and pending_action.load("cid-group-golden", "u-admin", "邹京龙") is None
+                   and "确认要" not in text)
+        confirm_kept = (struct2 is None and "确认要" in ask
+                        and pending_action.load("cid-group-golden2", "u-admin", "邹京龙") is not None)
+        dedupe = reply_bot._dedupe_multi_task_delivery(
+            "![组织架构图](https://example.com/a.png)",
+            "**1/2**\n![组织架构图](https://example.com/a.png)")
+        dedupe_ok = "已包含在上方回答中" in dedupe
+        ok = auto_ok and confirm_kept and dedupe_ok
+        return (f"ok={str(ok).lower()} auto={auto_ok} confirm_kept={confirm_kept} "
+                f"dedupe={dedupe_ok}")
+    finally:
+        pending_action.clear_all()
+        dm_entry.clear()
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -5777,6 +5813,12 @@ def build_cases() -> list[Case]:
           _calendar_time_range_owner, match="eq",
           repro="问「我最近有什么日程」：slots.time=最近 在契约点被当幻觉丢弃，"
                 "工具只查今天，答「今天没有日程，需要我帮你查明天吗」"),
+        C("group_delivery_single_exit",
+          "2026-12-25 黄金：当前群发图片/结果合并进本轮回答，不二次群发/不要求确认",
+          "ok=true auto=True confirm_kept=True dedupe=True",
+          _group_delivery_single_exit, match="eq",
+          repro="t05474a81：回答里已有图片，子任务「把图片发到群里」仍调 send_group_message "
+                "并挂起确认；实际当前群回复本身就会发送到群，确认没有任何意义"),
         C("reply_qc_gate",
           "2026-12-25 黄金：发送前回复质检（事实/数量/内部标记）并记录校验事件",
           "ok=true blocked=True clean=True marker_blocked=True count_blocked=True "

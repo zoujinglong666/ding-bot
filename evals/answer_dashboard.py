@@ -390,6 +390,7 @@ _EVENT_TITLES = {
     "coverage.gap": "覆盖缺口",
     "reply.verify.started": "回复事实校验开始",
     "reply.verify.completed": "回复事实校验完成",
+    "reply.auto_delivery": "回复自动投递",
 }
 
 
@@ -495,6 +496,9 @@ def _event_summary(event: str, data: dict) -> str:
         names = "、".join(str(x) for x in checks) if isinstance(checks, list) else "基础校验"
         return (f"校验项目：{names} · 答复长度 {data.get('answer_len', '-')} 字 · "
                 f"工具证据 {data.get('observations', 0)} 条")
+    if event == "reply.auto_delivery":
+        return (f"当前群普通群发已合并进本轮回复（内容 {data.get('content_chars', '-')} 字），"
+                "无需二次调用或确认")
     if event == "reply.verify.completed":
         summary = str(data.get("summary") or "")
         issues = data.get("issues") if isinstance(data.get("issues"), list) else []

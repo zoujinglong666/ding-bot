@@ -2320,6 +2320,39 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 34：回答里已经有图片，还让用户「确认发到本群」（t05474a81，2026-12-25）
+
+### 现象
+
+用户问「根据公司人物架构图生成一张图片 发到群里」，子任务 1 已生成并返回图片；
+子任务 2「把图片发到群里」又调 `send_group_message`，被写网关挂起成
+「确认要在本群发送 `## ... ![图片](url)` 吗？回复确认」——图片已经在上一条回答里，
+且当前群回复本身就会发到群里，确认没有任何意义。
+
+### 根因
+
+1. 意图拆分解题：把「发到群里/发给我/回复我」的**投递方式**拆成独立子任务；
+2. 运行时没有强制执行单出口：`send_group_message` 在当前群交互回合里是第二次发送，
+   不是真正的写操作，却被当成写操作挂起确认；
+3. 多任务里若仍发生二次投递，会把同一张图片重复贴一遍。
+
+### 修法（判断上移到唯一归属层）
+
+- **I1 单出口运行时代码关**：`reply_bot._is_auto_reply_group_delivery` 统一判定——
+  当前群交互回合的 `send_group_message` 普通文字/图片/链接（非 `mention_all`、非文件、
+  非私聊、非主动路径）不再挂起、不再执行；`_run_tool_impl` 把内容记入
+  `ctx["_auto_reply_answer"]`，ReAct 直接以该内容作为本轮回复，由 `compose_turn` 唯一发送。
+  艾特全群、发本地文件、私聊仍保留写确认（I6）。
+- **多任务去重**：`_dedupe_multi_task_delivery` 检测后续子任务重复包含前文已出现的图片 URL，
+  替换为「图片已包含在上方回答中，并已随本条消息发送到本群」。
+- **提示词同步**（仅配合代码关，不单独依赖）：`INTENT_SYSTEM_PROMPT` / `PLANNER_SYSTEM` /
+  `build_messages` / `send_group_message` 契约明确「发到当前群只是投递方式，不拆子任务，
+  不调 send_group_message；只有艾特全群/发文件/私聊/发其他群才用」。
+- **可观测**：`reply.auto_delivery` 事件写入 journal，面板显示「回复自动投递」。
+- 黄金：`tests/test_group_delivery_dedup.py` + `run_verified.py::group_delivery_single_exit`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

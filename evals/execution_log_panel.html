@@ -280,7 +280,8 @@ const EVENT_CN = {
   'turn.answered': '最终答复', 'write.pending': '写操作挂起', 'write.executed': '写操作执行',
   'write.pending_answer': '写操作待确认', 'write.confirmed': '写操作已确认',
   'write.cancelled': '写操作取消', 'write.denied': '写操作被拒绝', 'coverage.gap': '覆盖缺口',
-  'reply.verify.started': '回复事实校验开始', 'reply.verify.completed': '回复事实校验完成'
+  'reply.verify.started': '回复事实校验开始', 'reply.verify.completed': '回复事实校验完成',
+  'reply.auto_delivery': '回复自动投递'
 };
 const ACTION_CN = { continue: '继续', stop: '结束执行', reply: '直接答复', degrade: '降级处理', error: '异常' };
 const SCOPE_CN = {
@@ -309,7 +310,7 @@ const KEY_CN = {
   kind: '图表类型', title: '标题', data: '数据', user_id: '用户编号',
   budget_limited: '是否被剩余预算截断', timeout_s: '超时预算', failure_kind: '失败类型',
   suggestion: '处理建议', result_preview: '返回摘要', args: '调用参数',
-  answer_len: '答复长度', observations: '工具证据条数', checks: '校验项目',
+  answer_len: '答复长度', content_chars: '内容字数', observations: '工具证据条数', checks: '校验项目',
   issues: '发现问题', summary: '质检结论', modified: '是否修正', blocked: '是否拦截',
   skipped: '是否跳过', category: '问题类别', message: '问题说明', fixed: '是否已修正',
   level: '级别'
