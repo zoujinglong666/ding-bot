@@ -365,25 +365,6 @@ def model_reflection_allowed(findings: list[Finding]) -> bool:
     return not bool(kinds & {"model_billing", "model_rate_limit"})
 
 
-def _model_advice_usable(reflection: dict | None, plan: RepairPlan) -> str:
-    if not isinstance(reflection, dict):
-        return ""
-    advice = str(reflection.get("advice") or "").strip()
-    if not advice:
-        return ""
-    # 记忆里的程序规则会进入后续回答 prompt，不能沉淀模型编出来的
-    # 写操作/群发/运维指令；动作白名单已由确定性 plan_repairs 限制，这里再做一道
-    # 「写入内容安全」过滤（不是业务路由判断，也不阻挡任何用户请求）。
-    unsafe_advice_markers = (
-        "发送到群", "发到群里", "群发", "发消息", "调用写工具", "写操作",
-        "自动发送", "自动执行", "自动调用", "send_group_message", "send_dm",
-        "trigger_build", "触发构建", "删除", "修改代码", "重启服务",
-    )
-    if any(marker in advice for marker in unsafe_advice_markers):
-        return ""
-    return advice[:300]
-
-
 def _procedure_trigger(plan: RepairPlan, log_slice: LogSlice) -> str:
     first = plan.findings[0] if plan.findings else None
     if first and first.kind in ("tool_timeout", "tool_failure") and first.tools:
@@ -411,8 +392,12 @@ def _emit_repair_event(ctx_trace_id: str, event: str, **payload: Any) -> None:
 
 
 def _apply_memory_actions(plan: RepairPlan, log_slice: LogSlice,
-                          memory_store: Any, advice: str,
-                          root_cause: str) -> tuple[list[str], list[str]]:
+                          memory_store: Any) -> tuple[list[str], list[str]]:
+    """写回分层记忆的只有确定性计划结论（plan.root_cause / plan.advice）。
+
+    模型反思是只读日志的可选补充，不进入记忆规则、动作或答复（防止不可信文本
+    进入后续回答 prompt）；因此这里不需要任何关键词黑名单过滤。
+    """
     applied: list[str] = []
     errors: list[str] = []
     namespace = str(log_slice.chat_id or "").strip()
@@ -421,7 +406,7 @@ def _apply_memory_actions(plan: RepairPlan, log_slice: LogSlice,
             "memory_procedure" in plan.actions or "memory_episode" in plan.actions) else errors
     if "memory_procedure" in plan.actions:
         try:
-            rule = _procedure_rule(plan, advice)
+            rule = _procedure_rule(plan, plan.advice)
             if rule:
                 memory_store.save_procedure(
                     namespace,
@@ -448,8 +433,8 @@ def _apply_memory_actions(plan: RepairPlan, log_slice: LogSlice,
                     "primary_kind": plan.primary_kind,
                     "failure_kinds": list(plan.failure_kinds),
                     "actions": list(plan.actions),
-                    "root_cause": root_cause[:300],
-                    "advice": advice[:300],
+                    "root_cause": plan.root_cause[:300],
+                    "advice": plan.advice[:300],
                 },
                 evidence_refs=[log_slice.trace_id],
                 salience=0.65,
@@ -511,12 +496,17 @@ async def repair_slice(log_slice: LogSlice, *, store: RepairStore,
         reflection = await _run_reflector(reflector, log_slice, findings)
         used_model = bool(reflection)
 
-    model_advice = _model_advice_usable(reflection, plan)
-    advice = model_advice or plan.advice
-    root_cause = ((reflection or {}).get("root_cause") or plan.root_cause)[:500]
+    # 行为边界：修复结论（advice/root_cause）只取确定性归因；模型反思仅作为
+    # 台账里的审计补充（evidence.model_reflection），不参与记忆写入/动作/答复。
+    advice = plan.advice
+    root_cause = plan.root_cause
+    model_reflection = ({
+        "root_cause": str(reflection.get("root_cause") or "")[:300],
+        "advice": str(reflection.get("advice") or "")[:300],
+        "severity": str(reflection.get("severity") or ""),
+    } if reflection else {})
 
-    applied, memory_errors = _apply_memory_actions(
-        plan, log_slice, memory_store, advice, root_cause)
+    applied, memory_errors = _apply_memory_actions(plan, log_slice, memory_store)
     actions = list(applied)
     if "escalate_admin" in plan.actions:
         actions.append("escalate_admin")
@@ -542,6 +532,7 @@ async def repair_slice(log_slice: LogSlice, *, store: RepairStore,
             "findings": [f.to_dict() for f in findings],
             "planned_actions": list(plan.actions),
             "memory_errors": memory_errors,
+            "model_reflection": model_reflection,
             "tool_loops": [
                 {k: v for k, v in loop.items()
                  if k in ("index", "tool", "status", "failure_kind",

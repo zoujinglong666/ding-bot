@@ -536,13 +536,38 @@ _BATCH_NAMES_MAX = 20
 _BATCH_CONTACT_CONCURRENCY = 5
 
 
-def _normalize_names_arg(raw) -> list[str]:
+def normalize_contact_names(raw) -> list[str]:
     """contacts.names 归一：数组或逗号/顿号分隔字符串 → 去重短列表。"""
     if isinstance(raw, (list, tuple)):
         items = [str(x).strip() for x in raw]
     else:
         items = [x.strip() for x in re.split(r"[,，、;；\n]+", str(raw or ""))]
     return list(dict.fromkeys(x for x in items if x))[:_BATCH_NAMES_MAX]
+
+
+def contact_filter_present(args: dict) -> bool:
+    """contacts 是否带了查询条件（name/names/dept/role/gender 的统一口径）。"""
+    a = args or {}
+    return bool(normalize_contact_names(a.get("names"))
+                or any(str(a.get(k) or "").strip()
+                       for k in ("name", "dept", "role", "gender")))
+
+
+def contact_scope(args: dict) -> str:
+    """contacts 子范围唯一归属：profile / search / group / dept_tree。
+
+    执行层（reply_bot._tool_contacts）与证据层（tool_evidence._contacts_scope）
+    都读这一份，避免新增参数时两边各写一份判断。
+    """
+    a = args or {}
+    scope = str(a.get("scope") or "").strip().lower()
+    if scope in ("profile", "search", "group", "dept_tree"):
+        return scope
+    if str(a.get("user_id") or "").strip():
+        return "profile"
+    if contact_filter_present(a):
+        return "search"
+    return "profile"  # 无参数 = 查本人
 
 
 async def _search_contacts_batch(names: list[str], gender: str,
@@ -574,7 +599,7 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
     name = (args.get("name") or "").strip()
     role = (args.get("role") or "").strip()
     gender = (args.get("gender") or "").strip()
-    names = _normalize_names_arg(args.get("names"))
+    names = normalize_contact_names(args.get("names"))
     if names and not name:
         name = names[0]
     if not dept and not name and not role and not names:

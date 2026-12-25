@@ -158,7 +158,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 字段断言行解析（唯一实现） | `app/agent_core/common/text.py::iter_claims`（+`DEFAULT_CLAIM_FIELDS`/`MEMORY_CLAIM_FIELDS`/`CLAIM_VALUE_STOP`）：「字段名: 值」抽断言，记忆门禁与证据门禁共用，差异由参数表达 |
 | 工具参数装配（契约点） | `app/agent_core/tools/registry.py` `ToolRegistry.fill_slot_params`：契约里 `params.<name>.slot` 声明「这个参数来自哪个意图槽位」，调用方没给就补上（用户语义不能因参数名对不上被静默丢弃） |
 | DWS 读缓存（唯一归属） | `app/integrations/dws_client.py` `run_dws`/`run_dws_json`：只读白名单 `_DWS_READ_COMMANDS` 才缓存（未知/写命令/`--yes`/`--dry-run`/`stdin_text` 一律直通），失败不缓存，写命令按族失效 `_DWS_WRITE_INVALIDATES` + 族代数 `_DWS_FAMILY_GEN`，并发同 key 单飞 `_DWS_INFLIGHT`；`clear_dws_cache()` 供回放/测试隔离 |
-| 日志切片自我修复（唯一归属） | `app/agent_core/log_slice.py`（按 trace 构造有界脱敏只读切片：`MAX_EVENTS`/`MAX_CONSOLE_LINES`/`MAX_PROMPT_CHARS`/`MAX_TOOL_LOOPS`/`MAX_MODEL_CALLS`，`redact_text` 脱敏密钥/令牌/Bearer/手机号/邮箱/证件号并计数，过滤 `bus.*`，`to_prompt()` 有界 JSON，缺库/缺 trace 返回 None）+ `app/agent_core/repair_store.py`（`self_repair.sqlite` 台账 `repairs` + `meta` 水位线）+ `app/agent_core/self_repair.py`（`diagnose_slice` 确定性归因、`plan_repairs` 安全动作白名单 `SAFE_ACTIONS`、可选模型反思只补根因建议、后台 `self_repair_loop`、CLI `run/status`）；只读日志、绝不自动执行写工具/发送消息，模型建议不可信会被过滤；`SELF_REPAIR_ENABLED=0` 可关闭 |
+| 日志切片自我修复（唯一归属） | `app/agent_core/log_slice.py`（按 trace 构造有界脱敏只读切片：`MAX_EVENTS`/`MAX_CONSOLE_LINES`/`MAX_PROMPT_CHARS`/`MAX_TOOL_LOOPS`/`MAX_MODEL_CALLS`，`redact_text` 脱敏密钥/令牌/Bearer/手机号/邮箱/证件号并计数，过滤 `bus.*`，`to_prompt()` 有界 JSON，缺库/缺 trace 返回 None）+ `app/agent_core/repair_store.py`（`self_repair.sqlite` 台账 `repairs` + `meta` 水位线）+ `app/agent_core/self_repair.py`（`diagnose_slice` 确定性归因、`plan_repairs` 安全动作白名单 `SAFE_ACTIONS`、可选模型反思只补根因建议、后台 `self_repair_loop`、CLI `run/status`）；只读日志、绝不自动执行写工具/发送消息；模型反思只作审计补充（`evidence.model_reflection`），不进入记忆规则/动作/答复，无关键词黑名单；`SELF_REPAIR_ENABLED=0` 可关闭 |
 | 策略分发 | `app/agent_core/routing/dispatch.py` `IntentDispatcher`（tag → handler） |
 | 覆盖校验（I2 唯一入口） | `app/agent_core/delivery/coverage.py` `resolve_gap_items` / `resolve_gaps` / `gap_count`（补答是否有效也在这里判定） |
 | 覆盖兜底补答 | `app/agent_core/delivery/render.py` `ensure_answer_complete`（只消费 coverage 的缺口，不再自带判定） |
@@ -478,7 +478,8 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              工具超时/失败、回复质检拦截、覆盖缺口、处理预算耗尽、回合异常、最终答复为空；
            · 安全修复 `plan_repairs`：动作白名单 `SAFE_ACTIONS={"memory_procedure","memory_episode","escalate_admin"}`；
              critical 或同 kind 近期重复达阈值升级 `escalate_admin`；可选模型反思只补
-             root_cause/advice/severity，不能增删动作，写操作/群发类建议被丢弃，
+             root_cause/advice/severity 并仅存 `evidence.model_reflection` 供审计，
+             **不进入记忆规则/动作/答复建议**（结构性隔离，不做关键词黑名单过滤），
              402/429 时不调用模型（均为 `OPTIONAL_MODEL_PURPOSES` 的 `self_repair`）；
            · 修复动作只写分层记忆（`MemoryStore.save_procedure/save_episode`，命名空间=`chat_id`、
              `evidence_refs=[trace_id]`）与台账/`self_repair.completed` 事件；

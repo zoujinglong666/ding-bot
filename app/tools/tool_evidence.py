@@ -192,18 +192,9 @@ _CONTACT_TOOLS = {"contacts"}
 
 
 def _contacts_scope(args: dict) -> str:
-    """通讯录工具本次的子范围：profile / search / group / dept_tree（与 reply_bot._tool_contacts 同口径）。"""
-    a = args or {}
-    scope = str(a.get("scope") or "").strip().lower()
-    if scope in ("profile", "search", "group", "dept_tree"):
-        return scope
-    if str(a.get("user_id") or "").strip():
-        return "profile"
-    names_val = a.get("names")
-    has_names = bool(names_val) if isinstance(names_val, (list, tuple)) else bool(str(names_val or "").strip())
-    if has_names or any(str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender")):
-        return "search"
-    return "profile"  # 无参数 = 查本人
+    """通讯录工具本次的子范围：委托 directory_tools.contact_scope 唯一归属。"""
+    from app.tools.directory_tools import contact_scope
+    return contact_scope(args)
 _KV_LINE_RE = re.compile(
     r"^\s*[-*]?\s*([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_/]{0,11})\s*[:：]\s*(.+?)\s*$")
 _PIPE_KV_RE = re.compile(

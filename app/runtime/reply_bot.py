@@ -294,7 +294,7 @@ from app.tools.chat_tools import (
 from app.tools.directory_tools import (
     _dept_children,
     _dept_member_count, _find_role_members_in_dept, _format_contact_lines, _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _resolve_dept_target, _search_people_by_title, _tool_dept_tree, _tool_search_contact, _tool_user_detail,
-    describe_dept_candidates, get_dept_leaders,
+    contact_scope, describe_dept_candidates, get_dept_leaders,
 )
 from app.tools.diagram_tools import tool_render_diagram
 from app.tools.document_tools import (
@@ -2106,25 +2106,18 @@ async def _tool_contacts(args: dict, ctx: dict) -> str:
     scope=group 查本群群名/群主/全量成员。
     """
     a = args or {}
-    scope = str(a.get("scope") or "").strip().lower()
+    scope = contact_scope(a)
     if scope == "group":
         return await _tool_list_group_members({}, ctx)
     if scope == "dept_tree":
         return await _tool_dept_tree(a, ctx)
-    names_val = a.get("names")
-    has_names = bool(names_val) if isinstance(names_val, (list, tuple)) else bool(str(names_val or "").strip())
-    has_filter = (has_names or any(
-        str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender")))
-    is_profile = (scope == "profile"
-                  or (scope != "search" and str(a.get("user_id") or "").strip())
-                  or (scope != "search" and not has_filter))
-    if is_profile:
+    if scope == "profile":
         return await _tool_user_detail(
             {"name": str(a.get("name") or ""), "user_id": str(a.get("user_id") or "")}, ctx)
     return await _tool_search_contact(
         {"name": str(a.get("name") or ""), "dept": str(a.get("dept") or ""),
          "role": str(a.get("role") or ""), "gender": str(a.get("gender") or ""),
-         "names": names_val,
+         "names": a.get("names"),
          "limit": a.get("limit")}, ctx)
 
 

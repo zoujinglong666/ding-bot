@@ -34,22 +34,10 @@ MAX_TOOL_LOOPS = 20
 MAX_MODEL_CALLS = 20
 MAX_PROMPT_CHARS = 6000
 
+# 凭证字段名：token 用单数边界（access_token / token），复数 tokens 是模型用量计数，不脱敏。
 _SECRET_KEY_RE = re.compile(
-    r"(password|passwd|pwd|token|access[_-]?token|api[_-]?key|apikey|"
-    r"secret|authorization|cookie|credential)", re.I)
-_TOKEN_USAGE_KEYS = {
-    "tokens", "max_tokens", "total_tokens", "prompt_tokens", "completion_tokens",
-    "cached_tokens", "input_tokens", "output_tokens", "reasoning_tokens",
-    "token_count", "token_usage", "cached_tokens",
-}
-
-
-def _is_secret_key(key: Any) -> bool:
-    """token 计数字段不是凭证，脱敏时不能把它们抹掉（否则切片丢失用量信号）。"""
-    name = str(key or "").strip().lower()
-    if name in _TOKEN_USAGE_KEYS or name.endswith("_tokens"):
-        return False
-    return bool(_SECRET_KEY_RE.search(name))
+    r"(password|passwd|pwd|(?<![a-z])token(?![a-z])|access[_-]?token|api[_-]?key|"
+    r"apikey|secret|authorization|cookie|credential)", re.I)
 
 _ASSIGN_RE = re.compile(
     r"((?:password|passwd|pwd|token|access[_-]?token|api[_-]?key|apikey|"
@@ -186,7 +174,7 @@ def _sanitize_value(value: Any, counter: list[int], depth: int = 0,
             if idx >= 24:
                 break
             k = str(key)
-            if _is_secret_key(k):
+            if _SECRET_KEY_RE.search(k):
                 out[k] = "***"
                 _bump(counter)
                 continue

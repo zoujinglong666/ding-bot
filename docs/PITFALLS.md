@@ -2461,7 +2461,8 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 - **模型只做建议**：可选反思器通过 `purpose_scope("self_repair")` 调用（登记在
   `degrade.OPTIONAL_MODEL_PURPOSES`，失败不记作用户可见模型故障、不进入模型熔断）；
   `parse_model_reflection` 只接受 `root_cause/advice/severity`，模型给的 `actions` 一律丢弃；
-  写操作/群发/运维指令类建议被 `_model_advice_usable` 丢弃；402/429 时不调用模型。
+  **模型反思只写 `evidence.model_reflection` 供审计，修复字段（advice/root_cause）与记忆规则
+  只取确定性计划**——不靠关键词黑名单过滤（模型自由文本不可能进入记忆/动作/答复）；402/429 时不调用模型。
 - **安全边界（硬约束）**：自我修复**绝不**调用写工具、发送消息、修改代码或重启服务；
   只写分层记忆（`MemoryStore.save_procedure/save_episode`，命名空间=`chat_id`，`evidence_refs=[trace_id]`）、
   独立台账 `self_repair.sqlite`（`state_path`）与 `self_repair.completed` 观测事件；
@@ -2505,7 +2506,8 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
   `tool_failure` 不再默认 `escalate_admin`（critical 或同签名重复达阈值才升级）。
 - **反思可用性**：`SELF_REPAIR_SYSTEM_PROMPT` 限定每字段 ≤60 字，`max_tokens` 420，
   解析失败打日志；`to_prompt()` 收缩列表字段保持 JSON 有效；`log_slice._is_secret_key`
-  排除 token 用量计数字段；`self_repair.completed` 带 `root_cause/advice`，
+  的 `_SECRET_KEY_RE` 用单数 token 边界（`token(?!s)`）排除用量计数字段；
+  `self_repair.completed` 带确定性 `root_cause/advice`，
   日志面板 `_load_repair_record` 合并台账补齐旧事件，诊断区与详情展示完整根因/建议。
 - 黄金：`tests/test_contact_names.py::test_batch_names_concurrent_grouped_and_contract_normalizes`、
   `tests/test_self_repair.py`（新增 7 项）、`tests/test_diagram_and_trace_panel.py::test_embedded_plan_reference_is_unresolved` +
