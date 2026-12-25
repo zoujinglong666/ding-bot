@@ -124,6 +124,30 @@ class TestDeptAmbiguityCounts(unittest.TestCase):
         self.assertIn("HRBP（deptId: 971032706）：15 人", out)
         self.assertIn("HRBP一组（deptId: 1005487044）：6 人", out)
 
+    def test_dept_tree_deadline_returns_partial_marked_truncated(self) -> None:
+        async def slow_info(did):
+            await asyncio.sleep(0.2)
+            return {"deptId": did, "name": did, "count": 1}
+
+        async def slow_children(did):
+            await asyncio.sleep(0.2)
+            return [{"deptId": "child", "name": "子部门"}] if did == "root" else []
+
+        async def slow_members(did):
+            await asyncio.sleep(0.2)
+            return []
+
+        with patch.object(directory_tools, "_dept_info", slow_info), \
+                patch.object(directory_tools, "_dept_children", slow_children), \
+                patch.object(directory_tools, "_dept_members_direct", slow_members):
+            started = time.monotonic()
+            tree = asyncio.run(directory_tools.build_dept_tree(
+                "root", include_members=True, depth=3, deadline_s=0.3))
+            elapsed = time.monotonic() - started
+        self.assertTrue(tree.get("truncated"))
+        self.assertIn("未展示部分未编造", str(tree.get("note") or ""))
+        self.assertLess(elapsed, 1.2, "墙钟预算应让全公司树快速返回部分结果而不是等到 90s 超时")
+
     def test_dept_tree_builds_nested_json_without_manager_duplicate(self) -> None:
         infos = {
             "10": {"deptId": "10", "name": "人力资源部", "path": "公司-人力资源部",
@@ -369,8 +393,117 @@ class TestToolFailureHandling(unittest.TestCase):
         called = [kw for ev, kw in events if ev == "tool.called"]
         self.assertEqual(called[0]["args"]["dept"], "HR")
 
+    def test_same_tool_same_args_timeout_not_waited_twice_in_turn(self) -> None:
+        from app.agent_core.execution.tool_executor import ToolExecution
+
+        events: list[tuple[str, dict]] = []
+        exec_calls = 0
+
+        async def fake_exec(_runner, _timeout):
+            nonlocal exec_calls
+            exec_calls += 1
+            return ToolExecution("工具执行超时（超过 90.00 秒未返回，已取消）", False, "timeout")
+
+        ctx = {"chat_id": "c1", "sender": "测试", "sender_id": "u1", "question": "组织架构"}
+
+        async def scenario():
+            token = reply_bot.TRACE_DATA.set({"tools": [], "tool_failures": 0})
+            try:
+                first = await reply_bot._run_tool_impl(
+                    "contacts", {"scope": "dept_tree", "dept": "创通易购"},
+                    ctx, timeout=90)
+                second = await reply_bot._run_tool_impl(
+                    "contacts", {"scope": "dept_tree", "dept": "创通易购"},
+                    ctx, timeout=90)
+                other = await reply_bot._run_tool_impl(
+                    "contacts", {"scope": "dept_tree", "dept": "人力资源部"},
+                    ctx, timeout=90)
+                return first, second, other
+            finally:
+                reply_bot.TRACE_DATA.reset(token)
+
+        with patch.object(reply_bot, "execute_tool", fake_exec), \
+                patch.object(reply_bot, "journal_emit",
+                             lambda ev, **kw: events.append((ev, kw))):
+            first, second, other = asyncio.run(scenario())
+        self.assertIsNone(first[1])
+        self.assertIsNone(second[1])
+        self.assertIn("本轮相同参数已调用并超时过", second[0])
+        # 第一次超时 + 换参数那次正常执行 = 2 次；第二次同参数不重复等待
+        self.assertEqual(exec_calls, 2)
+        self.assertIsNone(other[1])
+        reused = [kw for ev, kw in events if ev == "tool.reused_timeout"]
+        self.assertEqual(len(reused), 1)
+        self.assertEqual(reused[0]["args"]["dept"], "创通易购")
+        self.assertEqual(reused[0]["tool"], "contacts")
+
     def test_multi_task_budget_raised(self) -> None:
         self.assertGreaterEqual(reply_bot.MULTI_TASK_SUBTASK_BUDGET, 150.0)
+
+    def test_tool_route_timeout_is_optional_not_model_error(self) -> None:
+        from unittest.mock import AsyncMock
+
+        events: list[tuple[str, dict]] = []
+
+        class FakeCompletions:
+            async def create(self, **_kwargs):
+                raise TimeoutError()
+
+        class FakeClient:
+            chat = type("C", (), {"completions": FakeCompletions()})()
+
+        with patch.object(reply_bot, "_langchain_text", AsyncMock(return_value=None)), \
+                patch.object(reply_bot, "ai_client", FakeClient()), \
+                patch.object(reply_bot, "_note_model_error") as note_error, \
+                patch.object(reply_bot, "journal_emit",
+                             lambda ev, **kw: events.append((ev, kw))):
+            scores, ok = asyncio.run(reply_bot._tool_choice_llm(
+                "查一下通讯录", ["contacts"]))
+        self.assertEqual((scores, ok), ({}, False))
+        note_error.assert_not_called()
+        self.assertGreaterEqual(reply_bot.DECISION_TIMEOUT, 5.0)
+        self.assertTrue(any(ev == "decision.route_failed" and kw.get("error_type") == "TimeoutError"
+                            for ev, kw in events))
+
+    def test_optional_model_failure_is_warning_in_log_panel(self) -> None:
+        from evals import answer_dashboard as d
+
+        payload = {"purpose": "tool_choice", "ok": False, "error_type": "TimeoutError",
+                   "model": "m", "latency_ms": 5000}
+        self.assertEqual(d._event_status("model.called", payload), "warn")
+        summary = d._event_summary("model.called", payload)
+        self.assertIn("可选辅助环节，已降级", summary)
+        self.assertIn("TimeoutError", summary)
+        notes = d._diagnose_trace({}, {}, [{"event": "model.called", "payload": payload}], "")
+        self.assertEqual(notes[0]["level"], "warn")
+        self.assertIn("可选辅助模型调用失败", notes[0]["title"])
+        self.assertIn("不影响本轮证据与答复", notes[0]["detail"])
+        hard = {"purpose": "intent", "ok": False, "error_type": "TimeoutError",
+                "model": "m", "latency_ms": 5000}
+        self.assertEqual(d._event_status("model.called", hard), "error")
+        cancelled = {"purpose": "rag_rerank", "ok": False,
+                     "error_type": "CancelledError", "cancelled": True,
+                     "model": "m", "latency_ms": 3000}
+        self.assertEqual(d._event_status("model.called", cancelled), "warn")
+        self.assertIn("已取消", d._event_summary("model.called", cancelled))
+        self.assertIn("非模型故障", d._event_summary("model.called", cancelled))
+        c_notes = d._diagnose_trace({}, {}, [{"event": "model.called", "payload": cancelled}], "")
+        self.assertEqual(c_notes[0]["level"], "warn")
+        self.assertIn("模型调用已取消", c_notes[0]["title"])
+        self.assertIn("非模型故障", c_notes[0]["detail"])
+
+    def test_model_gateway_marks_cancelled_error(self) -> None:
+        from app.integrations import model_gateway as gw
+
+        events: list[tuple[str, dict]] = []
+        with patch.object(gw, "journal_emit",
+                          lambda ev, **kw: events.append((ev, kw))):
+            gw._emit_model_called(
+                purpose="rag_rerank", chain=["m"], trace={}, started=time.monotonic(),
+                response=None, error=asyncio.CancelledError())
+        payload = [kw for ev, kw in events if ev == "model.called"][0]
+        self.assertTrue(payload["cancelled"])
+        self.assertEqual(payload["error_type"], "CancelledError")
 
 
 if __name__ == "__main__":

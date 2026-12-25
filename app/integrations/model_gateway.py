@@ -308,6 +308,9 @@ def _emit_model_called(*, purpose: str, chain: list[str], trace: dict,
         if error is not None:
             payload["error_type"] = type(error).__name__
             payload["error"] = str(error)[:200]
+            # 外层超时/回合取消会取消正在等待的模型请求：这不是模型链路故障，
+            # 面板/诊断要能区分，避免把上层取消误报成「模型调用失败」。
+            payload["cancelled"] = isinstance(error, asyncio.CancelledError)
         journal_emit("model.called", **payload)
     except Exception:
         pass

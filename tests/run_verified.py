@@ -1968,9 +1968,12 @@ def _gateway_single_model() -> str:
 
     has_backup = any(hasattr(model_gateway, name) for name in
                      ("backup_model", "backup_is_cooling", "_cool_backup"))
-    # 具体模型名可由 .env 调整，用例只锁定「单一 provider + 模型非空」这一不变量。
+    # 具体模型名/端点可由 .env 调整（临时换网关不应用例误报），用例只锁定
+    # 「单一 provider + 端点已配置 + 模型非空」这一不变量。
     nonempty = bool(model_gateway.primary_model())
-    return (f"base={model_gateway.primary_base()} "
+    base = str(model_gateway.primary_base() or "")
+    base_ok = base.startswith("https://") and len(base) > 12
+    return (f"base_ok={base_ok} "
             f"has_backup={has_backup} nonempty={str(nonempty).lower()}")
 
 
@@ -2143,7 +2146,9 @@ def _intent_prompt_compact_contract() -> str:
     # 后放宽到 7700：多出的是输出字段名 + 一条规则，不是新增能力清单。
     # 2026-12-24 工具收敛：示例里 search_contact/user_detail 合并为 contacts 并补 scope
     # （示例变长 48 字），阈值同步放宽到 7750；不新增规则或能力清单。
-    compact = len(prompt) < 7750
+    # 2026-12-25 当前群发结果合并进本轮回答：规则 2/15/18 补充「发到群里只是投递方式」
+    # 的口径（约 210 字，防止多任务被拆成重复出口），阈值同步放宽到 8000。
+    compact = len(prompt) < 8000
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -5904,8 +5909,8 @@ def build_cases() -> list[Case]:
           "para_accepted=False", _embed_fallback_safe),
         C("rate_limit_daily_reset_wait", "reply_bot 层只做短冷却，长冷却会封停主模型",
           "fixed=True no_primary_block=True", _rate_limit_daily_reset),
-        C("gateway_single_model", "网关只有 SiliconFlow 单一 provider，已移除备用",
-          "base=https://api.siliconflow.cn/v1 has_backup=False nonempty=true",
+        C("gateway_single_model", "网关只有单一 provider，已移除备用且端点/模型已配置",
+          "base_ok=True has_backup=False nonempty=true",
           _gateway_single_model, match="eq"),
         C("gateway_intent_model", "意图识别专用模型默认 Qwen3-8B，可 env 覆盖且不同于主模型",
           "default=Qwen/Qwen3-8B bound_ok=True "
@@ -5921,7 +5926,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=7724 compact=True sparse_schema=True no_ignored=True "
+          "chars=7934 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

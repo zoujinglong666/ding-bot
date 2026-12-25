@@ -439,6 +439,19 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              事件可观测；黄金 `tests/test_group_delivery_dedup.py` +
              `run_verified.py::group_delivery_single_exit`；
            · 黄金用例 `tests/test_diagram_and_trace_panel.py` + `run_verified.py::diagram_dept_panel_loop`。
+  已收敛（2026-12-25 t05474a81 / te22151ed）：工具超时与可选模型失败误报
+           · `directory_tools.build_dept_tree` 三路并发 + 信号量 8 + 节点预算先行 +
+             `DEPT_TREE_BUDGET_SECONDS=35s` 墙钟预算，超时/截断返回真实部分并标
+             `truncated/note`，不再撞 90 秒工具超时（t05474a81 根因）；
+           · 同轮同参数超时复用唯一归属 `reply_bot._run_tool_impl`：
+             `TRACE_DATA["_timeout_calls"]` 记录本轮超时结论，模型同参数重试直接返回
+             「跳过重复等待」并记 `tool.reused_timeout`（不写全局缓存，换参数/换回合照常）；
+           · 可选辅助模型调用唯一归类 `pipeline/degrade.OPTIONAL_MODEL_PURPOSES`
+             （`tool_choice` / `rag_rerank`）：失败不触发 `_note_model_error`，
+             `tool_choice` 超时记 `decision.route_failed`，`DECISION_TIMEOUT` 3.0→5.0；
+             日志面板对可选失败/被取消调用降为 warn 并说明「已降级/非模型故障」；
+             `model_gateway._emit_model_called` 错误 payload 增加 `cancelled` 字段区分
+             `CancelledError`（上层取消 ≠ 模型链路故障）；坑 35 见 `docs/PITFALLS.md`。
 已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
           · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：
             casual_chat.PERSONA_RE/PERSONA_SOURCE_RE/is_persona、fast_path 旧别名视图、

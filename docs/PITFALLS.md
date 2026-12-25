@@ -2353,6 +2353,55 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 35：全公司架构图 90 秒超时 + 可选模型调用失败误报成「模型调用失败」（t05474a81 / te22151ed，2026-12-25）
+
+### 现象
+
+- `contacts{scope:"dept_tree", dept:"创通易购", include_members:1}` 在 12:17 / 12:20 / 12:30
+  连续触发 `工具调用超时（90 秒）`，同一回合里模型还反复重试同参数，单轮耗时 172–281 秒；
+- 日志面板把 `model.called ok=false` 一律显示为红色「模型调用失败」：
+  - `tool_choice` 在 `DECISION_TIMEOUT=3.0` 下超时（SenseNova 1.5–3.7s），其实 fail-open 了，
+    却触发 `_note_model_error` / `[MODEL] 模型异常` 并污染本轮模型状态；
+  - `rag_rerank` 被上层超时取消（`CancelledError`），并非模型链路故障；
+- 部门查询「人力资源」有多个同名候选时返回 `empty`，面板也显示为失败。
+
+### 根因
+
+1. **部门树没有时间/节点预算的唯一归属**：`build_dept_tree` 每节点先串行 `_dept_info`
+   再并发成员/子部门，全公司约 240+ 次 DWS CLI 调用（每次约 1.5s），且最后才看节点预算，
+   必然超过工具 90 秒上限；超时后没有任何「本轮已超时」的复用来阻止模型同参数重试。
+2. **可选辅助模型调用失败没有归类**：工具路由（fail-open）与群消息重排（退回字面排序）
+   本来都有确定性降级，但代码/面板把它们和意图/回答主模型故障同等对待。
+3. **取消与故障混为一谈**：`CancelledError` 是上层主动终止等待，`model.called` 只记了
+   `error_type`，面板无从区分。
+
+### 修法（判断上移到唯一归属层）
+
+- **组织树预算内返回部分结果**（`directory_tools.build_dept_tree`）：
+  - 单节点详情/子部门/直属成员三路并发，信号量 4→8；
+  - 先扣节点预算再发接口，环引用直接跳过；
+  - 整体墙钟预算 `DEPT_TREE_BUDGET_SECONDS=35s`，超时/截断如实标 `truncated=true` +
+    中文 `note`（未展示部分未编造，可缩小部门/层级再查），不再触发 90 秒整段超时。
+- **同轮同参数超时复用**（`reply_bot._run_tool_impl`，唯一执行器）：
+  本轮 `TRACE_DATA["_timeout_calls"]` 记录 `(tool, canonical args)` 的超时结论；
+  模型在剩余轮次用相同参数重试时直接返回「本轮已超时，跳过重复等待」并记
+  `tool.reused_timeout` 事件（不写全局缓存，换参数/换回合照常执行）。
+- **可选辅助模型调用归属**（`pipeline/degrade.OPTIONAL_MODEL_PURPOSES`）：
+  `tool_choice` / `rag_rerank` 失败不调用 `_note_model_error`；`tool_choice` 超时记
+  `decision.route_failed`；`DECISION_TIMEOUT` 默认 3.0→5.0 秒；面板状态降为 warn，
+  摘要/诊断写明「可选辅助环节已降级，不影响本轮证据与答复」。
+- **取消不算模型故障**：`model_gateway._emit_model_called` 为错误 payload 增加
+  `cancelled=isinstance(error, CancelledError)`；面板状态 warn，摘要/诊断写
+  「已取消（请求被上层终止，非模型故障）」。
+- 黄金：`tests/test_diagram_and_trace_panel.py`
+  （`test_dept_tree_deadline_returns_partial_marked_truncated`、
+  `test_same_tool_same_args_timeout_not_waited_twice_in_turn`、
+  `test_tool_route_timeout_is_optional_not_model_error`、
+  `test_optional_model_failure_is_warning_in_log_panel`、
+  `test_model_gateway_marks_cancelled_error`）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

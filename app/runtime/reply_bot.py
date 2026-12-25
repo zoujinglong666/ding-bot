@@ -576,7 +576,7 @@ if isinstance(_proxy_saved, bool):
 CLARIFY_EXPIRE = int(os.getenv("CLARIFY_EXPIRE", "900"))
 # 工具决策层（借鉴 Octop Decision Middleware）：先缩候选再交给规划器
 DECISION_ROUTER = os.getenv("DECISION_ROUTER", "1") != "0"
-DECISION_TIMEOUT = float(os.getenv("DECISION_TIMEOUT", "3.0"))
+DECISION_TIMEOUT = float(os.getenv("DECISION_TIMEOUT", "5.0"))
 DECISION_TOOL_MIN_CONF = float(os.getenv("DECISION_TOOL_MIN_CONF", "0.6"))
 # 参与决策裁剪的高频工具；其余工具始终保留，避免“过滤把能力删没”
 DECISION_SCOPE = {
@@ -2612,6 +2612,20 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
         return parked["question"], None
     if is_write:
         audit_write(name, args, ctx, verdict)
+    # ②' 同轮同参数超时去重（唯一裁决点在执行器）：
+    #     工具超时说明接口慢/预算不足，模型在剩余轮次里用相同参数反复重试只会
+    #     再把整段超时预算烧光（2026-12-25 te22151ed：同一 contacts 超时 3 次共 230s）。
+    #     失败不缓存到全局 CACHE，只在本轮 trace 内复用第一次的超时结论。
+    timeout_calls = _trace_ctx().setdefault("_timeout_calls", {})
+    call_sig = f"{name}:{json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)}"
+    if call_sig in timeout_calls:
+        prior = str(timeout_calls[call_sig] or "")
+        _trace_tool(name, False)
+        journal_emit("tool.reused_timeout", tool=name,
+                     args=_tool_args_brief(args), prior_reason=prior[:160])
+        print(f"[TOOL] {name} 本轮同参数已超时，跳过重复等待")
+        return (f"工具 {name} 本轮相同参数已调用并超时过（{prior[:120]}）；"
+                "已跳过重复等待，请缩小查询范围或直接告知用户本次未查到。"), None
     # ② 缓存命中优先（§5.9）
     ckey, ttl = (None, 0)
     if spec.get("cache"):
@@ -2652,6 +2666,7 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
         budget_limited = bool(timeout and timeout > 0 and float(timeout) < float(TOOL_TIMEOUT))
         if execution.error == "timeout":
             info = dict(info)
+            timeout_calls[call_sig] = str(info.get("reason") or obs[:160])
             if budget_limited:
                 info["reason"] = (f"工具调用超时：接口在 {float(budget):.2f} 秒内没返回，"
                                   "当时剩余时间预算不足被截断")
@@ -3906,8 +3921,10 @@ async def _tool_choice_llm(question: str, names: list[str],
         # 空数组 = 模型明确说不需要工具，ok=True
         return scores, True
     except Exception as e:
-        _note_model_error(e, chat_id)
-        print(f"[DECISION] 工具路由失败: {type(e).__name__}: {e}")
+        # 可选辅助环节（工具裁剪）：失败就 fail-open 保留全量工具，由主链照常回答。
+        # 不能走 _note_model_error：那会把「路由辅助超时」冒充成用户可见的模型异常。
+        print(f"[DECISION] 工具路由不可用（可选环节，fail-open）: {type(e).__name__}: {e}")
+        journal_emit("decision.route_failed", error_type=type(e).__name__)
         return {}, False
 
 

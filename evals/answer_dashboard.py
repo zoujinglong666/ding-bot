@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from aiohttp import web  # noqa: E402
 
+from app.agent_core.pipeline.degrade import OPTIONAL_MODEL_PURPOSES  # noqa: E402
 from app.agent_core.state_paths import state_path  # noqa: E402
 from evals.answer_eval import check_case, load_cases, normalize  # noqa: E402
 
@@ -324,6 +325,7 @@ _PURPOSE_CN = {
     "intent": "意图识别", "tool_choice": "工具选择", "planner": "任务规划",
     "answer": "回答生成", "rewrite": "重写", "taxonomy": "分类解析",
     "vision": "图像理解", "route": "路由判断", "clarify": "澄清生成",
+    "rag_rerank": "群消息重排", "intent_warm": "意图前缀预热",
 }
 _TOOL_CN = {
     "contacts": "通讯录查询", "search_chat": "群消息检索", "search_web": "联网搜索",
@@ -416,7 +418,11 @@ def _event_status(event: str, data: dict) -> str:
     if event in ("tool.failed", "write.denied", "write.cancelled", "coverage.gap"):
         return "error"
     if event == "model.called" and not data.get("ok", True):
-        return "error"
+        # 可选辅助调用（工具路由/群消息重排）失败已有确定性降级；
+        # 被上层取消（cancelled）是我方主动终止等待，都不是模型链路故障。
+        if data.get("cancelled"):
+            return "warn"
+        return "warn" if str(data.get("purpose") or "") in OPTIONAL_MODEL_PURPOSES else "error"
     if event == "tool.completed" and data.get("evidence_ok") is False:
         return "warn"
     if event == "turn.completed" and data.get("error"):
@@ -444,6 +450,16 @@ def _event_summary(event: str, data: dict) -> str:
         return f"阶段：{stage} · 动作：{action}" + (f" · {extra}" if extra else "")
     if event == "model.called":
         purpose = _cn(_PURPOSE_CN, data.get("purpose"))
+        if not data.get("ok", True):
+            detail = str(data.get("error_type") or data.get("error") or "未知错误")
+            if data.get("cancelled"):
+                return (f"用途：{purpose} · 模型：{data.get('model', '-')} · "
+                        f"耗时：{_fmt_dur(data.get('latency_ms'))} · "
+                        f"已取消（请求被上层终止，非模型故障）")
+            tag = ("（可选辅助环节，已降级）"
+                   if str(data.get("purpose") or "") in OPTIONAL_MODEL_PURPOSES else "")
+            return (f"用途：{purpose}{tag} · 模型：{data.get('model', '-')} · "
+                    f"耗时：{_fmt_dur(data.get('latency_ms'))} · 失败：{detail}")
         return (f"用途：{purpose} · 模型：{data.get('model', '-')} · "
                 f"耗时：{_fmt_dur(data.get('latency_ms'))} · "
                 f"词元：{data.get('total_tokens', '-')}")
@@ -768,8 +784,21 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
                 "该阶段超过 5 秒，是本次总耗时的主要来源")
     for ev in events:
         if ev["event"] == "model.called" and not ev["payload"].get("ok", True):
-            add("error", f"模型调用失败（{_cn(_PURPOSE_CN, ev['payload'].get('purpose'))}）",
-                "请检查模型服务连接、限流或余额状态")
+            payload = ev["payload"]
+            purpose = str(payload.get("purpose") or "")
+            purpose_cn = _cn(_PURPOSE_CN, purpose)
+            detail = str(payload.get("error_type") or payload.get("error") or "未知错误")
+            if payload.get("cancelled"):
+                add("warn", f"模型调用已取消（{purpose_cn}）",
+                    f"{detail}；请求被上层终止（非模型故障），不影响已获得的工具证据")
+            elif purpose in OPTIONAL_MODEL_PURPOSES:
+                fallback = ("已保留全量工具继续执行" if purpose == "tool_choice"
+                            else "已退回字面排序继续检索")
+                add("warn", f"可选辅助模型调用失败（{purpose_cn}）",
+                    f"{detail}；{fallback}，不影响本轮证据与答复")
+            else:
+                add("error", f"模型调用失败（{purpose_cn}）",
+                    "请检查模型服务连接、限流或余额状态")
         if ev["event"] == "stage.completed" and ev["payload"].get("error_type"):
             add("error", f"阶段异常（{_cn(_STAGE_CN, ev['payload'].get('stage'))}）",
                 str(ev["payload"].get("error_type")))

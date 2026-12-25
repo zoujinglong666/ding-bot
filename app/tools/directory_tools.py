@@ -268,23 +268,69 @@ async def _dept_info(dept_id: str) -> dict:
     }
 
 
+DEPT_TREE_BUDGET_SECONDS = 35.0
+
+
 async def build_dept_tree(dept_id: str, *, include_members: bool = False,
-                          depth: int = 3, max_nodes: int = 120) -> dict:
+                          depth: int = 3, max_nodes: int = 120,
+                          deadline_s: float = DEPT_TREE_BUDGET_SECONDS) -> dict:
     """递归组装部门树（含负责人/人数，可选直属成员），供组织架构图渲染使用。
 
-    只读公开字段；节点超过上限时停止展开并如实标注，不编造缺失层级。
-    钉钉接口并发过多会超时：统一用信号量限制同时在途请求数。
+    只读公开字段；节点超过上限或时间预算用尽时停止展开并如实标注 `truncated`，
+    不编造缺失层级。钉钉接口每次 CLI 调用约 1.5 秒：全公司树若逐个串行/两段式
+    await 很容易超过工具 90 秒上限（2026-12-25 t05474a81），所以这里：
+    1. 单个部门的详情/成员/子部门三路并发（原来先详情再成员+子部门两轮）；
+    2. 信号量 8（原 4）；
+    3. 进入节点前先扣节点预算，避免已经耗尽预算仍继续发接口；
+    4. 内置墙钟预算，超时返回已拿到的真实部分并标 `truncated`，由工具结果如实告知。
     """
-    budget = {"left": max(1, int(max_nodes))}
-    sem = asyncio.Semaphore(4)
+    started = time.monotonic()
+    deadline = started + max(0.1, float(deadline_s or DEPT_TREE_BUDGET_SECONDS))
+    budget = {"left": max(1, int(max_nodes)), "truncated": False}
+    sem = asyncio.Semaphore(8)
 
-    async def safe(coro):
-        async with sem:
-            return await coro
+    def _expired() -> bool:
+        return time.monotonic() >= deadline
 
-    async def walk(did: str, level: int, seen: set, fallback_name: str = "") -> dict:
+    async def guarded(fn, *args):
+        """在剩余预算内执行单个只读接口；超时/无预算返回 None 并标记截断。"""
+        if _expired():
+            budget["truncated"] = True
+            return None
         async with sem:
-            info = await _dept_info(did)
+            if _expired():
+                budget["truncated"] = True
+                return None
+            remaining = max(0.1, deadline - time.monotonic())
+            try:
+                return await asyncio.wait_for(fn(*args), timeout=remaining)
+            except TimeoutError:
+                budget["truncated"] = True
+                return None
+
+    async def _empty_list() -> list:
+        return []
+
+    async def walk(did: str, level: int, seen: set,
+                   fallback_name: str = "") -> dict | None:
+        if did in seen:
+            # 组织架构偶有环（子部门指回上级）：直接跳过，不再白调一轮接口
+            budget["truncated"] = True
+            return None
+        if budget["left"] <= 0 or _expired():
+            budget["truncated"] = True
+            return None
+        budget["left"] -= 1
+        tasks = [
+            guarded(_dept_info, did),
+            guarded(_dept_children, did),
+        ]
+        if include_members and level < depth:
+            tasks.append(guarded(_dept_members_direct, did))
+        else:
+            tasks.append(_empty_list())
+        info, children, direct = await asyncio.gather(*tasks)
+        info = info if isinstance(info, dict) else {}
         name = info.get("name") or fallback_name or f"部门{did}"
         node: dict = {"label": name, "children": []}
         if info.get("count") is not None:
@@ -292,37 +338,47 @@ async def build_dept_tree(dept_id: str, *, include_members: bool = False,
         managers = info.get("managers") or []
         if managers:
             node["manager"] = "、".join(managers[:2])
-        budget["left"] -= 1
         if level >= depth or did in seen or budget["left"] <= 0:
+            if level < depth and did not in seen and children:
+                budget["truncated"] = True
             return node
         seen = seen | {did}
-        direct, children = await asyncio.gather(
-            safe(_dept_members_direct(did)) if include_members else _empty_list(),
-            safe(_dept_children(did)),
-        )
-        if include_members:
+        if include_members and isinstance(direct, list):
             manager_names = set(managers)
             for m in direct[:60]:
-                if budget["left"] <= 0:
+                if budget["left"] <= 0 or _expired():
+                    budget["truncated"] = True
                     break
+                if not isinstance(m, dict) or not m.get("name"):
+                    continue
                 if m["name"] in manager_names and len(manager_names) == 1:
                     continue  # 负责人已在部门卡片上展示，避免重复画一次
                 title = m.get("title") or ""
                 label = f"{m['name']} · {title}" if title else m["name"]
                 node["children"].append({"label": label})
                 budget["left"] -= 1
-        if children and budget["left"] > 0:
+        children = [c for c in (children or []) if isinstance(c, dict) and c.get("deptId")]
+        if children and budget["left"] > 0 and not _expired():
+            slots = min(len(children), budget["left"])
+            if slots < len(children):
+                budget["truncated"] = True
             kids = await asyncio.gather(*(
                 walk(c["deptId"], level + 1, seen, c.get("name") or "")
-                for c in children))
-            node["children"].extend(kids)
+                for c in children[:slots]))
+            node["children"].extend(k for k in kids if k)
+            if any(k is None for k in kids):
+                budget["truncated"] = True
+        elif children:
+            budget["truncated"] = True
         return node
 
-    async def _empty_list() -> list:
-        return []
-
-    root = await walk(str(dept_id), 0, set())
+    root = await walk(str(dept_id), 0, set()) or {
+        "label": f"部门{dept_id}", "children": []}
     root["label"] = _strip_highlight(root.get("label") or "")
+    if budget["truncated"]:
+        root["truncated"] = True
+        root["note"] = ("组织架构节点过多或接口较慢，已按时间/节点预算截断；"
+                        "未展示部分未编造，可指定更小部门/缩小 depth 再查")
     return root
 
 
