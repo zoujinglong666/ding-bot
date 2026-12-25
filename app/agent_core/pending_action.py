@@ -232,6 +232,17 @@ def accepts_bare_reply(chat_id: str, sender_id: str, sender: str, text: str) -> 
     return bool(ack_kind(ask, pending=True))
 
 
+def clear_for(chat_id: str, sender_id: str, sender: str) -> bool:
+    """结束会话/显式取消时清掉这个人的挂起项；返回是否真清掉了记录。"""
+    key = _key(chat_id, sender_id, sender)
+    with _STORE.locked():
+        try:
+            del _STORE[key]
+        except KeyError:
+            return False
+    return True
+
+
 def clear_all() -> None:
     """测试隔离用：清空全部挂起项。"""
     _STORE.clear()

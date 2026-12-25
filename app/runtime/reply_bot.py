@@ -38,6 +38,7 @@ from app.agent_core import log_store
 from app.agent_core.state_paths import state_path
 from app.agent_core.constraints import RUNTIME_CONSTRAINTS
 from app.agent_core.common.text import clean_sender
+from app.agent_core import conversation_session as conversation_session_mod
 from app.agent_core import affect as affect_store
 from app.agent_core import feedback as feedback_mod
 from app.agent_core import relevance as relevance_mod
@@ -451,6 +452,11 @@ def _maybe_refresh_bot_roster(cid: str) -> None:
             break
     if cid_s in _BOT_ROSTER_REFRESHING:
         return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # 同步测试/脚本路径没有运行中的事件循环：跳过保鲜，不抛异常影响入站处理。
+        return
     _BOT_ROSTER_REFRESHING.add(cid_s)
 
     async def _job() -> None:
@@ -489,10 +495,29 @@ def _evt_from_bot(evt: dict) -> bool:
     return bool(names) and is_bot_sender(sender, names)
 
 
+def _session_activate_cb(evt: dict):
+    if not SESSION_TRIGGER_ENABLED:
+        return {}
+    return conversation_session_mod.activate(
+        str(evt.get("conversation_id") or ""),
+        str(evt.get("sender") or ""),
+        str(evt.get("sender_open_dingtalk_id") or ""),
+        trigger="mention")
+
+
+def _session_followup_cb(evt: dict) -> bool:
+    if not SESSION_TRIGGER_ENABLED:
+        return False
+    return conversation_session_mod.followup(
+        str(evt.get("conversation_id") or ""),
+        str(evt.get("sender") or ""),
+        str(evt.get("sender_open_dingtalk_id") or ""))
+
+
 def _inbound_gateway() -> InboundGateway:
     global _gateway_cache, _gateway_key
     skip_raw = os.getenv("BOT_SENDER_SKIP", "")
-    key = (tuple(GROUP_IDS), _bound_group, skip_raw, PROXY_CHAT)
+    key = (tuple(GROUP_IDS), _bound_group, skip_raw, PROXY_CHAT, SESSION_TRIGGER_ENABLED)
     if _gateway_cache is not None and _gateway_key == key:
         return _gateway_cache
     skip_senders = [s.strip() for s in skip_raw.split(",") if s.strip()]
@@ -501,7 +526,10 @@ def _inbound_gateway() -> InboundGateway:
         extract_question, clean_text, _is_redpacket_msg,
         skip_senders=skip_senders, proxy_chat=PROXY_CHAT, bound_group=_bound_group,
         fixed_command=fixed_group_command, accepts_reply=_accepts_pending_reply,
-        is_bot_evt=_evt_from_bot)
+        is_bot_evt=_evt_from_bot,
+        session_activate=_session_activate_cb if SESSION_TRIGGER_ENABLED else None,
+        session_followup=_session_followup_cb if SESSION_TRIGGER_ENABLED else None,
+        mentions_others_only=mentions_others_only)
     _gateway_key = key
     return _gateway_cache
 
@@ -535,6 +563,8 @@ RECALL_NOTIFY = os.getenv("RECALL_NOTIFY", "1") != "0"
 RECALL_SHOW_CONTENT = os.getenv("RECALL_SHOW_CONTENT", "1") != "0"
 # 代聊模式：开启后绑定群里其他人发的普通文本消息（无需 @）也会回复
 PROXY_CHAT = os.getenv("PROXY_CHAT", "0") == "1"
+# 会话式触发开关：1=首次 @ 开启活跃会话，同群同人普通消息免 @ 续聊；0=回退旧行为。
+SESSION_TRIGGER_ENABLED = os.getenv("SESSION_TRIGGER_ENABLED", "1") != "0"
 # 运行时开关持久化：管理员可用「开启代聊 / 关闭代聊」切换，重启后保持
 RUNTIME_STATE_FILE = os.path.join(
     _PROJECT_ROOT, "runtime_state.json")
@@ -936,6 +966,9 @@ def record_request(trace_id: str, evt: dict, question: str, started: float,
         "tool_failures": int(data.get("tool_failures") or 0),
         "write_denied": int(data.get("write_denied") or 0),
         "rate_limited": int(data.get("rate_limited") or 0),
+        "session_active": 1 if data.get("session_active") else 0,
+        "session_trigger": str(data.get("session_trigger") or ""),
+        "session_end": str(data.get("session_end") or ""),
         "error": error,
     }
     try:
@@ -1620,17 +1653,24 @@ def build_messages(chat_id: str, sender: str, question: str,
     if affect_block:
         sys_text += affect_block
     messages = [{"role": "system", "content": sys_text}]
-    # 事实问题只带最近 1 轮历史，减少旧答案对当前事实的污染
-    hist_items = list(hist)
-    if factual:
-        hist_items = hist_items[-1:]
-    # 历史只能作为 user 角色里的「数据」出现：旧版用 assistant 角色并带固定前缀，
-    # 模型会连同前缀一起照抄，导致「历史回答，仅供参考」被当成当前答案发回群里。
-    history_lines = [
-        "【历史对话·仅供理解指代，不是事实依据，禁止照抄】\n"
-        f"群友：{q}\n助手：{a}\n【历史对话结束】"
-        for q, a in hist_items
-    ]
+    active_session = conversation_session_mod.get_active(chat_id, sender)
+    if active_session is not None:
+        # 活跃会话：以会话上下文为准（本人多轮问答 + 会话期间群友消息），
+        # 新会话不注入旧会话短期历史（即使本轮尚无问答也不回落 histories）。
+        session_context = conversation_session_mod.render_context(chat_id, sender) or ""
+        history_lines = [session_context] if session_context else []
+    else:
+        # 事实问题只带最近 1 轮历史，减少旧答案对当前事实的污染
+        hist_items = list(hist)
+        if factual:
+            hist_items = hist_items[-1:]
+        # 历史只能作为 user 角色里的「数据」出现：旧版用 assistant 角色并带固定前缀，
+        # 模型会连同前缀一起照抄，导致「历史回答，仅供参考」被当成当前答案发回群里。
+        history_lines = [
+            "【历史对话·仅供理解指代，不是事实依据，禁止照抄】\n"
+            f"群友：{q}\n助手：{a}\n【历史对话结束】"
+            for q, a in hist_items
+        ]
     current = f"{display_name(sender)} 问：{question}"
     user_text = "\n\n".join([*history_lines, current])
     messages.append({"role": "user", "content": user_text})
@@ -3160,13 +3200,25 @@ def _park_clarify(chat_id: str, evt: dict, question: str,
 
     只保存「原问题 + 可选项 + 提问者 + 过期时间」，不含任何发送副作用。
     统一由此登记，下一轮用户回复才能被解释为「对原问题的补充」而不是新问题。
+    单用户沿用 chat_id 兼容旧存量；同群第二个人挂起时改用 chat_id\0asker 隔离，
+    避免活跃会话里 B 的澄清把 A 的挂起冲掉。
     """
     if not chat_id or str(chat_id).startswith("-"):
         return
-    pending_clarifies[chat_id] = {
+    sid = str(evt.get("sender_open_dingtalk_id") or "").strip()
+    key, existing = _clarify_entry_for(chat_id, sid)
+    if existing is None:
+        any_key, _any = _any_pending_clarify(chat_id)
+        if any_key is None:
+            key = chat_id
+        else:
+            owner = sid or str(evt.get("sender_id") or evt.get("sender_user_id")
+                               or evt.get("sender") or "unknown")
+            key = f"{chat_id}{_CLARIFY_KEY_SEP}{owner}"
+    pending_clarifies[key or chat_id] = {
         "options": [str(o) for o in (options or [])],
         "original": str(question or ""),
-        "asker_id": evt.get("sender_open_dingtalk_id", ""),
+        "asker_id": sid,
         "asker_uid": evt.get("sender_id") or evt.get("sender_user_id") or "",
         "asker_name": evt.get("sender", ""),
         "biz_id": biz,
@@ -3327,14 +3379,78 @@ def _intent_actionable(intent: dict, question: str = "") -> bool:
     return need.mode == "transcript"
 
 
-def _match_pending_chat(full_cid: str) -> str | None:
-    """回调里的完整 openConversationId -> 挂起表 key（事件流 conversation_id）"""
-    if full_cid in pending_clarifies:
-        return full_cid
-    for k in pending_clarifies:
-        if full_cid.endswith(k) or k.endswith(full_cid):
-            return k
-    return None
+_CLARIFY_KEY_SEP = "\x00"
+
+
+def _clarify_base_chat(key: str) -> str:
+    """挂起 key -> 所在会话 chat_id（多用户挂起用 chat_id\0asker 隔离）。"""
+    return str(key or "").split(_CLARIFY_KEY_SEP, 1)[0]
+
+
+def _clarify_keys(chat_id: str) -> list[str]:
+    base = str(chat_id or "")
+    if not base:
+        return []
+    return [k for k in list(pending_clarifies.keys())
+            if k == base or _clarify_base_chat(k) == base]
+
+
+def _any_pending_clarify(chat_id: str) -> tuple[str | None, dict | None]:
+    for key in _clarify_keys(chat_id):
+        try:
+            pend = pending_clarifies[key]
+        except KeyError:
+            continue
+        if isinstance(pend, dict):
+            return key, pend
+    return None, None
+
+
+def _clarify_entry_for(chat_id: str, sender_id: str) -> tuple[str | None, dict | None]:
+    """按提问者定位挂起项：同一群多个人各挂各的，互不覆盖。"""
+    sid = str(sender_id or "").strip()
+    primary: tuple[str, dict] | None = None
+    for key in _clarify_keys(chat_id):
+        try:
+            pend = pending_clarifies[key]
+        except KeyError:
+            continue
+        if not isinstance(pend, dict):
+            continue
+        if key == chat_id:
+            primary = (key, pend)
+        if sid and _is_clarify_asker(sid, pend):
+            return key, pend
+    if not sid and primary:
+        return primary
+    return None, None
+
+
+def _match_pending_chat(full_cid: str, operator: str = "") -> str | None:
+    """回调里的完整 openConversationId -> 命中挂起所属的会话 chat_id。
+
+    多用户挂起按 asker 隔离；优先命中 operator 本人的挂起，找不到再退回同群任一挂起
+    （由后续 _peek_pending_clarify 严格校验提问者身份，非本人不会消费）。
+    """
+    candidates = []
+    for k in list(pending_clarifies.keys()):
+        base = _clarify_base_chat(k)
+        if not base:
+            continue
+        if base == full_cid or full_cid.endswith(base) or base.endswith(full_cid):
+            candidates.append((k, base))
+    if not candidates:
+        return None
+    sid = str(operator or "").strip()
+    if sid:
+        for k, base in candidates:
+            try:
+                pend = pending_clarifies[k]
+            except KeyError:
+                continue
+            if isinstance(pend, dict) and _is_clarify_asker(sid, pend):
+                return base
+    return candidates[0][1]
 
 
 def _clarify_reply_option(content: str, options: list[str]) -> str | None:
@@ -3407,22 +3523,37 @@ def _combined_question(pend: dict, opt: str) -> str:
     return f"{base}{marker}{opt}）"
 
 
+def _pending_clarify_expired(pend: dict) -> bool:
+    try:
+        expires = float((pend or {}).get("expires") or 0)
+    except (TypeError, ValueError):
+        expires = 0.0
+    return time.time() > expires
+
+
 def _peek_pending_clarify(chat_id: str, sender_id: str) -> tuple[str, dict | None]:
     """校验挂起澄清：返回 ("ok"/"none"/"expired"/"not_asker", pend)。
 
     超时由这里统一清理并提示；非提问者静默忽略；不修改有效挂起。
     群消息流、卡片回调、补偿补投共用这一处 asker/超时裁决。
+    挂起按提问者隔离：先找本人在本群的挂起，找不到再看同群是否有人挂着。
     """
-    pend = pending_clarifies.get(chat_id)
-    if not pend:
-        return "none", None
-    try:
-        expires = float(pend.get("expires") or 0)
-    except (TypeError, ValueError):
-        expires = 0.0
-    if time.time() > expires:
-        pending_clarifies.pop(chat_id, None)
-        spawn(_say(chat_id, "澄清已超时失效，请重新 @ 我描述一下～"))
+    key, pend = _clarify_entry_for(chat_id, sender_id)
+    if pend is None:
+        other_key, other = _any_pending_clarify(chat_id)
+        if other is None:
+            return "none", None
+        if _pending_clarify_expired(other):
+            pending_clarifies.pop(other_key, None)
+            spawn(_say(_clarify_base_chat(other_key or chat_id),
+                       "澄清已超时失效，请重新 @ 我描述一下～"))
+            return "expired", None
+        print(f"[CLARIFY] 非原提问者回复，静默忽略: {sender_id or '空'}")
+        return "not_asker", None
+    if _pending_clarify_expired(pend):
+        pending_clarifies.pop(key, None)
+        spawn(_say(_clarify_base_chat(key or chat_id),
+                   "澄清已超时失效，请重新 @ 我描述一下～"))
         return "expired", None
     if not _is_clarify_asker(sender_id, pend):
         # 其他人的回复（含误点卡片带出的引用文本）直接忽略，
@@ -3437,8 +3568,11 @@ def _take_pending_clarify(chat_id: str, sender_id: str) -> dict | None:
     status, pend = _peek_pending_clarify(chat_id, sender_id)
     if status != "ok":
         return None
-    pending_clarifies.pop(chat_id, None)
-    return pend
+    key, current = _clarify_entry_for(chat_id, sender_id)
+    if key is None:
+        key = chat_id
+    pending_clarifies.pop(key, None)
+    return current or pend
 
 
 def _consume_pending_clarify(evt: dict, queue: asyncio.Queue,
@@ -3452,18 +3586,28 @@ def _consume_pending_clarify(evt: dict, queue: asyncio.Queue,
     事件流、卡片回调、补偿补投共用此入口（补投的消息不一定 @ 机器人）。
     """
     cid = str(evt.get("conversation_id") or "")
-    pend = pending_clarifies.get(cid)
-    if not pend:
-        return ""
+    sender_id = str(evt.get("sender_open_dingtalk_id") or "")
+    content = evt.get("content") or ""
+    key, pend = _clarify_entry_for(cid, sender_id)
+    if pend is None:
+        other_key, other = _any_pending_clarify(cid)
+        if other is None:
+            return ""
+        # 同群别人有挂起时，不得吞掉本人的明确触发（@ / 活跃会话续聊 / 固定命令）。
+        if (evt.get("_session_trigger") in ("mention", "followup")
+                or is_robot_mention(content)
+                or (fixed_group_command(content) if fixed_group_command else "")
+                or conversation_session_mod.is_active(
+                    cid, str(evt.get("sender") or ""))):
+            return ""
+        pend = other
     if answer is None:
-        content = evt.get("content") or ""
         options = pend.get("options") or []
         answer = (_clarify_reply_option(content, options)
                   or _free_text_clarify_answer(content, options))
     if not answer:
         return ""
-    pend = _take_pending_clarify(
-        cid, str(evt.get("sender_open_dingtalk_id") or ""))
+    pend = _take_pending_clarify(cid, sender_id)
     if not pend:
         return "ignored"
     combined = _combined_question(pend, answer)
@@ -3594,8 +3738,11 @@ async def run_card_listener(queue: asyncio.Queue):
                 if not is_group_allowed(conv):
                     print(f"[CARD] 非目标群点选（{conv[-8:]}），忽略")
                     continue
-                pend_chat = _match_pending_chat(conv)
-                pend = pending_clarifies.get(pend_chat) if pend_chat else None
+                pend_chat = _match_pending_chat(conv, operator)
+                pend_key, pend = (_clarify_entry_for(pend_chat, operator)
+                                  if pend_chat else (None, None))
+                if pend is None and pend_chat:
+                    pend_key, pend = _any_pending_clarify(pend_chat)
                 if not pend:
                     print(f"[CARD] 忽略无挂起的点选: {conv[-8:]} body="
                           f"{json.dumps(body, ensure_ascii=False)[:400]}")
@@ -3622,7 +3769,7 @@ async def run_card_listener(queue: asyncio.Queue):
                         spawn(_say(
                             pend_chat, "没识别到你的选择，请重新点一下卡片，或直接回复数字～"))
                     continue
-                pending_clarifies.pop(pend_chat, None)  # 校验通过后再移除，防重放
+                pending_clarifies.pop(pend_key or pend_chat, None)  # 校验通过后再移除，防重放
                 print(f"[CARD] 澄清点选({pend_chat[-8:]}) -> {combined}")
                 await _say(pend_chat, f"收到你的选择「{opt}」，我继续处理～")
                 enqueue_event(queue, ({"sender": pend.get("asker_name", ""),
@@ -4681,6 +4828,8 @@ def record_history(chat_id: str, q: str, a: str, sender: str = ""):
     global _HISTORY_DIRTY
     hist = histories.setdefault((chat_id, sender), deque(maxlen=MAX_ROUNDS))
     hist.append((q, a))
+    # 活跃会话同步一轮问答并顺延 TTL；无会话时只写普通历史（不凭空建会话）。
+    conversation_session_mod.record_turn(chat_id, sender, q, a)
     _trim_histories()
     _HISTORY_DIRTY = True
 
@@ -5078,7 +5227,13 @@ def _intent_allowed_tools(intent: dict | None, is_admin_user: bool,
     return _open_semantics_tools(is_admin_user) or None
 
 def _recent_context(chat_id: str, sender: str, limit: int = 2) -> str:
-    """近期原文保真，较早内容只保留约束/对象/未决项摘要。"""
+    """近期原文保真，较早内容只保留约束/对象/未决项摘要。
+
+    活跃会话优先渲染会话上下文（本人多轮问答 + 会话期间群友消息），
+    且不回落到旧会话的 histories；无活跃会话保持旧的 compact_history 行为。
+    """
+    if conversation_session_mod.get_active(chat_id, sender) is not None:
+        return conversation_session_mod.render_context(chat_id, sender) or ""
     return compact_history(list(histories.get((chat_id, sender), [])), recent=limit)
 
 
@@ -7246,6 +7401,51 @@ async def maybe_handle_zentao_task_command(chat_id: str, sender: str,
     return True
 
 
+def _clear_pending_clarify_for(chat_id: str, sender_id: str, sender: str) -> None:
+    """结束会话时清掉该用户在本群的挂起澄清（不误删别人的挂起项）。"""
+    for key in _clarify_keys(chat_id):
+        try:
+            pend = pending_clarifies[key]
+        except KeyError:
+            continue
+        if not isinstance(pend, dict):
+            continue
+        if _is_clarify_asker(sender_id, pend) or (
+                sender and str(pend.get("asker_name") or "") == str(sender)):
+            pending_clarifies.pop(key, None)
+
+
+def _end_conversation_session(chat_id: str, sender: str, sender_id: str) -> bool:
+    """结束会话的唯一落点副作用：清挂起写确认/澄清 + 调用会话状态机 end()。"""
+    pending_action.clear_for(chat_id, sender_id, sender)
+    _clear_pending_clarify_for(chat_id, sender_id, sender)
+    return conversation_session_mod.end(chat_id, sender, sender_id)
+
+
+def _session_end_answer(sender: str, sender_id: str, ended: bool) -> str:
+    name = display_name(sender, sender_id)
+    if ended:
+        return f"{name}，已结束当前会话。需要时再 @ 我开启新会话。"
+    return f"{name}，当前没有进行中的会话。"
+
+
+async def maybe_handle_session_end_command(chat_id: str, sender: str, sender_id: str,
+                                           question: str,
+                                           semantics: ContentSemantics | None = None) -> bool:
+    """「结束会话」固定命令：整句指令命中内容语义 command=session:end。"""
+    command = semantics.command if semantics else ""
+    if command != "session:end":
+        return False
+    ended = _end_conversation_session(chat_id, sender, sender_id)
+    answer = _session_end_answer(sender, sender_id, ended)
+    await compose_turn(
+        Turn(chat_id, sender, sender_id, question, answer, "SESSION-END"),
+        send=send_reply, record=None, notice=_with_model_error_notice,
+        safe_log=_safe_log_text, display_name=display_name)
+    print(f"[SESSION] 固定命令结束会话 -> {sender}")
+    return True
+
+
 # 钉钉打卡入口：官方考勤页 + 把 https 页面交给钉钉客户端打开的深链。
 # 深链只是「路由」——真正打卡仍由用户本人在考勤页点按，机器人不代替考勤。
 ATTENDANCE_PAGE_URL = "https://attend.dingtalk.com/attend/index.html"
@@ -7386,7 +7586,9 @@ async def handle_event(evt: dict, question: str):
         trace_id=trace_id, run_id=run_id,
         session_id=str(evt.get("conversation_id") or ""))
     data = {"tools": [], "tool_failures": 0, "write_denied": 0,
-            "rate_limited": 0, "intent": "", "plan_tools": []}
+            "rate_limited": 0, "intent": "", "plan_tools": [],
+            "session_trigger": str(evt.get("_session_trigger") or ""),
+            "session_end": ""}
     data_token = TRACE_DATA.set(data)
     model_err_token = MODEL_TURN_ERROR.set("")
     answer_token = TURN_ANSWER.set("")
@@ -7395,7 +7597,11 @@ async def handle_event(evt: dict, question: str):
     scope_token = bind_send_scope(trace_id)
     started = time.monotonic()
     error = ""
-    journal_emit("turn.started", source="dingtalk_group", question_len=len(question or ""))
+    journal_emit("turn.started", source="dingtalk_group", question_len=len(question or ""),
+                 session_trigger=str(evt.get("_session_trigger") or ""),
+                 session_active=bool(conversation_session_mod.is_active(
+                     str(evt.get("conversation_id") or ""),
+                     str(evt.get("sender") or ""))))
     emit_trigger(
         TRIGGER_MESSAGE, "reply_bot",
         chat_id=str(evt.get("conversation_id") or ""),
@@ -7408,12 +7614,19 @@ async def handle_event(evt: dict, question: str):
         error = f"{type(e).__name__}: {e}"
         raise
     finally:
+        data["session_end"] = str(evt.get("_session_end") or data.get("session_end") or "")
+        data["session_active"] = bool(conversation_session_mod.is_active(
+            str(evt.get("conversation_id") or ""),
+            str(evt.get("sender") or "")))
         journal_emit("turn.completed", intent=data.get("intent") or "",
                      intent_source=data.get("intent_source") or "",
                      capability=data.get("capability") or "",
                      capability_mismatch=bool(data.get("capability_mismatch")),
                      tools=list(data.get("tools") or []), error=error,
                      stages=dict(data.get("stages") or {}),
+                     session_trigger=str(data.get("session_trigger") or ""),
+                     session_active=bool(data.get("session_active")),
+                     session_end=str(data.get("session_end") or ""),
                      latency_ms=int((time.monotonic() - started) * 1000))
         # 答案级评测取样：只有「问题原文 + 答复原文」都留存，才能离线回放判分
         turn_answer = TURN_ANSWER.get()
@@ -8224,6 +8437,10 @@ async def _stage_admission(ctx: _TurnState) -> Decision:
     if await maybe_handle_clock_command(
             ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.semantics):
         return _stop()
+    if await maybe_handle_session_end_command(
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.semantics):
+        ctx.evt["_session_end"] = "manual"
+        return _stop()
     # 禅道任务联动：「我的禅道任务」确定性查询（触发词窄口径，其余交回管线）
     if await maybe_handle_zentao_task_command(
             ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin, ctx.is_dm):
@@ -8395,6 +8612,14 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
                   f"score={vr.get('score')} 模型={intent.get('intent')} -> {route_agreement}")
         else:
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 不参与一致性校准")
+    # 会话控制：意图受控槽位 session_control=end 是结束会话的唯一语义入口，
+    # 在弃权/门禁之前处理（结束会话不是要回答的业务问题，但必须给出明确回执）。
+    if conversation_session_mod.is_end_intent(intent):
+        ended = _end_conversation_session(ctx.chat_id, ctx.sender, ctx.sender_id)
+        ctx.evt["_session_end"] = "manual"
+        answer = _session_end_answer(ctx.sender, ctx.sender_id, ended)
+        print(f"[SESSION] 意图结束会话 -> {ctx.sender} ended={ended}")
+        return _reply(answer, "SESSION-END")
     # 岗位人数等修复只由 intent_layer 裁决并回写，主链路不再单独打补丁。
     ctx.semantics = analyze_content(
         ctx.question, ctx.evt, ctx.sender, ctx.sender_id, intent_decision=intent)
@@ -8983,6 +9208,14 @@ def enqueue_event(queue: asyncio.Queue, item) -> None:
         print("[WARN] 队列仍满，丢弃新事件")
 
 
+def _enqueue_stream_item(queue: asyncio.Queue, item) -> None:
+    """事件流入队：兼容现有 (queue, item) 与测试注入的单参 enqueue_event(item)。"""
+    try:
+        enqueue_event(queue, item)
+    except TypeError:
+        enqueue_event(item)
+
+
 def purge_expired_clarifies() -> None:
     now = time.time()
     for key in [k for k, v in pending_clarifies.items() if v.get("expires", 0) < now]:
@@ -9095,11 +9328,11 @@ def _handle_group_stream_event(evt: dict, queue: asyncio.Queue) -> None:
         # @ 了但只有媒体：图片交给视觉理解，其它媒体给引导话术
         content = evt.get("content") or ""
         if IMG_MEDIA_RE.search(content) or MEDIA_TOKEN_RE.search(content):
-            enqueue_event(queue, ({**evt, "_media_only": True}, ""))
+            _enqueue_stream_item(queue, ({**evt, "_media_only": True}, ""))
         else:
             spawn(_say(cid, "收到～请直接 @ 我并发文字问题 🙂"))
         return
-    enqueue_event(queue, (evt, question))
+    _enqueue_stream_item(queue, (evt, question))
 
 
 def _handle_direct_stream_event(evt: dict, queue: asyncio.Queue) -> None:
@@ -9854,12 +10087,21 @@ def _process_catchup_messages(cid: str, messages: list, queue: asyncio.Queue) ->
             mark_message_seen(mid)
             print(f"[CATCHUP] 补投澄清补充 {sender}@{cid[-8:]}: {text[:50]}")
             continue
-        if not is_robot_mention(text):
+        # 补偿任务只补投「可能触发本轮」的消息：真正 @、活跃会话追问、固定命令、
+        # 待确认应答。其余普通群聊不进入快筛，也不提前标记 messageId（交给事件流）。
+        if not is_robot_mention(text) and not (
+                conversation_session_mod.is_active(cid, sender)
+                or fixed_group_command(text)
+                or _accepts_pending_reply(evt, text)):
+            continue
+        ok, question = fast_path_ok(evt)
+        if not ok:
+            # 非 @ 消息只有在活跃会话追问/固定命令等门禁放行时才处理；
+            # 未放行的不标记 messageId，留给事件流按正常链路处理。
             continue
         if not mark_message_seen(mid):
             continue
-        ok, question = fast_path_ok(evt)
-        if not ok or not question:
+        if not question:
             continue
         if not mark_content_seen(cid, sender, question):
             continue

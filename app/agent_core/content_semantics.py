@@ -51,6 +51,12 @@ _MERGE_CMD_RE = re.compile(
     r"(?P<target>[A-Za-z0-9][A-Za-z0-9._/\-]*)"
     r"\s*(?:分支)?\s*(?:的\s*(?:合并请求|mr|MR))?\s*[!！。.]?\s*$", re.I)
 _QUESTION_RE = re.compile(r"([?？]|吗|谁|什么|怎么|多少|几|是否)")
+# 结束会话固定命令：整句纯指令才命中，避免「帮我结束会话并总结」被当成命令。
+_END_SESSION_CMD_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
+    r"(?:结束|关闭|退出)\s*(?:当前|本次|这个)?\s*(?:会话|对话)"
+    r"\s*[!！。.]?\s*$")
+_END_SESSION_CMD = "结束会话"
 
 
 @dataclass(frozen=True)
@@ -107,6 +113,8 @@ def _detect_command(ask: str, raw_intent: str = "") -> str:
     # 打卡：固定命令，只回打卡入口链接，不在服务端代替考勤。
     if _CLOCK_CMD_RE.match(ask):
         return "attendance:clock"
+    if _END_SESSION_CMD_RE.match(ask):
+        return "session:end"
     # 构建：先信模型的结构化意图，模型只给 general/action 时才做语义兜底。
     if str(raw_intent or "") in _BUILD_INTENTS:
         return "build"
@@ -127,6 +135,8 @@ def fixed_group_command(text: str) -> str:
     ask = _ask_text(clean)
     if _CLOCK_CMD_RE.match(ask):
         return ask
+    if _END_SESSION_CMD_RE.match(ask):
+        return _END_SESSION_CMD
     return ""
 
 

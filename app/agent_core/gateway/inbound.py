@@ -23,6 +23,9 @@ class InboundGateway:
         fixed_command: Callable[[str], str] | None = None,
         accepts_reply: Callable[[dict, str], bool] | None = None,
         is_bot_evt: Callable[[dict], bool] | None = None,
+        session_activate: Callable[[dict], object] | None = None,
+        session_followup: Callable[[dict], bool] | None = None,
+        mentions_others_only: Callable[[str], bool] | None = None,
     ):
         self.group_ids = group_ids or []
         self.robot_name = robot_name
@@ -41,6 +44,12 @@ class InboundGateway:
         # 机器人发送者判定（群成员 bots 分桶 + 稳定 ID，昵称改名也拦得住）。
         # 配置名单 skip_senders 只是兜底；同行过滤的权威判定在这里统一做。
         self.is_bot_evt = is_bot_evt
+        # 会话式触发（唯一裁决在 conversation_session）：正文 @ 机器人才开启/续期会话，
+        # 活跃会话内同一用户在同一群追问免 @。这里只调用回调，不重复解释状态。
+        self.session_activate = session_activate
+        self.session_followup = session_followup
+        # 只 @ 别人（没有任何 @ 指向本机器人）时不得被活跃会话误触发。
+        self.mentions_others_only = mentions_others_only
 
     def is_group_allowed(self, cid: str) -> bool:
         if self.bound_group is None:
@@ -79,10 +88,17 @@ class InboundGateway:
         question = self.extract_question(content)
         if question is None:
             # 固定命令（如「打卡」）不需要 @ 机器人：它是无副作用的只读指令，
-            # 整句纯指令才命中，避免把群里的普通发言都惊动起来。
+            # 整句纯指令才命中，避免把群里的普通发言都惊动起来。固定命令优先于
+            # 活跃会话追问（不把命令标成 followup，也不因会话而改变处置）。
             fixed = self.fixed_command(content) if self.fixed_command else ""
             if fixed:
                 return True, fixed
+            if self.mentions_others_only is not None and self.mentions_others_only(content):
+                return False, None
+            # 活跃会话内同一用户同群追问：免 @，但必须在该用户自己的活跃会话里。
+            if self.session_followup is not None and self.session_followup(evt):
+                evt["_session_trigger"] = "followup"
+                return True, self.quoted_question(self.clean_text(content), evt)
             if not (self.proxy_chat and (self.group_ids or self.bound_group)):
                 return False, None
             cleaned = self.clean_text(content)
@@ -95,5 +111,8 @@ class InboundGateway:
             if self.is_redpacket_msg(evt):
                 return False, None
             return True, self.quoted_question(cleaned, evt)
-        # 正文确实 @ 了机器人：把引用上下文拼到问题前，供理解「上面那条/这些」
+        # 正文确实 @ 了机器人：开启/续期会话，并把引用上下文拼到问题前。
+        if self.session_activate is not None:
+            self.session_activate(evt)
+            evt["_session_trigger"] = "mention"
         return True, self.quoted_question(question, evt)

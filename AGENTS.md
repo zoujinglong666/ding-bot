@@ -153,6 +153,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 子问题合法性（唯一归属点） | `app/agent_core/intent_contract.py`：`invents_filter`（子问题凭空多出原文没有的强筛选词 → 编造）/ `quotes_only`（子问题只出现在引用块里 → 不是本轮诉求）。multi_task 升级与覆盖缺口读的是同一份校验后清单，意图层不得再自带副本 |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
 | 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）/ `SLOT_TIME_WORDS`（宿槽归一抽 slots.time 用的措辞词表）/ `TIME_WORDS` + `match_word`（内容语义层观测字段 time_ref）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
+| 会话式触发（唯一归属点） | `app/agent_core/conversation_session.py`：`(chat_id, sender)` 维度的活跃会话持久化在 `StateDict("conversation_session")`（默认空闲 `CONVERSATION_SESSION_TTL=600s`）；首次 @ 由网关注入 `session_activate` 回调开启/续期，活跃会话内同人同群免 @ 由 `session_followup` 放行；只 @ 别人先由 `mentions_others_only` 排除；固定命令「结束会话」在 `content_semantics`（`session:end`）与意图受控槽位 `session_control=end` 汇聚到 `end()`；上下文按会话隔离（`_recent_context`/`build_messages`/`record_history`），挂起澄清按提问者隔离；`SESSION_TRIGGER_ENABLED=0` 可回退旧行为 |
 | 词表/正则的归属口径 | 协议与格式解析（表单、固定命令、字段行）**必须留**；领域受控词表**允许存在但要有唯一定义处**；规则层拍板语义的（猜题型/枚举性别/范围词/泛词）**属遗留，要迁到模型**——清单见 §6「待清理」 |
 | 词表唯一出处 | `app/agent_core/common/words.py`：泛词（`GENERIC_STOPWORDS`/`ORGANIZATION_WORDS`/`NAME_STOPWORDS`）、人名排除（`PERSON_GENERIC_WORDS`/`PRONOUN_WORDS`/`BAD_NAME_CHARS`）、角色与高管判据（`ROLE_WORD_PATTERN`/`EXECUTIVE_*`/`BOSS_ALIAS_PATTERN`/`MID_LEVEL_TITLE_WORDS`）、高管口径词表（`EXEC_TITLE_INCLUDE`/`EXEC_TITLE_EXCLUDE`/`EXEC_SEARCH_TITLES`）、规则降级路径受控词表（`GENDER_WORDS`/`ASK_COUNT_WORDS`/`ASK_LIST_WORDS`/`ORG_SCOPE_WORDS`）。**只放词，不放编译好的正则**；调用方自行 `re.compile`。`LEADER_TITLE_PATTERN`/`ASSISTANT_TITLE_PATTERN` 已删除（一把手/副职问法迁到语义示例） |
 | 字段断言行解析（唯一实现） | `app/agent_core/common/text.py::iter_claims`（+`DEFAULT_CLAIM_FIELDS`/`MEMORY_CLAIM_FIELDS`/`CLAIM_VALUE_STOP`）：「字段名: 值」抽断言，记忆门禁与证据门禁共用，差异由参数表达 |
@@ -626,6 +627,32 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           · 黄金 `run_verified.py::org_chart_not_implementation_probe` +
             `tests/test_real_intelligence.py::test_org_architecture_not_implementation_probe`；
             坑 41 见 `docs/PITFALLS.md`。
+  已收敛（2026-12-25）：会话式触发（首次 @ 开启会话，活跃会话内同发送人同群免 @ 续聊）
+          · 唯一归属 `app/agent_core/conversation_session.py`：`activate`/`followup`/`get_active`/
+            `end`/`record_turn`/`render_context`/`is_end_intent`/`clear_all`；状态
+            `StateDict("conversation_session")`（键 `chat_id|sender`，重启/多 worker 共享）；
+            默认空闲 600s 自动结束并触发 `session.ended`（`end=timeout`），已过期会话不可免 @，
+            需重新 @ 开启全新会话（不继承旧 turns）；
+          · 网关门禁（`InboundGateway.fast_path_ok`）只调用注入回调：固定命令 > 只 @ 别人排除 >
+            活跃会话追问 > 旧 proxy_chat；真正 @（含 `[媒体]` 空问题）才 `session_activate` 并写
+            `evt["_session_trigger"]="mention"`，追问写 `"followup"`；`_handle_group_stream_event`
+            仅真正 @ 才 `bind_group`，`_process_catchup_messages` 补投允许活跃会话追问/固定命令/
+            待确认应答，普通群聊仍忽略且不标 messageId；
+          · 固定命令「结束会话」（`content_semantics`，`session:end`，整句纯指令才命中）与意图
+            受控槽位 `slots.session_control=end` 同一落点：`_end_conversation_session` 清该用户
+            挂起写操作/挂起澄清并 `end()`；`_stage_intent` 返回 `SESSION-END` 明确回执；
+            槽位归一在 `agent_intent._normalize_intent_result`（只接受 `end`，脏值丢弃）；
+          · 上下文隔离：`record_history` 仅向活跃会话 `record_turn`（无会话不新建）；
+            `_recent_context`/`build_messages` 优先会话上下文（本人多轮问答 + 会话期间群内他人
+            消息，按上限裁剪），活跃会话期间不回落旧 `histories`（新会话不注入旧会话上下文）；
+            挂起澄清按提问者隔离（同群第二人挂起用 `chat_id\0asker` 键），其他用户明确触发不被
+            别人的挂起吞掉；`pending_action.clear_for` 会话结束时只清本人挂起；
+          · 观测：`session.active`（trigger=mention/followup）/ `session.ended`（end=manual/timeout）
+            写 journal；`request_traces` 新增 `session_active`/`session_trigger`/`session_end`
+            （旧库启动自动 ALTER 迁移），`turn.started/completed` 同步字段；
+            `SESSION_TRIGGER_ENABLED=0` 关闭会话触发回调回退旧行为；
+          · 回放 `replay.runner._reset_runtime_state` 清理会话状态；黄金
+            `tests/test_session_trigger_feature.py`；验证：隐藏会话触发/会话生命周期用例全绿。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

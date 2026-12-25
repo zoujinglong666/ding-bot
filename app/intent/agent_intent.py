@@ -668,7 +668,7 @@ _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
              "action", "branch", "source", "gender", "casual_mode", "content_need",
-             "member_kind", "start", "end", "workdays", "message")
+             "member_kind", "start", "end", "workdays", "message", "session_control")
 
 # 槽位默认截断到 40 字；正文类槽位允许更长，避免「说一句话」被截半句。
 _SLOT_LIMITS = {"message": 200}
@@ -1096,6 +1096,12 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         slots["casual_mode"] = _cm
     else:
         slots.pop("casual_mode", None)
+    # 会话控制槽位（结束当前会话）是受控枚举：只认 end，脏值丢弃。
+    _sc = str(slots.get("session_control") or "").strip().lower()
+    if _sc == "end":
+        slots["session_control"] = "end"
+    else:
+        slots.pop("session_control", None)
     # 群聊取证模式必须落在受控枚举内；模型没给时由语义兜底，不猜词表。
     _cn = str(slots.get("content_need") or "").strip().lower()
     if _cn in {"count", "transcript", "summary", "creative", "none"}:

@@ -107,6 +107,43 @@ def recent_console_message(sender: str, group_suffix: str, before_ts,
     return ""
 
 
+def chat_messages_since(chat_id: str, since_iso: str, *, limit: int = 12,
+                        exclude_sender: str = "") -> list[dict]:
+    """读取某群在 since 之后的其他成员消息（会话上下文/群聊取证共用）。
+
+    先 flush 保证刚入队的消息可见；按 conversation_id 或 conv_suffix 匹配群，
+    取最近 limit 条后按时间升序返回。
+    """
+    cid = str(chat_id or "").strip()
+    if not cid or not DB_PATH.exists():
+        return []
+    with contextlib.suppress(Exception):
+        flush()
+    suffix = cid[-8:]
+    sql = [
+        "select sender, sender_id, content, ts, message_id from chat_messages",
+        "where (conversation_id = ? or conv_suffix = ?) and ts >= ? and content <> ''",
+    ]
+    params: list = [cid, suffix, str(since_iso or "")]
+    if exclude_sender:
+        sql.append("and sender <> ?")
+        params.append(str(exclude_sender))
+    sql.append("order by ts desc, id desc limit ?")
+    params.append(max(1, int(limit or 1)))
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        rows = conn.execute(" ".join(sql), params).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return []
+    rows.reverse()
+    return [
+        {"sender": sender, "sender_id": sender_id, "content": content,
+         "ts": ts, "message_id": message_id}
+        for sender, sender_id, content, ts, message_id in rows
+    ]
+
+
 def recent_chat_message(message_id: str, sender: str, group_suffix: str, before_ts,
                         window_sec: int = 300) -> str:
     """撤回取原话的唯一入口：chat_messages 结构化表优先，console 文本解析兜底。
@@ -183,6 +220,9 @@ CREATE TABLE IF NOT EXISTS request_traces (
     tool_failures INTEGER NOT NULL DEFAULT 0,
     write_denied INTEGER NOT NULL DEFAULT 0,
     rate_limited INTEGER NOT NULL DEFAULT 0,
+    session_active INTEGER NOT NULL DEFAULT 0,
+    session_trigger TEXT NOT NULL DEFAULT '',
+    session_end TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_trace_trace_id ON request_traces(trace_id);
@@ -228,6 +268,14 @@ def _connect() -> sqlite3.Connection:
     if not _INITIALIZED:
         with _LOCK:
             conn.executescript(_SCHEMA)
+            # 旧库增量迁移：会话触发观测字段（session_active/session_trigger/session_end）
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(request_traces)")}
+            for name, ddl in (
+                    ("session_active", "INTEGER NOT NULL DEFAULT 0"),
+                    ("session_trigger", "TEXT NOT NULL DEFAULT ''"),
+                    ("session_end", "TEXT NOT NULL DEFAULT ''")):
+                if name not in cols:
+                    conn.execute(f"ALTER TABLE request_traces ADD COLUMN {name} {ddl}")
             conn.commit()
             _INITIALIZED = True
     return conn
@@ -252,7 +300,8 @@ def _write_trace(conn: sqlite3.Connection, record: dict) -> None:
     conn.execute(
         "INSERT INTO request_traces(trace_id,ts,chat_id,sender,sender_id,question_len,"
         "question_sha,latency_ms,intent,plan_tools,tools,tool_failures,write_denied,"
-        "rate_limited,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "rate_limited,session_active,session_trigger,session_end,error) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (str(record.get("trace_id") or ""), record.get("ts") or _ts(),
          str(record.get("chat_id") or ""), str(record.get("sender") or ""),
          str(record.get("sender_id") or ""), int(record.get("question_len") or 0),
@@ -261,7 +310,11 @@ def _write_trace(conn: sqlite3.Connection, record: dict) -> None:
          json.dumps(record.get("plan_tools") or [], ensure_ascii=False),
          json.dumps(record.get("tools") or [], ensure_ascii=False),
          int(record.get("tool_failures") or 0), int(record.get("write_denied") or 0),
-         int(record.get("rate_limited") or 0), str(record.get("error") or "")),
+         int(record.get("rate_limited") or 0),
+         int(record.get("session_active") or 0),
+         str(record.get("session_trigger") or ""),
+         str(record.get("session_end") or ""),
+         str(record.get("error") or "")),
     )
 
 

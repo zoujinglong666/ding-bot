@@ -116,6 +116,9 @@ def _reset_runtime_state() -> None:
     with contextlib.suppress(Exception):
         from app.integrations.dws_client import clear_dws_cache
         clear_dws_cache()
+    with contextlib.suppress(Exception):
+        from app.agent_core import conversation_session
+        conversation_session.clear_all()
 
 
 def _recorded_sends(cas: Cassette, turn: Entry) -> list[dict]:
