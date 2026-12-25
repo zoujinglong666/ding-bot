@@ -145,7 +145,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 主链编排（**只做**取事件→走阶段→发结果） | `reply_bot.py` `_handle_event_impl`（约 31 行 / ≤5 个 if） |
 | 六阶段裁决（准入/意图/计划/覆盖/发送/降级） | `reply_bot._stage_admission` / `_stage_intent` / `_stage_plan` / `_stage_coverage` / `_stage_compose`；纯裁决见 `app/agent_core/pipeline/`（`decision.py` / `admission.py` / `plan.py` / `degrade.py`），说明见 `docs/PIPELINE.md` |
 | 请求包装/trace | `reply_bot.handle_event` |
-| 快路径门禁 | `app/agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny）；每条快路径的准入条件（槽位/固定命令/问法形态）挂在 `FastPathSpec.guard`，实现见 `app/agent_core/fast_path_guards.py`（**唯一调用点是门禁本身**，handler 不许再自带正则/槽位二次裁决） |
+| 快路径门禁 | `app/agent_core/fast_path.py` `model_allows_fast_path` + `FAST_PATHS` 注册表（不可信来源默认 deny）；每条快路径的准入条件（槽位/固定命令/问法形态）挂在 `FastPathSpec.guard`，实现见 `app/agent_core/fast_path_guards.py`（**唯一调用点是门禁本身**，handler 不许再自带正则/槽位二次裁决；问法形态由 `semantic_labels` 的 `product_link_request`/`top_leader_question`/`pipeline_status_question` 示例语义判定，不再维护问法关键词正则） |
 | 能力注册表（2026-12-22） | `app/agent_core/capabilities.py` `CAPABILITIES`：一个能力 = 工具 + 确定性 route + 可靠性元数据（risk/必填槽位/覆盖/快路径）；`INTENT_ROUTES`/`INTENT_TOOLS`/`FAST_PATHS.intents`/`INTENT_DEFINITIONS`/`ANSWER_COMPLETE_INTENTS` 都是它的派生视图；新增能力只改这一处 |
 | 能力直出验收（2026-12-23） | `evals/capability_cutover_eval.py`：跑「双写 vs 能力直出」两版意图提示词，比较路由结论；判据与结论见 `docs/ARCHITECTURE_REVIEW.md` §7「P2 续切换验收」 |
 | 向量准入（唯一裁决点） | `app/agent_core/intent_admission.py` `check`：route accepted 后、_intent_from_route 前；allow 才跳过 LLM；内容型问题（总结/画像/按发言创作/查原话）一律 defer 给意图模型并参与 route_agreement 校准 |
@@ -154,7 +154,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
 | 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）/ `SLOT_TIME_WORDS`（宿槽归一抽 slots.time 用的措辞词表）/ `TIME_WORDS` + `match_word`（内容语义层观测字段 time_ref）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
 | 词表/正则的归属口径 | 协议与格式解析（表单、固定命令、字段行）**必须留**；领域受控词表**允许存在但要有唯一定义处**；规则层拍板语义的（猜题型/枚举性别/范围词/泛词）**属遗留，要迁到模型**——清单见 §6「待清理」 |
-| 词表唯一出处 | `app/agent_core/common/words.py`：泛词（`GENERIC_STOPWORDS`/`ORGANIZATION_WORDS`/`NAME_STOPWORDS`）、人名排除（`PERSON_GENERIC_WORDS`/`PRONOUN_WORDS`/`BAD_NAME_CHARS`）、角色与高管判据（`ROLE_WORD_PATTERN`/`EXECUTIVE_*`/`LEADER_TITLE_PATTERN`/`ASSISTANT_TITLE_PATTERN`/`BOSS_ALIAS_PATTERN`/`MID_LEVEL_TITLE_WORDS`）、高管口径词表（`EXEC_TITLE_INCLUDE`/`EXEC_TITLE_EXCLUDE`/`EXEC_SEARCH_TITLES`）。**只放词，不放编译好的正则**；调用方自行 `re.compile` |
+| 词表唯一出处 | `app/agent_core/common/words.py`：泛词（`GENERIC_STOPWORDS`/`ORGANIZATION_WORDS`/`NAME_STOPWORDS`）、人名排除（`PERSON_GENERIC_WORDS`/`PRONOUN_WORDS`/`BAD_NAME_CHARS`）、角色与高管判据（`ROLE_WORD_PATTERN`/`EXECUTIVE_*`/`BOSS_ALIAS_PATTERN`/`MID_LEVEL_TITLE_WORDS`）、高管口径词表（`EXEC_TITLE_INCLUDE`/`EXEC_TITLE_EXCLUDE`/`EXEC_SEARCH_TITLES`）、规则降级路径受控词表（`GENDER_WORDS`/`ASK_COUNT_WORDS`/`ASK_LIST_WORDS`/`ORG_SCOPE_WORDS`）。**只放词，不放编译好的正则**；调用方自行 `re.compile`。`LEADER_TITLE_PATTERN`/`ASSISTANT_TITLE_PATTERN` 已删除（一把手/副职问法迁到语义示例） |
 | 字段断言行解析（唯一实现） | `app/agent_core/common/text.py::iter_claims`（+`DEFAULT_CLAIM_FIELDS`/`MEMORY_CLAIM_FIELDS`/`CLAIM_VALUE_STOP`）：「字段名: 值」抽断言，记忆门禁与证据门禁共用，差异由参数表达 |
 | 工具参数装配（契约点） | `app/agent_core/tools/registry.py` `ToolRegistry.fill_slot_params`：契约里 `params.<name>.slot` 声明「这个参数来自哪个意图槽位」，调用方没给就补上（用户语义不能因参数名对不上被静默丢弃） |
 | DWS 读缓存（唯一归属） | `app/integrations/dws_client.py` `run_dws`/`run_dws_json`：只读白名单 `_DWS_READ_COMMANDS` 才缓存（未知/写命令/`--yes`/`--dry-run`/`stdin_text` 一律直通），失败不缓存，写命令按族失效 `_DWS_WRITE_INVALIDATES` + 族代数 `_DWS_FAMILY_GEN`，并发同 key 单飞 `_DWS_INFLIGHT`；`clear_dws_cache()` 供回放/测试隔离 |
@@ -421,7 +421,10 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              逐项列人数，`maybe_answer_dept_members` 歧义分支直接答人数；
              只问人数走 `get-info.memberCount` 快路径（不再递归拉全量成员，避免超时）；
            · 工具失败原因唯一归属点：`tool_evidence.classify_tool_failure` 输出
-             kind/reason/suggestion；`_run_tool_impl` 把 args/failure_kind/error/suggestion/
+             kind/reason/suggestion（2026-12-25 起所有失败前缀统一登记在 `_FAILURE_RULES`，
+             `tool_result_ok`/`_evidence_ok`/`_tool_failed`/`ToolResult.from_legacy`
+             都读同一张表，不再有 `_EVIDENCE_BAD_PREFIX`/`tool_result._FAILURE_PREFIXES` 副本）；
+             `_run_tool_impl` 把 args/failure_kind/error/suggestion/
              budget_limited/timeout_s/result_preview 写入 journal；ReAct 与 `_run_plan`
              失败 observation 带原因与建议，剩余时间耗尽时答复逐条列出失败工具与建议；
              `MULTI_TASK_SUBTASK_BUDGET_SECONDS` 75→150（避免第二次慢工具只剩 21 秒被截断）；
@@ -572,32 +575,30 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
             「是不是构建问题」由模型拍板（实测构建域问题 11/11 全给 build 意图，
             定义型问题一律 general/knowledge；general/action = 模型没认出来 → 不许抢答；
             build 能力补登记日志/状态两条快路径——原先模型真实意图不可达），
-            「日志 vs 状态」由受控问法形态判（ENV_STATUS_RE / PIPELINE_STATUS_RE），
+            「日志 vs 状态」由受控问法形态判（semantic_labels: pipeline_status_question），
             构建域内的召回仍由示例相似度负责（tests/test_real_intelligence.py：
             日志问法不许用词表枚举，那是假智能）。
           · 每条 guard 的判据来源登记在 `fast_path_guards.GUARD_JUDGMENT_SOURCE`。
           黄金用例 fast_path_guard_ownership（登记完整 + 两处越权不复现 +
           日志/状态分别命中）；P3 等价性用例的冻结快照按上述有意偏离更新并注明理由。
-          仍待清理：
-          · query_fragments._ASK_LIST_RE/_ASK_COUNT_RE（按措辞猜题型 → 模型 answer_shape）、
-            _GENDER_RE（性别 → 模型 slots.gender）、_ORG_NOISE_RE（范围/泛词剔除 →
-            模型 scope/target_name）：这三处**已确认只在降级路径生效**
-            （规则初判 classify_intent / 向量路由补槽 / 多任务子意图兜底 / 提示词素材），
-            模型路径的 answer_shape/gender/role 一律以模型为准（intent_layer 的
-            repaired_slots 只带 subtasks，不改这三个槽位）。
-            因此不能直接删：模型失败/超时时它们是唯一兜底，删了「有几个人」这类问题
-            在降级路径上会直接失答。真正的迁移动作是「模型 answer_shape/slots.gender
-            在降级路径也可用」之后，再删规则口径。
-          · content_semantics 的角色语义（_ROLE_RE 的**词表**已归一，但「这是不是角色问句」
-            仍由工程侧拍板 → 归模型 slots.role）。
-          · fast_path_guards 的问法形态判据（guard_product_link / guard_top_leader /
-            guard_pipeline_status）：2026-12-23 逐条审计 + 活体测量后确认——
-            9 条 guard 里 4 条本来就只读模型槽位、1 条是固定命令、3 条是问法形态、
-            1 条是降级近似；模型**分不出**「构建日志 vs 构建状态」（slots.action 两类
-            都是 query），示例相似度也分不出（状态问法 0.69~0.86 / 日志问法 0.65~0.98
-            重叠），所以这三条按「模型给上下文、问法形态给区分」保留，不迁模型。
-            登记在 `fast_path_guards.GUARD_JUDGMENT_SOURCE`（每条 guard 必须写明判据
-            来源，取值只有 model_slot / fixed_command / question_form / degraded_approx）。
+  已收敛（2026-12-25）：规则层拍板语义的遗留全部收敛/迁出模型路径
+          · `query_fragments` 的性别/询问形态/范围词：词表唯一登记到
+            `common/words.py`（`GENDER_WORDS` / `ASK_COUNT_WORDS` / `ASK_LIST_WORDS` /
+            `ORG_SCOPE_WORDS`），query_fragments 只做降级兜底；模型 prompt 不再注入规则片段
+            （`format_for_llm` 删除），`_normalize_intent_result` 不再用规则片段回填
+            role/gender/answer_shape；模型槽位是唯一语义来源；
+          · `content_semantics` 角色语义：删除 `_ROLE_RE`，`target` 只读模型 slots
+            （`_slot_target`），无模型决策时只保留领导/档案等结构目标；
+          · `fast_path_guards` 问法形态：删除 product_link/top_leader/pipeline_status 的
+            关键词正则，迁移到 `semantic_labels` 示例语义（`product_link_request` /
+            `top_leader_question` / `pipeline_status_question`）；product_link 不可信来源
+            策略改为 allow+guard（guard 语义拒绝定义/实现/寒暄）；`JENKINS_BUILD_URL_RE`
+            仅作 URL 协议解析保留；`GUARD_JUDGMENT_SOURCE` 仍登记 question_form（语义判定）；
+          · 工具失败判定：`tool_evidence._FAILURE_RULES` 单表登记「前缀→kind→建议」，
+            `_FAILURE_PREFIXES`/`tool_result_ok`/`_evidence_ok`/`ToolResult.from_legacy`
+            全部读同一份；删除 `tool_result._FAILURE_PREFIXES` 与 `_EVIDENCE_BAD_PREFIX`；
+          · 黄金：`fast_path_guard_ownership` / `rule_layer_is_fallback_only` 沿用，
+            `tests/test_query_fragments.py` 改为验证「模型路径不吃规则片段」。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

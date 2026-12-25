@@ -14,7 +14,7 @@ from app.intent.agent_intent import (
     _ask_text, classify_intent,
 )
 from app.agent_core.semantic_labels import classify
-from app.agent_core.common.words import EXECUTIVE_CLASS_PATTERN, ROLE_WORD_PATTERN
+from app.agent_core.common.words import EXECUTIVE_CLASS_PATTERN
 from app.agent_core import time_range
 from .intent_layer import IntentDecision, resolve_intent_decision
 
@@ -35,7 +35,6 @@ _PROXY_CMD_RE = re.compile(
 # 时间措辞与角色词的词表都在 app.agent_core.common.words / app.agent_core.time_range
 # 一处维护（2026-12-23 收敛）：这里不再自带第二份时间词表与角色词表。
 _TITLE_CLASS_RE = re.compile(EXECUTIVE_CLASS_PATTERN)
-_ROLE_RE = re.compile(ROLE_WORD_PATTERN, re.I)
 # 触发构建的意图由模型给定；模型缺失时才按示例语义兜底，不再枚举
 # 「构建|打包|发布|jenkins|流水线」——「发布会」这类同词不同义会被误判。
 _BUILD_INTENTS = frozenset({
@@ -136,7 +135,20 @@ def fixed_group_command(text: str) -> str:
     return ""
 
 
+def _slot_target(intent_decision: dict | None) -> str:
+    """角色/目标只信模型 slots（schema 结构化字段），工程侧不再按词表猜角色。"""
+    if not isinstance(intent_decision, dict):
+        return ""
+    slots = intent_decision.get("slots") if isinstance(intent_decision.get("slots"), dict) else {}
+    for key in ("target", "target_ref", "target_name", "role", "dept", "person"):
+        value = str(slots.get(key) or "").strip()
+        if value:
+            return value[:40]
+    return ""
+
+
 def _detect_target(ask: str) -> str:
+    """无模型决策时的结构目标（仅领导/档案问法）；角色语义一律来自 slots."""
     if SELF_LEADER_RE.search(ask):
         return "self_leader"
     if OTHER_LEADER_RE.search(ask):
@@ -145,8 +157,7 @@ def _detect_target(ask: str) -> str:
         return "leader_class"
     if PROFILE_RE.search(ask):
         return "profile"
-    m = _ROLE_RE.search(ask)
-    return m.group(0) if m else ""
+    return ""
 
 
 def _detect_risks(ask: str) -> tuple[str, ...]:
@@ -187,7 +198,7 @@ def analyze_content(
         scope=decision.scope,
         command=command,
         time_ref=time_ref,
-        target=_detect_target(ask),
+        target=_slot_target(intent_decision) or _detect_target(ask),
         answer_shape=decision.answer_shape,
         action=action,
         risk_flags=_detect_risks(ask),

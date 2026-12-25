@@ -366,6 +366,19 @@ class TestToolFailureHandling(unittest.TestCase):
         self.assertIn("参数引用", calc["suggestion"])
         self.assertEqual(render["kind"], "render")
 
+        # 失败判定只有一个归属：证据门禁 / 缓存 / ToolResult 读同一张 _FAILURE_RULES
+        from app.agent_core.tool_result import ToolResult
+        from app.tools.tool_evidence import tool_result_ok
+        for bad in ("工具执行超时（超过 1 秒未返回，已取消）",
+                    "没有找到「HR」相关的部门", "参数校验失败：缺少 code",
+                    "计算失败：语法错误", "图表生成失败：上传图床失败"):
+            self.assertFalse(tool_result_ok(bad), bad)
+            self.assertFalse(ToolResult.from_legacy("x", bad).ok, bad)
+        for good in ("查到 10 位人员（仅公开字段）：\n- 张三 | 职位: 运营",
+                     "查到「研发中心」含子部门共 5 位成员（仅公开字段）"):
+            self.assertTrue(tool_result_ok(good), good)
+            self.assertTrue(ToolResult.from_legacy("x", good).ok, good)
+
     def test_embedded_plan_reference_is_unresolved(self) -> None:
         """$N 嵌在代码/文本里（如 members = $2）无法解析，必须判未执行而不是带字面量硬跑。"""
         from app.tools.tool_evidence import _has_unresolved, _unresolved_refs

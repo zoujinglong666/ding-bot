@@ -83,83 +83,104 @@ def validate_write_action(name: str, args: dict, ctx: dict) -> dict:
     return {"ok": True, "reason": ""}
 
 
+# 工具失败唯一规则表：顺序有语义（先具体后泛化）。
+# 证据门禁、缓存门禁、ToolResult 适配与 classify_tool_failure 全部读这一张表，
+# 不再在 tool_result / _EVIDENCE_BAD_PREFIX / _tool_failed 各维护一份前缀列表。
+# 工具当前仍返回人类可读文本，因此规则入口是前缀（集中一处）。
+_FAILURE_RULES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    ("timeout", ("工具执行超时",),
+     "可能是接口响应慢或剩余时间预算不足；稍后重试，或缩小查询范围/改用更具体的查询条件"),
+    ("permission", ("只有管理员", "没有权限", "只能查询自己的档案"),
+     "需要管理员操作，或改为查询公开字段"),
+    ("invalid_args", ("未知工具", "参数校验失败", "请提供"),
+     "按工具契约补齐参数后重试"),
+    ("empty", ("没有找到", "未找到", "没有查到", "没有检索到", "未查询到",
+               "查询不到", "暂无数据", "没有相关", "查不到", "无结果",
+               "没有数据", "未检索到"),
+     "确认部门/姓名/关键词是否准确，或用完整路径重试"),
+    ("render", ("图表生成失败",),
+     "检查数据格式是否为合法树形/流程/数值结构，或稍后重试图床上传"),
+    ("code_error", ("计算失败",),
+     "检查代码语法与参数引用（如 $N 引用需作为完整参数值且前序步骤成功），简化代码后重试"),
+    ("upstream", ("工具执行", "查询失败", "联系人查询失败",
+                  "MCP 工具调用失败", "外部平台查询失败"),
+     "上游服务暂时不可用或权限配置异常；稍后重试，必要时联系管理员"),
+)
+# 未在分类规则中单独命名的硬失败前缀也属于「不可作证据」，一并登记。
+_EXTRA_FAILURE_PREFIXES = (
+    "工具未返回", "文档读取失败", "文档搜索失败", "纪要读取失败",
+    "会议纪要检索失败", "日程查询失败", "群消息检索失败", "工作表列表读取失败",
+    "表格读取失败", "无法获取", "请提供审批", "私聊发送失败", "日程创建失败",
+    "群消息发送失败", "消息读取失败", "待办创建失败", "审批查询失败",
+    "审批详情读取失败", "审批处理失败", "请假发起失败", "发起请假还差",
+    "未执行", "触发失败", "触发 Jenkins 异常", "还没有配置 Jenkins",
+    "记忆写入失败", "长期记忆检索失败",
+)
+_FAILURE_PREFIXES = tuple(dict.fromkeys(
+    [p for _, prefixes, _ in _FAILURE_RULES for p in prefixes]
+    + list(_EXTRA_FAILURE_PREFIXES)
+))
+
+
+def _is_failure_text(text: str) -> bool:
+    return str(text or "").startswith(_FAILURE_PREFIXES)
+
+
 def _tool_failed(obs: str) -> bool:
-    """工具结果是否属于失败/超时/异常，失败结果一律不缓存，避免错误被复用"""
-    head = (obs or "")[:40]
-    return head.startswith((
-        "工具执行", "工具未返回", "参数校验失败", "文档读取失败", "文档搜索失败",
-        "纪要读取失败", "会议纪要检索失败", "查询失败", "日程查询失败",
-        "群消息检索失败", "工作表列表读取失败", "表格读取失败", "联系人查询失败",
-        "无法获取", "请提供", "私聊发送失败",
-        "日程创建失败", "群消息发送失败", "消息读取失败", "待办创建失败",
-        "审批查询失败", "审批详情读取失败", "审批处理失败", "请假发起失败",
-        "发起请假还差", "请提供审批",
-        "未执行", "触发失败", "触发 Jenkins 异常", "还没有配置 Jenkins",
-        "记忆写入失败", "长期记忆检索失败", "计算失败",
-        # 外部平台（Agent Reach）失败：子进程缺失/超时/错误码都走同一前缀，
-        # 否则失败结果会被当成证据缓存并让模型编造内容（I3/I4）。
-        "外部平台查询失败",
-        # 外部 MCP 服务失败：连接/超时/调用异常统一前缀，同样不缓存、不当证据
-        "MCP 工具调用失败",
-        # 图表渲染失败：解析/上传失败不冒充已生成图片
-        "图表生成失败",
-    ))
+    """工具结果是否属于失败/超时/异常/空结果（失败结果一律不缓存、不当证据）。"""
+    return _is_failure_text((obs or "")[:40])
+
+
+def tool_result_ok(obs: str) -> bool:
+    """统一判定：这次工具输出能否作为可用结果（非空且不是失败/空结果）。"""
+    text = _strip_guard(str(obs or "")).strip()
+    return bool(text) and not _is_failure_text(text)
 
 
 def classify_tool_failure(obs: str) -> dict:
     """把一次失败的工具结果归一成「为什么失败 + 下一步怎么办」，供日志与答复复用。
 
-    唯一归属点：面板、最终答复、自动重试/修复提示都读这一份，不在各处再猜一次。
+    唯一归属点：面板、最终答复、自动重试/修复提示都读这一份；匹配规则只在
+    `_FAILURE_RULES` 登记一次。
     """
     text = _strip_guard(str(obs or "")).strip()
     short = text[:160] or "工具未返回内容"
-    if text.startswith("工具执行超时") or "超时" in text[:30]:
-        m = re.search(r"超过\s*([\d.]+)\s*[s秒]", text) or re.search(r">([\d.]+)s", text)
-        dur = f"{float(m.group(1)):.2f} 秒" if m else "预算时间"
-        return {
-            "kind": "timeout",
-            "reason": f"工具调用超时：接口在 {dur}内没有返回结果，已被取消",
-            "suggestion": "可能是接口响应慢或剩余时间预算不足；稍后重试，或缩小查询范围/改用更具体的查询条件",
-        }
-    if text.startswith(("只有管理员", "没有权限", "只能查询自己的档案")):
-        return {
-            "kind": "permission",
-            "reason": "当前成员没有该工具的调用权限",
-            "suggestion": "需要管理员操作，或改为查询公开字段",
-        }
-    if text.startswith(("未知工具", "参数校验失败", "请提供")):
-        return {
-            "kind": "invalid_args",
-            "reason": f"调用参数不完整或不合法：{short}",
-            "suggestion": "按工具契约补齐参数后重试",
-        }
-    if text.startswith(("没有找到", "未找到", "没有查到", "没有检索到", "未查询到",
-                        "查询不到", "暂无数据", "没有相关", "查不到", "无结果",
-                        "没有数据", "未检索到")):
-        return {
-            "kind": "empty",
-            "reason": f"没有查询到匹配结果：{short}",
-            "suggestion": "确认部门/姓名/关键词是否准确，或用完整路径重试",
-        }
-    if text.startswith("图表生成失败"):
-        return {
-            "kind": "render",
-            "reason": f"图表渲染或图片上传失败：{short}",
-            "suggestion": "检查数据格式是否为合法树形/流程/数值结构，或稍后重试图床上传",
-        }
-    if text.startswith("计算失败"):
-        return {
-            "kind": "code_error",
-            "reason": f"计算代码无法执行：{short}",
-            "suggestion": "检查代码语法与参数引用（如 $N 引用需作为完整参数值且前序步骤成功），简化代码后重试",
-        }
-    if text.startswith(("工具执行", "查询失败", "联系人查询失败", "MCP 工具调用失败",
-                        "外部平台查询失败")) or "失败：" in text[:30]:
-        return {
-            "kind": "upstream",
-            "reason": f"上游接口或工具执行异常：{short}",
-            "suggestion": "上游服务暂时不可用或权限配置异常；稍后重试，必要时联系管理员",
-        }
+    for kind, prefixes, suggestion in _FAILURE_RULES:
+        matched = text.startswith(prefixes)
+        if not matched and kind == "timeout":
+            matched = "超时" in text[:30]
+        if not matched and kind == "upstream":
+            matched = "失败：" in text[:30]
+        if not matched:
+            continue
+        if kind == "timeout":
+            m = re.search(r"超过\s*([\d.]+)\s*[s秒]", text) or re.search(r">([\d.]+)s", text)
+            dur = f"{float(m.group(1)):.2f} 秒" if m else "预算时间"
+            return {"kind": kind,
+                    "reason": f"工具调用超时：接口在 {dur}内没有返回结果，已被取消",
+                    "suggestion": suggestion}
+        if kind == "permission":
+            return {"kind": kind, "reason": "当前成员没有该工具的调用权限",
+                    "suggestion": suggestion}
+        if kind == "invalid_args":
+            return {"kind": kind,
+                    "reason": f"调用参数不完整或不合法：{short}",
+                    "suggestion": suggestion}
+        if kind == "empty":
+            return {"kind": kind,
+                    "reason": f"没有查询到匹配结果：{short}",
+                    "suggestion": suggestion}
+        if kind == "render":
+            return {"kind": kind,
+                    "reason": f"图表渲染或图片上传失败：{short}",
+                    "suggestion": suggestion}
+        if kind == "code_error":
+            return {"kind": kind,
+                    "reason": f"计算代码无法执行：{short}",
+                    "suggestion": suggestion}
+        return {"kind": kind,
+                "reason": f"上游接口或工具执行异常：{short}",
+                "suggestion": suggestion}
     return {
         "kind": "failed",
         "reason": f"工具返回不可用结果：{short}",
@@ -332,16 +353,6 @@ def _render_structured_obs(s: dict) -> str:
     return "\n".join(lines)
 
 
-_EVIDENCE_BAD_PREFIX = (
-    "未知工具", "参数校验失败", "工具执行", "工具未返回", "只有管理员",
-    "只能查询自己的档案", "没有权限", "无法获取", "请提供", "没有找到", "未找到",
-    # 「没有查到/没有检索到」同样是空结果：此前会被判为可作证据，
-    # 模型随后基于空结果编造答案，且该空结果会被缓存 60s 复用。
-    "没有查到", "没有检索到", "未查询到", "查询不到", "暂无数据", "没有相关",
-    "查不到", "无结果", "没有数据", "未检索到", "图表生成失败",
-)
-
-
 def _strip_guard(text: str) -> str:
     """去掉工具结果的注入防护前缀，便于做证据比对"""
     t = (text or "").strip()
@@ -351,11 +362,8 @@ def _strip_guard(text: str) -> str:
 
 
 def _evidence_ok(obs: str) -> bool:
-    """该工具结果能否作为事实证据：失败/超时/拒绝/未知工具/未找到都不算"""
-    t = _strip_guard(obs)
-    if not t or _tool_failed(t):
-        return False
-    return not t.startswith(_EVIDENCE_BAD_PREFIX)
+    """该工具结果能否作为事实证据：统一走 tool_result_ok（唯一失败判定）。"""
+    return tool_result_ok(obs)
 
 
 # 可被后续步骤引用的值上限：太长的整段落（如「部门」里混着主管描述）不是参数，

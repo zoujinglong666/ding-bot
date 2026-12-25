@@ -2517,6 +2517,41 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 39：规则层拍板语义的四处遗留仍在打补丁（2026-12-25 收敛）
+
+### 遗留现象
+
+- `query_fragments` 用 `_GENDER_RE` / `_ASK_LIST_RE` / `_ASK_COUNT_RE` / `_ORG_NOISE_RE`
+  猜性别、题型、范围词，且片段还被注入意图 prompt、回填到模型结果；
+- `content_semantics` 用 `_ROLE_RE` 从词表猜「这是不是角色问句」；
+- `fast_path_guards` 的 product_link / top_leader / pipeline_status 用问法关键词正则拍板；
+- 工具失败判定在 `tool_evidence._tool_failed` / `_EVIDENCE_BAD_PREFIX` /
+  `classify_tool_failure` / `tool_result._FAILURE_PREFIXES` 各有一份前缀列表。
+
+### 收敛方式（不再新增关键词补丁）
+
+- **query_fragments**：`_GENDER_RE`/`_ASK_*_RE`/`_ORG_NOISE_RE` 的词表唯一登记到
+  `common/words.py`（`GENDER_WORDS`/`ASK_COUNT_WORDS`/`ASK_LIST_WORDS`/`ORG_SCOPE_WORDS`），
+  仅降级路径（规则初判/向量补槽）使用；模型 prompt 不再注入规则片段（删 `format_for_llm`），
+  `_normalize_intent_result` 不再用规则片段回填 `role/gender/answer_shape`。
+- **content_semantics**：删除 `_ROLE_RE`；`target` 读模型 slots（`_slot_target`），
+  无模型决策时只保留领导/档案结构目标（`SELF_LEADER_RE`/`PROFILE_RE` 等）。
+- **fast_path_guards**：删除 `PRODUCT_LINK_TOPIC_RE`/`LINK_REQUEST_RE`/`TOP_LEADER_Q_RE`/
+  `_TOP_LEADER_ASSIST_RE`/`_TOP_LEADER_WHO_RE`/`ENV_STATUS_RE`/`PIPELINE_STATUS_RE`；
+  问法形态迁到 `semantic_labels` 示例语义（`product_link_request`/`top_leader_question`/
+  `pipeline_status_question`）；product_link 不可信来源改为 `allow` + guard 语义拒绝定义/寒暄；
+  `JENKINS_BUILD_URL_RE` 仅保留 URL 协议解析；`common/words.py` 删除不再使用的
+  `LEADER_TITLE_PATTERN`/`ASSISTANT_TITLE_PATTERN`。
+- **工具失败判定**：`tool_evidence._FAILURE_RULES` 单表登记（有序：timeout→permission→
+  invalid_args→empty→render→code_error→upstream→failed），`_FAILURE_PREFIXES` 由其派生；
+  `_tool_failed`/`tool_result_ok`/`_evidence_ok`/`classify_tool_failure`/`ToolResult.from_legacy`
+  全部读同一张表，删除两处旧前缀表副本。
+- 黄金：`fast_path_guard_ownership`、`rule_layer_is_fallback_only`、
+  `tests/test_query_fragments.py::TestModelPathIgnoresRuleFragments`、
+  `tests/test_self_repair.py` + `run_verified.py` 全量 260 用例。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

@@ -23,15 +23,18 @@ from dataclasses import dataclass, field
 
 from app.agent_core.planning.plan import self_dept_span
 from app.agent_core import time_range
+from app.agent_core.common.words import (
+    ASK_COUNT_WORDS, ASK_LIST_WORDS, GENDER_WORDS, ORG_SCOPE_WORDS,
+)
 
-# 岗位不再维护词表：先由模型 slots.role 给出；规则层兜底只在
-# 「部门/性别/询问形态」都挖掉后，把剩余的名词片段作为岗位候选。
-# 这样新增岗位（新工种、英文岗位、口语简称）不需要改代码。
+# ── 以下片段规则只服务规则降级路径（模型失败/超时或向量入口的兜底）──
+# 正常模型路径的 answer_shape / gender / role 一律以模型 slots 为准：
+# 模型 prompt 不再注入片段，模型结果的槽位合并也不再用这些规则口径。
+# 词表统一登记在 app.agent_core.common.words（唯一词表出处）。
 _ROLE_RESIDUE_RE = re.compile(
     r"[A-Za-z\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5/·]{1,19}")
-# 组织/范围词不是岗位名；去掉后剩下的才是岗位片段。
 _ORG_NOISE_RE = re.compile(
-    r"(?:全?公司|集团|全集团|全企业|总部|咱们|我们|本人|全员|全部|所有|当前|本群|群里)")
+    r"(?:" + "|".join(re.escape(w) for w in ORG_SCOPE_WORDS) + r")")
 # 组织后缀（部/部门/中心/组/科/室）：判断「这是不是一个组织名」的唯一出处。
 # 宿槽归一（这里）与岗位短语校验（agent_intent._valid_role_phrase）都读这一份，
 # 不再各自维护一份同内容的后缀表（2026-12-23 收敛）。
@@ -42,12 +45,12 @@ _NAMED_DEPT_RE = re.compile(
     r"([\u4e00-\u9fa5A-Za-z0-9·（）()\-_/]{2,40}?(?:部|部门|中心|组|科|室))")
 _DEPT_BARE = {"部", "部门", "中心", "组", "科", "室", "部门组"}
 
-_GENDER_RE = re.compile(r"(?<!子)(女|男)(?!装|孩|朋友)")
+_GENDER_RE = re.compile(
+    r"(?<!子)(" + "|".join(re.escape(w) for w in GENDER_WORDS) + r")(?!装|孩|朋友)")
 _ASK_LIST_RE = re.compile(
-    r"(都有谁|分别是谁|分别有谁|有谁|有哪些人|哪些人|(?:哪|那)几个|(?:哪|那)几位|"
-    r"名单|人员列表|都有哪些人)")
+    "(" + "|".join(re.escape(w) for w in ASK_LIST_WORDS) + ")")
 _ASK_COUNT_RE = re.compile(
-    r"(几个|几位|几名|多少位|多少名|多少人|多少个|人数|多少)")
+    "(" + "|".join(re.escape(w) for w in ASK_COUNT_WORDS) + ")")
 _TIME_RE = re.compile(r"(" + "|".join(time_range.SLOT_TIME_WORDS) + r")")
 
 _ASK_BOTH, _ASK_COUNT, _ASK_LIST = "both", "count", "list"
@@ -251,25 +254,4 @@ def merge_into_slots(slots: dict, frags: QueryFragments, intent: str = "") -> di
     return slots
 
 
-def format_for_llm(frag: dict | QueryFragments) -> str:
-    """渲染成给模型的片段清单（含每个片段对应的槽位，便于逐条映射）。"""
-    data = frag.as_dict() if isinstance(frag, QueryFragments) else (frag or {})
-    lines: list[str] = []
-    dept = data.get("dept") or {}
-    if dept.get("text"):
-        mark = "（代词，需解析成提问者真实部门）" if dept.get("self") else ""
-        lines.append(f"- 部门：{dept['text']}{mark} → slots.dept")
-    if data.get("role"):
-        lines.append(f"- 岗位：{data['role']} → slots.role")
-    if data.get("gender"):
-        lines.append(f"- 性别：{data['gender']} → slots.gender")
-    if data.get("ask_shape"):
-        shape = {"count": "只要数量", "list": "要名单", "both": "数量+名单"}[data["ask_shape"]]
-        lines.append(f"- 询问：{data.get('ask_text') or ''}（{shape}）→ slots.answer_shape")
-    if data.get("time"):
-        lines.append(f"- 时间：{data['time']} → slots.time")
-    if not lines:
-        return ""
-    lines.append("映射规则：片段里有的条件必须保留，片段里没有的条件一律不得添加；")
-    lines.append("      例如原文没写「女」，就不得给 gender 填「女」。")
-    return "\n".join(lines)
+

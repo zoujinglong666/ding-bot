@@ -10,11 +10,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-_FAILURE_PREFIXES = (
-    "工具执行", "工具未返回", "参数校验失败", "无法获取", "请提供", "查询失败",
-    "群消息检索失败", "群成员查询失败", "文档搜索失败", "文档读取失败",
-    "联系人查询失败", "没有找到", "未找到",
-)
 _TOTAL_RE = re.compile(r"共\s*(\d+)\s*条")
 _SAMPLED_LINE_RE = re.compile(r"原文：")
 
@@ -35,8 +30,10 @@ class ToolResult:
     def from_legacy(cls, tool: str, text: str,
                     evidence_id: str | None = None) -> ToolResult:
         """把现有工具的文本结果适配成结构化结果，不改工具返回类型。"""
+        from app.tools.tool_evidence import tool_result_ok
+
         raw = str(text or "")
-        ok = not raw.startswith(_FAILURE_PREFIXES)
+        ok = tool_result_ok(raw)
         total_match = _TOTAL_RE.search(raw)
         total = int(total_match.group(1)) if total_match else None
         sampled = len(_SAMPLED_LINE_RE.findall(raw)) or None

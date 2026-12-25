@@ -20,7 +20,6 @@ from typing import Callable
 from app.agent_core.capabilities import fast_path_intents
 from app.agent_core.fast_path_guards import (
     FastPathContext,
-    LINK_REQUEST_RE,
     guard_build,
     guard_group_owner,
     guard_pipeline_log,
@@ -58,10 +57,8 @@ class FastPathSpec:
     guard: Callable[[FastPathContext], bool] | None = None
 
 
-# 产品链接：不可信来源要在原文命中「明确索取」特征才放行
-# （「是什么/是多少」是定义型问题，不是索取链接；放进放行词会让「这个原型图是什么」
-# 被答成产品链接清单）。词表在 fast_path_guards（门禁层的唯一出处）：
-# guard_product_link 与这里的 pattern 共用同一份，不允许各写一份。
+# 产品链接：不可信来源也不直接放行，而是由 guard_product_link 的示例语义
+# 判定「是否在索取/登记链接」——定义/实现类问题（「这个原型图是什么」）会被拒。
 # 红包统计：原文必须提到红包（规则层从不产出 redpacket 意图，不能靠意图名兜底）
 _RED_PACKET_RE = re.compile(r"(红包|red\s*packet)", re.I)
 
@@ -79,7 +76,7 @@ _SPECS: tuple[FastPathSpec, ...] = (
     _spec(
         "product_link",
         frozenset({"external", "org"}),
-        untrusted="pattern", pattern=LINK_REQUEST_RE,
+        untrusted="allow",
         guard=guard_product_link,
     ),
     _spec(

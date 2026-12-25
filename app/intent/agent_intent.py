@@ -472,13 +472,10 @@ def mark_abstain(result: dict, *, model_error: str = "") -> dict:
 def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dict:
     """统一意图层：规则初判 → 关键词片段补全槽位 → 交给处理器。
 
-    规则只负责高置信快路径与片段切分；复合条件（部门×岗位×性别×询问形态）
-    由 query_fragments 切成可映射片段，既能补全规则漏抽的槽位，也会作为
-    显式提示交给意图模型，避免「女运维」被整体当成岗位名。
-
-    这是**降级路径**（模型失败/超时/向量命中时的兜底）：模型路径的槽位以模型
-    为准，本函数的措辞猜测不得覆盖模型给出的 answer_shape / gender / role
-    （边界由黄金用例 rule_layer_is_fallback_only 钉死）。
+    规则只负责高置信快路径；复合条件（部门×岗位×性别×询问形态）在模型失败/
+    超时/向量入口时由 query_fragments 做受控兜底，正常模型路径的 answer_shape/
+    gender/role 一律由模型 slots 给出（prompt 不注入规则片段，合并也不回填这些
+    语义槽位；边界由黄金用例 rule_layer_is_fallback_only 钉死）。
     """
     out = _classify_intent_base(question, sender, sender_id)
     try:
@@ -496,7 +493,6 @@ def classify_intent(question: str, sender: str = "", sender_id: str = "") -> dic
     slots = out.get("slots")
     if isinstance(slots, dict):
         merge_into_slots(slots, frags, intent)
-    out["fragments"] = frags.as_dict()
     return out
 
 
@@ -603,7 +599,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 9 吐槽/调侃/评价某人/开玩笑 → chitchat(banter)，plan 为空，禁止查通讯录；分析性格/画像/人设/根据聊天记录看某人是什么样的人 → chitchat(persona_observation)，plan 指向本群聊天记录；无明确人名先 ask_clarify。
 10 查看我的请假/请假进度/查请假记录 → leave_query；我要请假/明天请病假 → leave_create。
 11 next_action：commit=已确定，ask_clarify=补槽位，probe_data=取证，retrieve_context=取更多上下文，delegate=交子识别器，abort=越权。need_clarify 时只问一个点。
-12 规则层关键词片段逐条映射到 slots.dept/role/gender/answer_shape/time：有就填，没有不添加，允许组合（「我们部门+女+运维+有哪几个」→ dept=我们部门,gender=女,role=运维,answer_shape=list）。
+12 按原文语义填写 slots.dept/role/gender/answer_shape/time：有就填，没有不添加，允许组合（「我们部门的女运维有哪几个」→ dept=我们部门,gender=女,role=运维,answer_shape=list）。
 13 高管 criteria 由代码补全，无需输出。
 14 answer_shape：list/count/yes_no/profile/relationship/advice/text/action；多少/几位→count，列出来/都有谁→list；要求逐人/分别评价或汇总每个成员（每人画风/性格锐评等）→list，问整体氛围/群体观察→text。
 15 sub_questions 覆盖每个独立诉求，answer_type=count|list|link|boolean|text；同一请求的修饰性要求（画质/风格/数量/格式等约束）以及「发到群里/发给我/回复我」这类投递方式并入该诉求，不拆成独立子问题。
@@ -674,6 +670,8 @@ _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
 # 槽位默认截断到 40 字；正文类槽位允许更长，避免「说一句话」被截半句。
 _SLOT_LIMITS = {"message": 200}
 _SLOT_DEFAULT_LIMIT = 40
+# 这些语义槽位只信模型：模型漏填时不再用规则片段回填（规则片段仅降级路径用）。
+_LEGACY_FRAGMENT_SLOTS = frozenset({"role", "gender", "answer_shape"})
 
 
 
@@ -1109,9 +1107,12 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
             slots[_key] = "false"
         else:
             slots.pop(_key, None)
-    # 同一意图下，模型没填的槽位用规则初判补齐
+    # 同一意图下，模型没填的结构槽位可用规则初判补齐；
+    # role/gender/answer_shape 等语义槽位只信模型（规则片段仅降级路径兜底）。
     if intent == fallback["intent"]:
         for k, v in fallback.get("slots", {}).items():
+            if k in _LEGACY_FRAGMENT_SLOTS:
+                continue
             slots.setdefault(k, v)
     # 多任务模型常只给 goal，不给 subtasks；这里从原文补出两个诉求，
     # 让 Plan-and-Solve 分别走确定性路由，而不是被单点规划器吞掉（I2）。

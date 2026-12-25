@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
 
 from app.intent import agent_intent  # noqa: E402
 from app.agent_core.query_fragments import (  # noqa: E402
-    extract_fragments, format_for_llm, merge_into_slots,
+    extract_fragments, merge_into_slots,
 )
 
 
@@ -196,10 +196,10 @@ class TestClassifyMapping:
         assert slots == {}
 
 
-class TestLlmPayloadInjection:
-    """片段必须真的进入模型输入，否则「交给 LLM 理解」只是空话。"""
+class TestModelPathIgnoresRuleFragments:
+    """规则片段只做降级兜底：不注入模型 prompt，也不回填模型漏掉的语义槽位。"""
 
-    def test_fragments_are_sent_to_model(self):
+    def test_prompt_has_no_rule_fragments(self):
         import asyncio
         from unittest.mock import patch
 
@@ -220,21 +220,29 @@ class TestLlmPayloadInjection:
                 "我们部门的女运维有那几个", "张三", "u1", None, "", "c1"))
 
         user = captured.get("user") or ""
-        assert "规则层关键词片段" in user, user[:200]
-        assert "slots.gender" in user
-        assert "运维" in user
+        assert "规则层关键词片段" not in user
+        assert "我们部门的女运维有那几个" in user
 
+    def test_model_missing_semantic_slots_not_backfilled_by_rules(self):
+        from app.intent import agent_intent
 
-class TestLlmPromptSection:
-    """给模型的片段清单必须写明映射目标与「不得增删」。"""
+        obj = {"intent": "role_members", "confidence": 0.9,
+               "slots": {"role": "运维"}}
+        fallback = agent_intent.classify_intent("我们部门的女运维有那几个")
+        out = agent_intent._normalize_intent_result(
+            obj, fallback, "我们部门的女运维有那几个", "")
+        slots = out.get("slots") or {}
+        assert slots.get("role") == "运维"
+        assert "gender" not in slots
+        assert "answer_shape" not in slots
 
-    def test_format_contains_mapping_targets(self):
-        text = format_for_llm(frag_of("我们部门的女运维有那几个"))
-        assert "slots.dept" in text
-        assert "slots.role" in text
-        assert "slots.gender" in text
-        assert "slots.answer_shape" in text
-        assert "不得添加" in text
+    def test_content_semantics_target_reads_model_slots_not_rule_wordlist(self):
+        from app.agent_core.content_semantics import analyze_content
 
-    def test_empty_fragments_render_nothing(self):
-        assert format_for_llm(frag_of("这个方案有什么风险")) == ""
+        decision = {"intent": "role_members",
+                    "slots": {"role": "运维", "gender": "女"}}
+        sem = analyze_content("我们部门的女运维有哪几个", intent_decision=decision)
+        assert sem.target == "运维"
+        # 无模型决策时不靠词表猜角色（“运维”不在目标里）
+        plain = analyze_content("我们部门的女运维有哪几个")
+        assert plain.target == ""

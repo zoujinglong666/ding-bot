@@ -2,9 +2,9 @@ import json
 import os
 import re
 
-# 话题词表（蓝湖/设计稿/原型…）只有一份，在快路径门禁层：
-# guard_product_link 的准入判断与这里的命中判断共用同一份，不各写一份。
-from app.agent_core.fast_path_guards import PRODUCT_LINK_TOPIC_RE
+# 问法判定只有一份，在快路径门禁层：guard_product_link 的准入判断与这里的
+# 命中判断共用同一语义判定，不各写一份。
+from app.agent_core.fast_path_guards import is_product_link_request
 
 
 # ==================== 产品链接目录（蓝湖 / 设计稿 / 原型等） ====================
@@ -99,7 +99,7 @@ async def maybe_answer_product_link(chat_id: str, sender: str, question: str,
     q = (question or "").strip()
     if not q:
         return None
-    if not PRODUCT_LINK_TOPIC_RE.search(q):
+    if not is_product_link_request(q):
         return None
     url = _extract_url(q)
     if url:

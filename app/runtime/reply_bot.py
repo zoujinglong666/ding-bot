@@ -270,7 +270,7 @@ from app.agent_core.casual_chat import (
     CASUAL_MODE_PERSONA,
     detect_casual_mode, persona_target, persona_target_is_group,
 )
-from app.agent_core.query_fragments import format_for_llm
+
 from app.agent_core import capabilities
 from app.agent_core.intent_contract import (
     GATED_INTENTS, ROUTE_ALIASES, apply_intent_contract, decide_gate, route_intent,
@@ -2908,15 +2908,9 @@ def tool_denied(name: str, args: dict, ctx: dict) -> str:
         owner_only = False
     if owner_only:
         return "这个能力仅管理员可用（涉及个人文件/日程/纪要或写操作），当前成员没有权限。"
-    # 档案查询仅限本人（普通成员）：contacts 的 profile 口径统一在这里裁决。
+    # 档案查询仅限本人（普通成员）：contacts 子范围统一走 directory_tools.contact_scope。
     if name == "contacts":
-        scope = str((args or {}).get("scope") or "").strip().lower()
-        is_profile = (scope == "profile"
-                      or (str((args or {}).get("user_id") or "").strip())
-                      or (scope != "search" and not any(
-                          str((args or {}).get(k) or "").strip()
-                          for k in ("name", "dept", "role", "gender"))))
-        if not is_profile:
+        if contact_scope(args) != "profile":
             return ""
         if not (args.get("name") or args.get("user_id")):
             return ""  # 不传参数=查本人，允许
@@ -5168,13 +5162,6 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             print(f"[INTENT] 注入相似标注示例 {len(exemplar_text.splitlines())} 条")
         # 规则层切好的关键词片段：给模型逐条映射到 slots，
         # 而不是让它从整句里重新猜「女运维」是岗位还是两个条件。
-        frag_text = format_for_llm(fallback.get("fragments") or {})
-        frag_section = ""
-        if frag_text:
-            frag_section = (
-                "# 规则层关键词片段（按原句切分，只能映射不能增删）\n"
-                f"{frag_text}\n\n")
-            print(f"[INTENT] 注入关键词片段 {len(frag_text.splitlines()) - 2} 条")
         # 顺序即缓存：静态块（工具清单/约束）必须排在动态块之前。
         # 供应商按「前缀相同」计费与缓存（实测 SiliconFlow 命中 4096/5478 tokens），
         # 把动态内容（原文/上下文/示例/片段/辅助信息）全部后置，命中率才能稳定在高位。
@@ -5184,7 +5171,6 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             f"# current_input\n{q}\n\n"
             f"# recent_context\n{context or '（无）'}\n\n"
             + examples_section
-            + frag_section
             + f"# 辅助信息\n"
             f"当前日期：{_now_str()}（今年是 {_current_dt().year} 年）\n"
             f"当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"

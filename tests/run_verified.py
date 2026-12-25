@@ -1419,8 +1419,11 @@ def _p2_capability_registry_equivalence() -> str:
         "group_members": "GROUP-MEMBERS", "work_chat_export": "WORK-CHAT",
     }
     old_fast_paths = {
+        # 2026-12-25 有意偏离：product_link 的不可信来源门禁从「链接索取词正则」
+        # 迁到 guard_product_link 的示例语义判定（semantic_labels: product_link_request），
+        # 因此策略改为 allow，由 guard 拒绝定义/实现类问题与无关寒暄。
         "product_link": ({"document_qa", "knowledge", "action", "general"},
-                         {"external", "org"}, "pattern", True),
+                         {"external", "org"}, "allow", True),
         "group_owner": ({"role_members", "person_profile", "general", "knowledge",
                          "group_members"}, {"group"}, "deny", True),
         "unspoken": ({"unspoken"}, {"group"}, "deny", False),
@@ -1538,13 +1541,8 @@ def _p3_fast_path_gate_owns_judgement() -> str:
         slots = decision.get("slots") or {}
         ask = agent_intent._ask_text(question or "")
         if name == "product_link":
-            # 2026-12-23 有意偏离搬迁前的口径（I5 越权修复）：
-            # 原口径只判「话题词」，会把「这个原型图是什么」「蓝湖是什么」抢答成
-            # 产品链接清单（实测 model_allows_fast_path 对这些全是 ALLOW）。
-            # 现在要求「话题词 + 明确索取词（或原文带 URL）」。
-            return bool(guards.PRODUCT_LINK_TOPIC_RE.search(question or "")
-                        and (guards.LINK_REQUEST_RE.search(question or "")
-                             or guards.HAS_URL_RE.search(question or "")))
+            # 问法形态已迁到示例语义判定（semantic_labels: product_link_request）。
+            return guards.is_product_link_request(question or "")
         if name == "group_owner":
             return str(slots.get("target")
                        or slots.get("target_ref") or "").strip() == "群主"
@@ -1623,7 +1621,7 @@ def _p3_fast_path_gate_owns_judgement() -> str:
     dirty = []
     checks = (
         (reply_bot.maybe_answer_top_leader,
-         ("TOP_LEADER_Q_RE", "副董事长", "target_type")),
+         ("副董事长", "target_type", "is_top_leader_question")),
         (reply_bot.maybe_answer_whole_org, ("category", "scope")),
         (reply_bot.maybe_answer_redpacket, ("if not slots",)),
         (reply_bot.maybe_answer_unspoken, ("if not slots",)),
@@ -3843,9 +3841,6 @@ def _lexicon_single_source() -> str:
         DEFAULT_CLAIM_FIELDS, MEMORY_CLAIM_FIELDS, iter_claims,
     )
     from app.agent_core import memory_guard, time_range
-    from app.agent_core.fast_path_guards import (
-        TOP_LEADER_Q_RE, _TOP_LEADER_ASSIST_RE,
-    )
     from app.intent import agent_intent
     from app.tools import chat_analytics_tools, tool_evidence
 
@@ -3952,11 +3947,6 @@ def _lexicon_single_source() -> str:
          re.compile(words.ROLE_WORD_PATTERN, re.I)),
         ("title_class", re.compile(r"(高管|高层|管理层|领导班子|公司领导|决策层)"),
          re.compile(words.EXECUTIVE_CLASS_PATTERN)),
-        ("top_leader", re.compile(
-            r"(最高(?:的)?领导|最大(?:的)?领导|最高(?:的)?负责人|一把手|董事长|总裁|"
-            r"首席执行官|CEO|总经理|创始人)"), TOP_LEADER_Q_RE),
-        ("top_leader_assist", re.compile(r"(助理|秘书|副董事长|副总经理|副总裁|副总监)"),
-         _TOP_LEADER_ASSIST_RE),
         ("boss_alias", re.compile(
             r"是不是(?:老板|领导|主管|负责人|高管|高层|管理层)|"
             r"是(?:老板|领导|主管|负责人|高管|高层|管理层)吗"),
@@ -3985,8 +3975,7 @@ def _lexicon_single_source() -> str:
              "PERSON_GENERIC_WORDS", "PRONOUN_WORDS", "BAD_NAME_CHARS",
              "EXEC_TITLE_INCLUDE", "EXEC_TITLE_EXCLUDE", "EXEC_SEARCH_TITLES",
              "ROLE_WORD_PATTERN", "EXECUTIVE_CLASS_PATTERN", "EXECUTIVE_CORE_PATTERN",
-             "LEADER_TITLE_PATTERN", "ASSISTANT_TITLE_PATTERN", "BOSS_ALIAS_PATTERN",
-             "MID_LEVEL_TITLE_WORDS", "ASSISTANT_TITLE_WORDS"}
+             "BOSS_ALIAS_PATTERN", "MID_LEVEL_TITLE_WORDS", "ASSISTANT_TITLE_WORDS"}
     for path in (Path(ROOT) / "app").rglob("*.py"):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -6092,7 +6081,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=7934 compact=True sparse_schema=True no_ignored=True "
+          "chars=7926 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

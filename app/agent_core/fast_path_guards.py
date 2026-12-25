@@ -25,8 +25,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.agent_core.common.text import ask_text
-from app.agent_core.common.words import ASSISTANT_TITLE_PATTERN, LEADER_TITLE_PATTERN
 from app.agent_core.semantic_labels import classify
+
+
+def _semantic_yes(question: str, label_set: str, *, min_score: float = 0.45) -> bool:
+    """问法形态统一由示例语义判定（不再维护问法关键词正则）。"""
+    return classify(str(question or ""), label_set,
+                    min_score=min_score, default="no").label == "yes"
 
 
 @dataclass(frozen=True)
@@ -49,32 +54,21 @@ class FastPathContext:
 
 
 # ══ product_link：产品链接/蓝湖/设计稿 ═════════════════════════════════
-# 「是不是在问产品链接」是准入判断（能不能执行），
+# 「是不是在索取产品链接」是准入判断（能不能执行），
 # 「从链接里解析出哪个产品、是不是要新增」是执行细节，留在 handler。
-#
-# 两份词表各只有一份（fast_path.py 的不可信来源 pattern 与 product_links 工具层
-# 都读这里，不允许各自再写一份）：
-#   · 话题词：说的是不是蓝湖/设计稿/原型这类东西；
-#   · 索取词：是不是**明确要**链接（定义型问题「这个原型图是什么」不是索取）。
-PRODUCT_LINK_TOPIC_RE = re.compile(r"(蓝湖|lanhu|产品链接|设计稿|原型)", re.I)
-LINK_REQUEST_RE = re.compile(r"(链接|地址|网址|url|发我|给我|在哪|在哪里|有吗)", re.I)
-#: 原文带 URL = 明确在给链接（管理员登记新链接），也算索取。
-HAS_URL_RE = re.compile(r"https?://", re.I)
+# 问法语义由 semantic_labels("product_link_request") 统一判定：
+# 索取链接（含管理员登记 URL）→ 放行；定义/实现类问题（「这个原型图是什么」
+# 「蓝湖是什么」）→ 拒绝。
+
+
+def is_product_link_request(question: str) -> bool:
+    """是否在索取/登记产品链接（产品链接快路径与 handler 共用同一判定）。"""
+    return _semantic_yes(question, "product_link_request", min_score=0.55)
 
 
 def guard_product_link(ctx: FastPathContext) -> bool:
-    """只有确实在索取链接时才走确定性查询。
-
-    2026-12-23 收紧（I5 实测漏洞）：只命中话题词不够——
-    「这个原型图是什么」「蓝湖是什么」「这个原型图怎么实现」原本都会被抢答成
-    产品链接清单（实测 model_allows_fast_path 对这些全是 ALLOW，
-    与本模块与 fast_path 注册表注释里写的反例自相矛盾）。
-    现在要求「话题词 + 明确索取词（或原文带 URL）」。
-    """
-    question = str(ctx.question or "")
-    if not PRODUCT_LINK_TOPIC_RE.search(question):
-        return False
-    return bool(LINK_REQUEST_RE.search(question) or HAS_URL_RE.search(question))
+    """只有确实在索取/登记产品链接时才走确定性查询。"""
+    return is_product_link_request(ctx.question)
 
 
 # ══ group_owner：群主是谁 ══════════════════════════════════════════════
@@ -112,22 +106,15 @@ def guard_redpacket(ctx: FastPathContext) -> bool:
 # ══ top_leader：最高负责人是谁 ═════════════════════════════════════════
 # 「问的是不是一把手」「问的是不是具体岗位（助理/副职）」「问法形态」
 # 都是准入判断：不是这些问题就别用确定性查人抢答。
-# 一把手/副职的词表来自 app.agent_core.common.words（唯一定义处）。
-TOP_LEADER_Q_RE = re.compile(LEADER_TITLE_PATTERN)
-# 助理/副职问的是具体岗位，不是一把手
-_TOP_LEADER_ASSIST_RE = re.compile(ASSISTANT_TITLE_PATTERN)
-# 问法形态：必须是「问某人 / 某职位是什么」
-_TOP_LEADER_WHO_RE = re.compile(r"(是谁|谁|哪位|姓名|职务|叫什么|什么职位|干什么|负责人)")
+# 问法形态由 semantic_labels("top_leader_question") 判定（一把手/副职/问人）。
+def is_top_leader_question(text: str) -> bool:
+    return _semantic_yes(ask_text(text), "top_leader_question")
 
 
 def guard_top_leader(ctx: FastPathContext) -> bool:
     """「公司最大的领导/一把手/董事长是谁」才走确定性查人。"""
     ask = ctx.ask
-    if not ask or not TOP_LEADER_Q_RE.search(ask):
-        return False
-    if _TOP_LEADER_ASSIST_RE.search(ask):
-        return False
-    if not _TOP_LEADER_WHO_RE.search(ask):
+    if not ask or not is_top_leader_question(ask):
         return False
     slots = ctx.slots
     if not slots:
@@ -182,13 +169,8 @@ def guard_build(ctx: FastPathContext) -> bool:
 # ══ pipeline_log / pipeline_status：Jenkins 只读查询 ═══════════════════
 JENKINS_BUILD_URL_RE = re.compile(
     r"https?://[^\s]*?/job/[^/\s]+/\d+/?(?:console/?)?", re.I)
-# 「test 环境现在什么状态」「构建跑得怎么样」：直接用 Jenkins 状态回答
-ENV_STATUS_RE = re.compile(
-    r"(?:test|测试|测试服)\s*(?:环境|服务器|站点|服)?\s*(?:现在|当前|目前)?\s*"
-    r"(?:什么|啥|怎么样|如何)?\s*(?:状态|情况|正常吗|能用吗|可用吗|挂了没|起来了吗)", re.I)
-PIPELINE_STATUS_RE = re.compile(
-    r"(?:构建|流水线|部署|jenkins)\s*(?:状态|进度|结果|成功了吗|失败了吗|跑到哪|怎么样了)"
-    r"|(?:是)?谁\s*(?:构建|触发|跑的|发起的)", re.I)
+# 「test 环境现在什么状态」「构建跑得怎么样」：直接用 Jenkins 状态回答。
+# 状态问法形态由 semantic_labels("pipeline_status_question") 判定（不再维护正则）。
 
 # 构建日志/状态：模型给「是不是构建问题」，问法形态给「是日志还是状态」。
 # 2026-12-23 实测（真实模型跑 18 条边界问题 + 量相似度分数）：
@@ -201,7 +183,7 @@ PIPELINE_STATUS_RE = re.compile(
 #   · 而且相似度会把定义型问题算成日志（「jenkins 是什么」0.688、「构建怎么配置」0.662、
 #     「怎么实现构建」0.669，都 ≥ 兜底阈值 0.62）。
 # 所以分工是：模型把范围收到「构建问题」（general/action = 模型没认出来，不许抢答），
-# 剩下「日志 vs 状态」由受控问法形态判（与状态侧 ENV_STATUS_RE 同一套做法）；
+# 剩下「日志 vs 状态」由受控问法形态判（semantic_labels: pipeline_status_question）；
 # 日志侧的**召回**仍由示例相似度负责
 # （tests/test_real_intelligence.py 明写：日志问法不许用词表枚举，那是假智能）。
 _BUILD_LOG_INTENTS = frozenset({"build_troubleshoot", "jenkins_log"})
@@ -212,9 +194,9 @@ _BUILD_DOMAIN_INTENTS = frozenset({"build"}) | _BUILD_LOG_INTENTS
 
 
 def is_status_question(text: str) -> bool:
-    """是不是在问构建/环境状态。"""
+    """是不是在问构建/环境状态（示例语义判定，不再枚举状态问法词）。"""
     ask = ask_text(text)
-    return bool(ask and (ENV_STATUS_RE.search(ask) or PIPELINE_STATUS_RE.search(ask)))
+    return bool(ask) and _semantic_yes(ask, "pipeline_status_question")
 
 
 def is_log_question(question: str, intent: dict | None = None) -> bool:
@@ -227,7 +209,7 @@ def is_log_question(question: str, intent: dict | None = None) -> bool:
     2. 模型**没把这句话认成构建问题**（general/action/knowledge…）→ 不抢答：
        相似度会把定义型问题算成日志（「jenkins 是什么」0.688 ≥ 阈值 0.62，
        实测 model_allows_fast_path 原来全是 ALLOW），这是 I5 的越权；
-    3. 状态问法（ENV_STATUS_RE / PIPELINE_STATUS_RE）→ 归 pipeline_status，
+    3. 状态问法（semantic_labels: pipeline_status_question）→ 归 pipeline_status，
        不算日志问法（「这次构建成功了吗」的相似度 0.86 比「昨天那次构建怎么挂的」
        0.655 还高，纯靠相似度必然答错）；
     4. 构建域内用示例相似度召回：阈值 0.62——短应答句（「确认」「执行」「确定」）
@@ -272,7 +254,7 @@ def guard_pipeline_status(ctx: FastPathContext) -> bool:
 # fast_path_guard_ownership 会校验登记完整、取值合法）：
 #   model_slot      —— 只读模型结构化槽位（语义归模型）
 #   fixed_command   —— 固定命令 / 协议特征（规则层可靠识别，允许）
-#   question_form   —— 问法形态（guard 的本职：这条快路径要的问法对不对）
+#   question_form   —— 问法形态（示例语义判定这条快路径要的问法对不对，不用关键词正则）
 #   degraded_approx —— 模型还分不清时的降级近似（必须写清是哪种近似）
 GUARD_JUDGMENT_SOURCE: dict[str, tuple[str, ...]] = {
     "guard_product_link": ("question_form",),
@@ -284,7 +266,7 @@ GUARD_JUDGMENT_SOURCE: dict[str, tuple[str, ...]] = {
     "guard_build": ("fixed_command",),
     # pipeline_log 三种判据各司其职（2026-12-23 实测定界）：
     #   model_slot      —— 模型认出构建域（intent=build / 排障 / action=log）
-    #   question_form   —— 状态问法形态（ENV_STATUS_RE / PIPELINE_STATUS_RE）否决
+    #   question_form   —— 状态问法形态（pipeline_status_question 示例语义）否决
     #   degraded_approx —— 构建域内的示例相似度召回（模型分不出日志 vs 状态）
     "guard_pipeline_log": ("model_slot", "question_form", "degraded_approx"),
     "guard_pipeline_status": ("question_form",),
