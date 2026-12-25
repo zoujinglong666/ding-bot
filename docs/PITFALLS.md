@@ -2239,33 +2239,52 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 子问题 2 走 `DEPT` 确定性 handler，`_resolve_dept_target("HR")` 匹配 7 个 HRBP 部门
 （HRBP 及各组）后只返回候选清单，没有回答人数；全程无任何图片生成/发送。
 
-### 根因
+### 根因（为什么工具调用会失败）
 
 1. **规划器预算截断**：`CHAIN_DEFAULTS["planner"]` 与 `_make_plan` 回落都是 `max_tokens=600`，
-   中文多步 JSON 被截断 → `extract_json_obj` 解析失败 → 回退慢速 ReAct。
-2. **结构化绘图没有工具**：`PLANNER_SYSTEM` 把「画图」一律排除工具；`TOOL_REGISTRY`
-   只有文生图 `image_gen`（自由绘画），没有可把真实组织数据渲染成图的通用工具，
-   模型只能拿 `contacts` 反复查。
-3. **部门歧义直接终止**：`_resolve_dept_target` 多候选只返回清单，计数类问答没有给出
-   各候选人数；`dept_tree` 组织层级数据也没有统一工具入口。
-4. **可观测缺口**：只有评分台，没有逐 trace 的「统计卡片 + 诊断 + 时间线」面板，
-   这次 106s 的 plan 阶段只能手工查 SQLite。
+   中文多步 JSON 被截断 → `extract_json_obj` 解析失败 → 回退慢速 ReAct；无计划的 ReAct 第一轮
+   误调 `contacts` 查本人（31 秒）浪费了大半预算。
+2. **工具失败的直接原因 = 剩余预算截断**：子任务预算只有 75 秒；规划 8.5s + 模型 7.4s +
+   第一次 contacts 31.1s + 模型 4.4s 后，第二次 contacts 只剩 21.27 秒，
+   `run_tool_structured(timeout=min(TOOL_TIMEOUT, remaining))` 在 21.27 秒时取消它——
+   控制台原文：`[TOOL] contacts -> 工具执行超时（>21.266s）`。
+   这不是上游报错，是**工具还没跑完就被子任务总预算掐断**。
+3. **失败了没有兜底说明**：`_run_tool_impl` 只记 `evidence_ok=False`，不记录失败原因/参数/预算；
+   ReAct 下一轮直接遇到 `remaining <= 5` 返回模糊的「处理时间已用完」，用户看不到哪个工具为什么失败。
+4. **结构化绘图没有工具**：`PLANNER_SYSTEM` 把「画图」一律排除工具；`TOOL_REGISTRY`
+   只有文生图 `image_gen`（自由绘画），没有可把真实组织数据渲染成图的通用工具。
+5. **计数走了慢路径**：`maybe_answer_dept_members` 只问人数也会走 `_collect_dept_members`
+   递归拉全量成员；`_resolve_dept_target` 多候选只返回清单不统计人数。
+6. **可观测缺口**：只有评分台，没有逐 trace 诊断面板，106s 的 plan 阶段只能手工查 SQLite。
 
-### 修法（判断上移到唯一归属层）
+### 修法（根因 + 失败处理，判断上移到唯一归属层）
 
 - 规划预算：`chains.py` / `_make_plan` 的 planner `max_tokens` 600 → 1200（避免 JSON 截断）。
+- **子任务预算**：`MULTI_TASK_SUBTASK_BUDGET_SECONDS` 75 → 150 秒（仍受 HANDLE_TIMEOUT 约束），
+  避免「规划 + 1 次慢工具」就把第二次工具挤到 21 秒被截断。
+- **工具失败分类唯一归属点**：`tool_evidence.classify_tool_failure` 输出
+  `kind / reason / suggestion`（超时、权限、参数、空结果、上游异常、渲染失败、预算截断）；
+  `_run_tool_impl` 把 `args / failure_kind / error / suggestion / budget_limited / timeout_s /
+  result_preview` 全部写入 `tool.call/tool.failed/journal`；
+  `execute_tool` 超时文案改为中文「超过 X 秒未返回，已取消」。
+- **失败了怎么办**：
+  - ReAct 失败回喂带「失败原因 + 处理建议」，模型可换参数/换工具重试；
+  - ReAct 剩余时间耗尽时不再回模糊的「处理时间已用完」，改为逐条列出失败工具、原因与处理建议
+    （`answer_with_tools._failure_answer`）；
+  - `_run_plan` 的失败 observation 同步带分类原因与建议，供修复重规划/最终答复消费；
+  - 部门计数改走 `get-info.memberCount` 快路径（一次调用、含子部门），不再递归拉全量成员；
+  - 多候选歧义 `describe_dept_candidates` 并发取各候选人数（信号量限流避免 dws 超时）。
 - 通用绘图：新增 `app/tools/diagram_tools.py` + `TOOL_REGISTRY["render_diagram"]`
   （通用 tree/flow/bar，PIL 中文渲染，上传图床后返回 markdown 图片与 `图片地址` 字段）；
   `contacts` 新增 `scope=dept_tree`（返回含负责人/人数的层级 JSON，可选 `include_members`），
   模型按「查真实数据 → 把 JSON 交给 render_diagram → 图片随答复发送」循环完成；
   planner 提示词同步区分「开放式文生图」与「结构化绘图」，并补组织架构图示例。
-- 部门歧义计数：`directory_tools.describe_dept_candidates` 对多候选并发取 `memberCount`
-  逐项列出人数（含子部门），`maybe_answer_dept_members` 在歧义分支调用，不再只让人重问；
-  多候选并发用信号量限流避免 dws 超时。
 - 日志面板：`evals/answer_dashboard.py` 新增 `/logs` 与 `/api/logs/traces`、
   `/api/logs/trace/{trace_id}`（只读 `agent_logs.sqlite`，聚合 request_traces/journal_events/
-  console_logs → 总耗时/模型轮次/工具调用/最慢工具/事件数 + 诊断 + 执行时间线），
-  前端 `evals/execution_log_panel.html` 深色面板；评分台顶部加入入口。
+  console_logs → 总耗时/模型轮次/工具循环/最慢工具/事件数 + 诊断 + 执行时间线），
+  工具循环卡直接展示调用参数、失败原因、失败类型、是否预算截断、处理建议、返回摘要；
+  老日志没有失败原因时从控制台 `[TOOL] 工具 -> ...` 行按时间对齐补齐；
+  前端 `evals/execution_log_panel.html` 深色面板 + 全中文本土化 + 静默刷新不闪烁。
 - 黄金用例：`tests/test_diagram_and_trace_panel.py` + `run_verified.py::diagram_dept_panel_loop`。
 
 ---

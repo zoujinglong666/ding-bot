@@ -106,6 +106,61 @@ def _tool_failed(obs: str) -> bool:
     ))
 
 
+def classify_tool_failure(obs: str) -> dict:
+    """把一次失败的工具结果归一成「为什么失败 + 下一步怎么办」，供日志与答复复用。
+
+    唯一归属点：面板、最终答复、自动重试/修复提示都读这一份，不在各处再猜一次。
+    """
+    text = _strip_guard(str(obs or "")).strip()
+    short = text[:160] or "工具未返回内容"
+    if text.startswith("工具执行超时") or "超时" in text[:30]:
+        m = re.search(r"超过\s*([\d.]+)\s*[s秒]", text) or re.search(r">([\d.]+)s", text)
+        dur = f"{float(m.group(1)):.2f} 秒" if m else "预算时间"
+        return {
+            "kind": "timeout",
+            "reason": f"工具调用超时：接口在 {dur}内没有返回结果，已被取消",
+            "suggestion": "可能是接口响应慢或剩余时间预算不足；稍后重试，或缩小查询范围/改用更具体的查询条件",
+        }
+    if text.startswith(("只有管理员", "没有权限", "只能查询自己的档案")):
+        return {
+            "kind": "permission",
+            "reason": "当前成员没有该工具的调用权限",
+            "suggestion": "需要管理员操作，或改为查询公开字段",
+        }
+    if text.startswith(("未知工具", "参数校验失败", "请提供")):
+        return {
+            "kind": "invalid_args",
+            "reason": f"调用参数不完整或不合法：{short}",
+            "suggestion": "按工具契约补齐参数后重试",
+        }
+    if text.startswith(("没有找到", "未找到", "没有查到", "没有检索到", "未查询到",
+                        "查询不到", "暂无数据", "没有相关", "查不到", "无结果",
+                        "没有数据", "未检索到")):
+        return {
+            "kind": "empty",
+            "reason": f"没有查询到匹配结果：{short}",
+            "suggestion": "确认部门/姓名/关键词是否准确，或用完整路径重试",
+        }
+    if text.startswith("图表生成失败"):
+        return {
+            "kind": "render",
+            "reason": f"图表渲染或图片上传失败：{short}",
+            "suggestion": "检查数据格式是否为合法树形/流程/数值结构，或稍后重试图床上传",
+        }
+    if text.startswith(("工具执行", "查询失败", "联系人查询失败", "MCP 工具调用失败",
+                        "外部平台查询失败")) or "失败：" in text[:30]:
+        return {
+            "kind": "upstream",
+            "reason": f"上游接口或工具执行异常：{short}",
+            "suggestion": "上游服务暂时不可用或权限配置异常；稍后重试，必要时联系管理员",
+        }
+    return {
+        "kind": "failed",
+        "reason": f"工具返回不可用结果：{short}",
+        "suggestion": "换一种查询方式或参数后重试",
+    }
+
+
 # ---------- P0-1 工具结果结构化：{ok, tool, subject, source, fields, raw} ----------
 TOOL_SOURCES = {
     "search_drive": "钉盘文档", "read_doc": "钉钉文档", "search_chat": "本群消息",

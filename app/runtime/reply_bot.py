@@ -355,8 +355,8 @@ from app.tools.tool_evidence import (
     _looks_like_conditional_text, _needs_chat_evidence, _observations_block,
     chat_evidence_need,
     _render_leader_answer, _render_structured_obs, _resolve_args,
-    _strip_guard, _strip_uid, _structured_obs, _tool_failed,
-    validate_write_action, verify_grounding,
+    _strip_guard, _strip_uid, _structured_obs, _tool_failed, TOOL_SOURCES,
+    classify_tool_failure, validate_write_action, verify_grounding,
 )
 from app.tools.web_search import (
     _tool_search_web,
@@ -523,6 +523,9 @@ TOOL_TIMEOUT = int(os.getenv("TOOL_TIMEOUT", "90"))
 # ReAct 规划器单轮提问的工具调用轮数上限（原 4，2026-12-21 提升到 8：
 # 复杂问题「检索→引用结果→再检索」的链路更长；仍有 HANDLE_TIMEOUT 看门狗兜底）
 REACT_MAX_ROUNDS = int(os.getenv("REACT_MAX_ROUNDS", "8"))
+# 多任务单个子任务的预算（秒）：75s 时「规划 + 1 次慢工具 31s + 模型 4s」就把
+# 第二次工具调用挤到只剩 21s 被截断（tfb1d9da1）。放宽到 150s，仍受总预算约束。
+MULTI_TASK_SUBTASK_BUDGET = float(os.getenv("MULTI_TASK_SUBTASK_BUDGET_SECONDS", "150"))
 
 # 并发模型（PRD §5.2）：队列 + N 工作协程，跨群并行、同群串行
 WORKER_COUNT = int(os.getenv("WORKER_COUNT", "4"))
@@ -2463,6 +2466,25 @@ TOOL_REGISTRY = ToolRegistry({
 })
 
 
+def _tool_args_brief(args: dict | None) -> dict:
+    """工具参数摘要（写进日志排除英文/泄露风险）：文本类参数脱敏，其余截断。"""
+    out: dict = {}
+    if not isinstance(args, dict):
+        return out
+    for key, value in list(args.items())[:12]:
+        k = str(key)
+        if k in ("text", "markdown", "message", "content", "password", "token",
+                 "file", "images"):
+            out[k] = "（已脱敏）"
+            continue
+        if isinstance(value, (dict, list)):
+            out[k] = f"（{len(value)} 项）"
+            continue
+        s = str(value if value is not None else "").strip()
+        out[k] = s[:80] + ("…" if len(s) > 80 else "")
+    return out
+
+
 def _confirm_when_triggered(name: str, args: dict) -> bool:
     """契约声明的参数触发确认条件：任一 {param: value} 命中即需用户确认。
 
@@ -2496,7 +2518,8 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
     spec_meta = spec_from_registry(name, TOOL_REGISTRY)
     journal_emit("tool.called", tool=name, side_effects=spec_meta.side_effects,
                  idempotent=spec_meta.idempotent,
-                 permissions=list(spec_meta.required_permissions))
+                 permissions=list(spec_meta.required_permissions),
+                 args=_tool_args_brief(args))
     policy = POLICY_GATE.evaluate(name, args, ctx)
     if not policy.allowed:
         journal_emit("tool.policy_denied", tool=name, reason=policy.reason)
@@ -2581,10 +2604,42 @@ async def _run_tool_impl(name: str, raw_args, ctx: dict,
     print(f"[TOOL] {name} -> {obs[:120]}")
     ok = _evidence_ok(obs)
     _trace_tool(name, ok)
-    journal_emit("tool.completed" if ok else "tool.failed", tool=name,
-                 side_effects=spec_meta.side_effects,
-                 latency_ms=int((time.monotonic() - started) * 1000),
-                 evidence_ok=ok)
+    latency_ms = int((time.monotonic() - started) * 1000)
+    if ok:
+        journal_emit("tool.completed", tool=name,
+                     side_effects=spec_meta.side_effects,
+                     latency_ms=latency_ms, evidence_ok=True,
+                     args=_tool_args_brief(args), result_preview=obs[:200])
+    else:
+        # 「为什么失败 + 失败了怎么办」统一由 classify_tool_failure 裁决并落日志，
+        # 面板/最终答复/后续重试都读这一份，而不是只记一个 evidence_ok=False。
+        info = classify_tool_failure(obs)
+        budget_limited = bool(timeout and timeout > 0 and float(timeout) < float(TOOL_TIMEOUT))
+        if execution.error == "timeout":
+            info = dict(info)
+            if budget_limited:
+                info["reason"] = (f"工具调用超时：接口在 {float(budget):.2f} 秒内没返回，"
+                                  "当时剩余时间预算不足被截断")
+                info["suggestion"] = (
+                    f"子任务剩余时间不足；已延长多任务子任务预算到 "
+                    f"{MULTI_TASK_SUBTASK_BUDGET:g} 秒，仍超时请稍后重试或缩小查询范围")
+            info["budget_limited"] = budget_limited
+        elif execution.error and info.get("kind") != "upstream":
+            info = {
+                "kind": "exception",
+                "reason": f"工具执行异常：{execution.error[:160]}",
+                "suggestion": "检查工具依赖或上游接口，稍后重试",
+            }
+        print(f"[TOOL] {name} 失败原因({info.get('kind')}): {info.get('reason')}")
+        journal_emit("tool.failed", tool=name,
+                     side_effects=spec_meta.side_effects,
+                     latency_ms=latency_ms, evidence_ok=False,
+                     args=_tool_args_brief(args),
+                     failure_kind=info.get("kind", "failed"),
+                     error=info.get("reason", obs[:200]),
+                     suggestion=info.get("suggestion", ""),
+                     budget_limited=budget_limited,
+                     timeout_s=round(float(budget), 2))
     if name in WRITE_TOOLS and ok:
         _mark_write(name, args, ctx)
     if not ok:
@@ -4121,6 +4176,11 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
             record = {"step": step_no, "tool": tool, "args": args,
                       "purpose": st.get("purpose", ""), "result": obs,
                       "structured": struct}
+            if not struct:
+                info = classify_tool_failure(obs)
+                record["failure"] = info
+                record["result"] = (f"{obs}\n（失败原因：{info.get('reason')}；"
+                                    f"处理建议：{info.get('suggestion')}）")
             observations.append(record)
             print(f"[PLAN] 执行 {step_no}/{len(steps)} {tool} -> {str(obs)[:80]}")
             if struct:
@@ -4429,6 +4489,21 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
             return None, reason
         return (text or "").strip(), ""
 
+    failed_tools: list[dict] = []
+
+    def _failure_answer() -> str:
+        if not failed_tools:
+            return "（处理时间已用完，先回复到这里；换个问法再 @ 我试试）"
+        parts = []
+        for item in failed_tools[-3:]:
+            src = TOOL_SOURCES.get(str(item.get("tool") or ""), item.get("tool") or "工具")
+            part = f"{src}调用失败（{item.get('reason') or '原因未知'}）"
+            if part not in parts:
+                parts.append(part)
+        suggestion = failed_tools[-1].get("suggestion") or "请稍后重试，或缩小查询范围"
+        return (f"{display_name(sender, sender_id)}，这次查询没有完成："
+                + "；".join(parts) + f"。处理建议：{suggestion}。")
+
     force_retried = False
     nudged = False
     for round_idx in range(REACT_MAX_ROUNDS):
@@ -4438,7 +4513,7 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                              "检索轮次快用完了：拿到本次结果后必须直接回答用户，禁止再输出 [TOOL]。"})
         remaining = _remaining(deadline)
         if remaining <= 5:
-            return "（处理时间已用完，先回复到这里；换个问法再 @ 我试试）", tool_used
+            return _failure_answer(), tool_used
         if _model_blocked(chat_id):
             _trace_add("rate_limited")
             return await rate_limit_fallback(
@@ -4513,6 +4588,12 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                                 "evidence_id": ev["id"]})
             strict = True
             obs = f"[{ev['id']}] {obs}"
+        elif raw_args is not None:
+            # 工具真的失败了：同一份分类给模型和最终兜底答复（为什么失败 + 怎么办）。
+            info = classify_tool_failure(obs)
+            failed_tools.append({"tool": tool_name, **info})
+            obs = (f"{obs}\n（失败原因：{info.get('reason')}；"
+                   f"处理建议：{info.get('suggestion')}）")
         messages.append({"role": "user", "content": obs})
     if factual and not success_obs:
         return NO_EVIDENCE_ANSWER, tool_used
@@ -4530,6 +4611,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                 return await _finalize_text(final_text), tool_used
         if final_err:
             return error_text(final_err), tool_used
+    if failed_tools:
+        return _failure_answer(), tool_used
     return "这个问题多轮检索后仍没有解决，换个问法再试试 🙏", tool_used
 
 
@@ -4843,7 +4926,7 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
         if remaining <= 15:
             results.append(f"**{idx}. {task}**\n（处理时间不够，这一题没来得及完成）")
             continue
-        budget = min(75.0, remaining / (total - idx + 1))
+        budget = min(MULTI_TASK_SUBTASK_BUDGET, remaining / (total - idx + 1))
         sub_deadline = time.monotonic() + budget
         prior = "\n".join(results[-3:]) if results else ""
         answer = ""
@@ -5660,6 +5743,45 @@ async def maybe_answer_dept_members(chat_id: str, sender: str, question: str,
             dept = real_dept
         # 部门成员查询也可能带性别（「运维组的女的有几个」）
         gender = str((slots or {}).get("gender") or "").strip()
+        # 「有几个人，以及分别是谁」：既要数量也要名单，不能只回数量
+        wants_names = bool(re.search(
+            r"(分别是谁|分别有谁|是谁|都有谁|名单|哪些人|叫什么|姓名)", question or ""))
+        shape = (slots or {}).get("answer_shape")
+        wants_count = (shape != "list" and not wants_names
+                       and (shape == "count"
+                            or bool(re.search(r"(多少|几位|几个人|人数)", question or ""))))
+        # 只问人数：直接查 get-info.memberCount（一次调用、含子部门），
+        # 不再递归 list-members 拉全量成员——后者在部门树较大时会拖到超时（tfb1d9da1）。
+        if wants_count and not gender:
+            try:
+                resolved = await asyncio.wait_for(
+                    _resolve_dept_target(dept), timeout=min(30.0, budget))
+            except TimeoutError:
+                return "通讯录查询超时了，稍后再 @ 我试试 🙏"
+            if isinstance(resolved, str):
+                if "匹配到" in resolved and "个部门" in resolved:
+                    try:
+                        summary = await asyncio.wait_for(
+                            describe_dept_candidates(dept), timeout=min(30.0, budget))
+                    except Exception as e:
+                        print(f"[DEPT] 多候选人数统计失败: {type(e).__name__}: {e}")
+                        summary = None
+                    if summary:
+                        return f"{display_name(sender, sender_id)}，{summary}"
+                    return f"{display_name(sender, sender_id)}，{resolved}"
+                if "没有找到" in resolved:
+                    return f"{display_name(sender, sender_id)}，通讯录里没有找到「{dept}」的成员。"
+                return f"{display_name(sender, sender_id)}，{resolved}"
+            dept_id, resolved_name = resolved
+            try:
+                count = await asyncio.wait_for(
+                    _dept_member_count(dept_id), timeout=min(20.0, budget))
+            except TimeoutError:
+                count = None
+            if count is not None:
+                return (f"{display_name(sender, sender_id)}，「{resolved_name}」"
+                        f"含子部门共 {count} 位成员。")
+            # 人数接口没拿到：再回退到成员列表路径，由它给完整结果或明确失败。
         query: dict = {"dept": dept}
         if gender:
             query["gender"] = gender
@@ -5670,7 +5792,9 @@ async def maybe_answer_dept_members(chat_id: str, sender: str, question: str,
     if not obs:
         return None
     if "查询失败" in obs or _tool_failed(obs):
-        return f"{display_name(sender, sender_id)}，通讯录查询失败了，稍后再试一下 🙏"
+        info = classify_tool_failure(obs)
+        return (f"{display_name(sender, sender_id)}，通讯录查询失败："
+                f"{info.get('reason')}。处理建议：{info.get('suggestion')}")
     if "没有找到" in obs:
         return f"{display_name(sender, sender_id)}，通讯录里没有找到「{dept}」的成员。"
     if "匹配到" in obs and "个部门" in obs:
@@ -5686,13 +5810,7 @@ async def maybe_answer_dept_members(chat_id: str, sender: str, question: str,
             return f"{display_name(sender, sender_id)}，{summary}"
         return f"{display_name(sender, sender_id)}，{obs}"
     last_people[(chat_id, sender)] = _parse_people_from_text(obs)
-    # 「有几个人，以及分别是谁」：既要数量也要名单，不能只回数量
-    wants_names = bool(re.search(
-        r"(分别是谁|分别有谁|是谁|都有谁|名单|哪些人|叫什么|姓名)", question or ""))
-    shape = (slots or {}).get("answer_shape")
-    if shape != "list" and not wants_names and (
-            shape == "count" or re.search(
-                r"(多少|几位|几个人|人数)", question or "")):
+    if wants_count:
         m = re.search(
             r"含子部门共 (\d+) 位成员（直属 (\d+) 位；子部门 (\d+) 位）", obs)
         if m:

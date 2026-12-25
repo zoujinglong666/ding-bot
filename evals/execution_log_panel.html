@@ -156,6 +156,16 @@
     .loop-bar span { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
     .loop-card.ok .loop-bar span { background: var(--green); }
     .loop-card.error .loop-bar span { background: var(--red); }
+    .loop-detail {
+      margin-top: 8px; padding: 8px 10px; border-radius: 9px; font-size: 12px;
+      background: rgba(0, 0, 0, .18); border: 1px solid var(--border); display: grid; gap: 4px;
+    }
+    .loop-detail-row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; }
+    .loop-detail-row .k { color: var(--muted); }
+    .loop-detail-row .v { color: #dbeafe; word-break: break-word; white-space: pre-wrap; }
+    .loop-detail.error { background: rgba(239, 68, 68, .08); border-color: rgba(248, 113, 113, .25); }
+    .loop-detail.error .v { color: #fecaca; }
+    .loop-detail.result .v { color: #d1fae5; }
 
     .timeline { padding: 14px 15px 18px; display: grid; gap: 10px; }
     .timeline-item {
@@ -272,7 +282,10 @@ const EVENT_CN = {
   'write.cancelled': '写操作取消', 'write.denied': '写操作被拒绝', 'coverage.gap': '覆盖缺口'
 };
 const ACTION_CN = { continue: '继续', stop: '结束执行', reply: '直接答复', degrade: '降级处理', error: '异常' };
-const SCOPE_CN = { org: '组织范围', group: '群聊范围', external: '外部信息', self: '本人', dept: '部门范围' };
+const SCOPE_CN = {
+  org: '组织范围', group: '群聊范围', external: '外部信息', self: '本人', dept: '部门范围',
+  profile: '本人档案', search: '查人/查部门成员', dept_tree: '部门组织架构树'
+};
 const ROUTE_CN = { planner: '任务规划', fast_path: '快速路径', direct: '直接处理', llm: '大模型', vector: '向量路由', rule: '规则兜底' };
 const KEY_CN = {
   stage: '阶段', action: '动作', latency_ms: '耗时', tag: '标签', reason: '原因', purpose: '用途',
@@ -289,7 +302,12 @@ const KEY_CN = {
   topic: '主题', payload: '内容', kind: '类型', risk_flags: '风险标记', is_media_only: '仅媒体消息',
   next_action: '下一步动作', missing: '缺失槽位', gate: '门禁', mode: '模式', version: '版本',
   write_denied: '写操作拒绝数', rate_limited: '限流次数', tool_failures: '工具失败数',
-  sender: '提问人', trace_id: '链路编号', ts: '时间', run_id: '运行编号'
+  sender: '提问人', trace_id: '链路编号', ts: '时间', run_id: '运行编号',
+  scope: '查询范围', dept: '部门', name: '姓名', role: '岗位', gender: '性别',
+  include_members: '包含直属成员', depth: '层级深度', limit: '返回条数',
+  kind: '图表类型', title: '标题', data: '数据', user_id: '用户编号',
+  budget_limited: '是否被剩余预算截断', timeout_s: '超时预算', failure_kind: '失败类型',
+  suggestion: '处理建议', result_preview: '返回摘要', args: '调用参数'
 };
 const VALUE_CN = {
   read: '只读', write: '写入', continue: '继续', stop: '结束执行', reply: '直接答复',
@@ -304,7 +322,12 @@ const VALUE_CN = {
   group_owner: '群主查询', top_leader: '最高负责人', whole_org: '全公司统计',
   image_gen: '图片生成', multi_task: '多任务拆解', dept_members: '按部门查人',
   role_members: '按岗位查人', general: '通用问答', knowledge: '知识问答',
-  speaker_stats: '群发言统计', unspoken: '未发言统计', chitchat: '闲聊'
+  speaker_stats: '群发言统计', unspoken: '未发言统计', chitchat: '闲聊',
+  tree: '树形图 / 组织架构图', flow: '流程图', bar: '柱状图',
+  profile: '本人档案', search: '查人/查部门成员', dept_tree: '部门组织架构树',
+  timeout: '调用超时', permission: '权限不足', invalid_args: '参数不合法',
+  empty: '未查询到结果', upstream: '上游接口异常', exception: '工具执行异常',
+  render: '图表渲染失败', failed: '工具返回失败'
 };
 function cn(map, key) {
   const raw = String(key ?? '').trim();
@@ -357,7 +380,10 @@ function formatNestedValue(key, value, depth = 0) {
   if (value === null || value === undefined) return '无';
   if (typeof value === 'boolean') return value ? '是' : '否';
   if (typeof value === 'number') {
-    if (key === 'latency_ms' || key === 'slowest_tool_ms') return fmtDur(value);
+    if (key === 'latency_ms' || key === 'slowest_tool_ms' || key === 'timeout_s') {
+      return key === 'timeout_s' ? `${value} 秒` : fmtDur(value);
+    }
+    if (key === 'include_members') return value ? '是' : '否';
     return String(value);
   }
   if (Array.isArray(value)) {
@@ -518,6 +544,25 @@ function loopsHtml(detail) {
       const width = Math.max(4, Math.round(100 * Number(loop.latency_ms || 0) / maxLatency));
       const evidence = loop.evidence_ok === true ? '证据有效，可用于回答'
         : loop.evidence_ok === false ? '证据无效，不进入回答' : '调用进行中';
+      const argEntries = Object.entries(loop.args || {});
+      const argsText = argEntries.length
+        ? argEntries.map(([k, v]) => `${formatKey(k)}：${formatNestedValue(k, v)}`).join('；')
+        : '';
+      const detailRows = [];
+      if (argsText) {
+        detailRows.push(`<div class="loop-detail-row"><span class="k">调用参数</span><span class="v">${esc(argsText)}</span></div>`);
+      }
+      if (loop.status === 'error') {
+        detailRows.push(`<div class="loop-detail-row"><span class="k">失败原因</span><span class="v">${esc(loop.failure_reason || '工具返回失败（未记录详细原因）')}</span></div>`);
+        if (loop.failure_kind) {
+          detailRows.push(`<div class="loop-detail-row"><span class="k">失败类型</span><span class="v">${esc(cn(VALUE_CN, loop.failure_kind))}${loop.budget_limited ? '（被剩余时间预算截断）' : ''}${loop.timeout_s ? ` · 当时可用预算约 ${esc(loop.timeout_s)} 秒` : ''}</span></div>`);
+        }
+        if (loop.suggestion) {
+          detailRows.push(`<div class="loop-detail-row"><span class="k">处理建议</span><span class="v">${esc(loop.suggestion)}</span></div>`);
+        }
+      } else if (loop.result_preview) {
+        detailRows.push(`<div class="loop-detail-row"><span class="k">返回摘要</span><span class="v">${esc(loop.result_preview)}</span></div>`);
+      }
       return `<div class="loop-card ${loop.status === 'ok' ? 'ok' : loop.status === 'error' ? 'error' : 'running'}">
         <div class="loop-head">
           <span class="loop-index">第 ${loop.index} 轮</span>
@@ -531,6 +576,7 @@ function loopsHtml(detail) {
           <span>结束 <b>${esc(fmtTime(loop.ended_ts))}</b>${loop.ended_offset_ms != null ? `（${esc(fmtOffset(loop.ended_offset_ms))}）` : ''}</span>
           <span>${esc(evidence)}</span>
         </div>
+        ${detailRows.length ? `<div class="loop-detail ${loop.status === 'error' ? 'error' : 'result'}">${detailRows.join('')}</div>` : ''}
         <div class="loop-bar"><span style="width:${width}%"></span></div>
       </div>`;
     }).join('')}

@@ -17,9 +17,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -448,6 +449,10 @@ def _event_summary(event: str, data: dict) -> str:
         tool = _cn(_TOOL_CN, data.get("tool"))
         if event == "tool.called":
             return f"工具：{tool} · 开始调用"
+        if event == "tool.failed":
+            reason = str(data.get("error") or "").strip()
+            return (f"工具：{tool} · 耗时：{_fmt_dur(data.get('latency_ms'))} · "
+                    + (f"失败原因：{reason}" if reason else "证据无效"))
         ok_text = "证据有效" if data.get("evidence_ok") else "证据无效"
         return f"工具：{tool} · 耗时：{_fmt_dur(data.get('latency_ms'))} · {ok_text}"
     if event == "content.analyzed":
@@ -620,18 +625,42 @@ def _build_tool_loops(events: list[dict]) -> list[dict]:
             "status": "running",
             "evidence_ok": None,
             "model_round": None,
+            "args": {},
+            "result_preview": "",
+            "failure_kind": "",
+            "failure_reason": "",
+            "suggestion": "",
+            "budget_limited": False,
+            "timeout_s": None,
         })
+        payload = ev.get("payload") or {}
         if ev["event"] == "tool.called":
             item["tool"] = ev.get("tool_name") or item["tool"]
             item["tool_cn"] = ev.get("tool_name_cn") or item["tool_cn"]
             item["started_ts"] = ev.get("ts") or ""
             item["started_offset_ms"] = ev.get("offset_ms")
+            if isinstance(payload.get("args"), dict):
+                item["args"] = payload["args"]
         elif ev["event"] in ("tool.completed", "tool.failed"):
             item["ended_ts"] = ev.get("ts") or ""
             item["ended_offset_ms"] = ev.get("offset_ms")
             item["latency_ms"] = ev.get("latency_ms")
             item["status"] = "ok" if ev["event"] == "tool.completed" else "error"
-            item["evidence_ok"] = (ev.get("payload") or {}).get("evidence_ok")
+            item["evidence_ok"] = payload.get("evidence_ok")
+            if isinstance(payload.get("args"), dict) and payload["args"]:
+                item["args"] = payload["args"]
+            if payload.get("result_preview"):
+                item["result_preview"] = str(payload["result_preview"])[:240]
+            if ev["event"] == "tool.failed":
+                item["failure_kind"] = str(payload.get("failure_kind") or "")
+                item["failure_reason"] = str(payload.get("error") or "")
+                item["suggestion"] = str(payload.get("suggestion") or "")
+                item["budget_limited"] = bool(payload.get("budget_limited"))
+                try:
+                    item["timeout_s"] = (float(payload["timeout_s"])
+                                         if payload.get("timeout_s") is not None else None)
+                except (TypeError, ValueError):
+                    item["timeout_s"] = None
     # 把每次工具循环前最近一次模型调用轮次标出来，前端可展示「模型→工具」循环
     ordered = sorted(loops.values(), key=lambda x: x["index"])
     for item in ordered:
@@ -643,6 +672,59 @@ def _build_tool_loops(events: list[dict]) -> list[dict]:
                     last_model = ev["model_round"]
         item["model_round"] = last_model
     return ordered
+
+
+_CONSOLE_TOOL_RE = re.compile(r"^\[TOOL\]\s+([A-Za-z0-9_]+)\s+->\s*(.*)", re.S)
+
+
+def _enrich_loops_from_console(loops: list[dict], console_rows: list) -> list[dict]:
+    """老日志的 tool.failed 没写失败原因：从控制台 `[TOOL] 工具 -> 结果` 行补齐。
+
+    新日志已经直接落 failure_kind/error/suggestion/args；这里兜底历史 trace，
+    让面板同样能回答「为什么失败、失败了怎么办」。
+    """
+    entries: list[tuple[datetime | None, str, str]] = []
+    for row in console_rows:
+        line = str(row["line"] or "")
+        m = _CONSOLE_TOOL_RE.match(line)
+        if not m:
+            continue
+        entries.append((_parse_ts(row["ts"]), m.group(1), m.group(2).strip()))
+    for loop in loops:
+        if loop.get("failure_reason") or loop.get("result_preview"):
+            continue
+        end_dt = _parse_ts(loop.get("ended_ts"))
+        tool = str(loop.get("tool") or "")
+        best, delta = "", 999.0
+        for ts, t_name, msg in entries:
+            if t_name != tool:
+                continue
+            d = abs((ts - end_dt).total_seconds()) if (ts and end_dt) else 999.0
+            if d <= 3.0 and d < delta:
+                best, delta = msg, d
+        if not best:
+            continue
+        if loop.get("status") == "error":
+            loop["failure_reason"] = best
+            if "超时" in best:
+                loop["failure_kind"] = "timeout"
+                m = re.search(r"超过\s*([\d.]+)\s*秒", best) or re.search(r">([\d.]+)s", best)
+                sec = round(float(m.group(1)), 2) if m else None
+                loop["timeout_s"] = sec
+                loop["budget_limited"] = bool(sec is not None and sec < 90)
+                loop["failure_reason"] = (
+                    f"工具调用超时：接口在 {sec:.2f} 秒内没有返回，"
+                    "当时子任务剩余预算不足被截断"
+                    if sec is not None else "工具调用超时：接口未在预算内返回")
+                loop["suggestion"] = (
+                    "已把多任务子任务预算从 75 秒提升到 150 秒；若仍超时请稍后重试，"
+                    "或缩小查询范围 / 改用更具体的部门路径")
+            else:
+                loop["failure_kind"] = "failed"
+                loop["suggestion"] = "检查工具权限、参数或上游接口后重试"
+        else:
+            loop["result_preview"] = " ".join(best.split())[:240]
+    return loops
 
 
 def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
@@ -667,7 +749,16 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
         if ev["event"] == "stage.completed" and ev["payload"].get("error_type"):
             add("error", f"阶段异常（{_cn(_STAGE_CN, ev['payload'].get('stage'))}）",
                 str(ev["payload"].get("error_type")))
-    if meta.get("tool_failures"):
+    loops = meta.get("tool_loops") if isinstance(meta.get("tool_loops"), list) else []
+    failed_loops = [x for x in loops if x.get("status") == "error"]
+    if failed_loops:
+        for loop in failed_loops[:4]:
+            reason = loop.get("failure_reason") or "工具返回失败"
+            suggestion = loop.get("suggestion") or "检查工具权限/参数/上游接口后重试"
+            add("error", f"工具调用失败：{loop.get('tool_cn') or loop.get('tool') or '工具'}"
+                         f"（第 {loop.get('index')} 轮）",
+                f"失败原因：{reason}；处理建议：{suggestion}")
+    elif meta.get("tool_failures"):
         failed_tools = [e.get("tool_name_cn") or e.get("tool")
                         for e in events if e["event"] == "tool.failed"]
         names = "、".join(dict.fromkeys(x for x in failed_tools if x))
@@ -676,8 +767,12 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
     if meta.get("error"):
         add("error", "链路错误", str(meta.get("error")))
     if "处理时间已用完" in (answer or ""):
+        budget_note = ("其中工具因剩余预算不足被提前截断：已提升多任务子任务预算至 150 秒，"
+                       "并增加失败原因分类与兜底答复"
+                       if any(x.get("budget_limited") for x in loops) else
+                       "智能体在剩余预算不足 5 秒时停止")
         add("warn", "触发处理时间上限",
-            "智能体在剩余预算不足 5 秒时停止，并返回「处理时间已用完」")
+            f"{budget_note}；已返回「处理时间已用完」")
     if "模型服务这次异常" in (answer or "") or "模型服务账户余额不足" in (answer or ""):
         add("error", "模型链路异常", "答复里包含模型异常/余额不足说明，请检查模型服务")
     if meta.get("rate_limited"):
@@ -711,10 +806,20 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "and event='turn.completed' order by id desc limit 1",
             (trace_id,)).fetchone()
         completed = _json_obj(completed_row["payload"]) if completed_row else {}
-        console = [str(r["line"] or "") for r in conn.execute(
-            "select line from console_logs where line like ? order by id desc limit 80",
-            (f"%trace={trace_id}%",)).fetchall()]
-        console.reverse()
+        # 控制台日志的 [TOOL] 行不带 trace= 前缀：按本 trace 的时间窗取，才能拿到
+        # 工具入参/返回摘要/失败原因（老日志只有控制台记录了超时原因）。
+        start_ts = str(events[0]["ts"]) if events else str(row["ts"] or "")
+        end_ts = str(events[-1]["ts"]) if events else start_ts
+        start_dt, end_dt = _parse_ts(start_ts), _parse_ts(end_ts)
+        if start_dt and end_dt:
+            lo = start_dt.isoformat(timespec="milliseconds")
+            hi = (end_dt + timedelta(seconds=2)).isoformat(timespec="milliseconds")
+        else:
+            lo, hi = start_ts, end_ts[:19] + ".999"
+        console_rows = conn.execute(
+            "select ts, line from console_logs where ts >= ? and ts <= ? "
+            "order by id asc limit 400", (lo, hi)).fetchall()
+        console = [str(r["line"] or "") for r in console_rows]
         try:
             tools = json.loads(row["tools"] or "[]")
         except Exception:
@@ -725,7 +830,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             plan_tools = []
         model_events = [e for e in events if e["event"] == "model.called"]
         tool_starts = [e for e in events if e["event"] == "tool.called"]
-        tool_loops = _build_tool_loops(events)
+        tool_loops = _enrich_loops_from_console(_build_tool_loops(events), console_rows)
         tool_latencies = [(e["latency_ms"], e.get("tool_name_cn") or e.get("tool_name") or "")
                           for e in events
                           if e["event"] in ("tool.completed", "tool.failed")
@@ -773,6 +878,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "question": str(answer_data.get("question") or ""),
             "answer": str(answer_data.get("answer") or ""),
             "model_error": str(answer_data.get("model_error") or ""),
+            "tool_loops": tool_loops,
         }
         return {
             "meta": meta,

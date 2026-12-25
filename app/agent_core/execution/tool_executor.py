@@ -23,7 +23,8 @@ async def execute_tool(
         return ToolExecution(str(output or ""), True)
     except TimeoutError:
         return ToolExecution(
-            f"工具执行超时（>{timeout}s），请如实告知用户本次查询失败", False, "timeout")
+            f"工具执行超时（超过 {float(timeout):.2f} 秒未返回，已取消），请如实告知用户本次查询失败",
+            False, "timeout")
     except asyncio.CancelledError:
         raise
     except Exception as e:

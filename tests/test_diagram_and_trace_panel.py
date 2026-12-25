@@ -160,19 +160,42 @@ class TestDeptAmbiguityCounts(unittest.TestCase):
         self.assertEqual(sub["count"], 4)
 
     def test_dept_members_handler_answers_counts_on_ambiguity(self) -> None:
-        async def fake_search(_query, _ctx):
+        async def fake_resolve(_dept):
             return ("「HR」匹配到 7 个部门，请用完整部门路径再问一次：\n"
                     "- 创通易购-人力资源部-HRBP（deptId: 971032706）")
 
         async def fake_summary(_dept):
             return "「HR」匹配到 1 个部门，各部门人数如下（含子部门）：\n- HRBP：15 人"
 
-        with patch.object(reply_bot, "_tool_search_contact", fake_search), \
+        with patch.object(reply_bot, "_resolve_dept_target", fake_resolve), \
                 patch.object(reply_bot, "describe_dept_candidates", fake_summary):
             ans = asyncio.run(reply_bot.maybe_answer_dept_members(
                 "c1", "测试", "HR人数有多少", time.monotonic() + 30,
                 "u1", {"dept": "HR", "answer_shape": "count"}))
         self.assertIn("HRBP：15 人", ans)
+
+    def test_dept_count_uses_member_count_not_full_member_list(self) -> None:
+        calls: list[str] = []
+
+        async def fake_resolve(dept):
+            calls.append("resolve:" + dept)
+            return ("473947875", "人力资源部")
+
+        async def fake_count(dept_id):
+            calls.append("count:" + dept_id)
+            return 34
+
+        async def boom(_query, _ctx):
+            raise AssertionError("只问人数不应递归拉全量成员列表")
+
+        with patch.object(reply_bot, "_resolve_dept_target", fake_resolve), \
+                patch.object(reply_bot, "_dept_member_count", fake_count), \
+                patch.object(reply_bot, "_tool_search_contact", boom):
+            ans = asyncio.run(reply_bot.maybe_answer_dept_members(
+                "c1", "测试", "人力资源部有多少人", time.monotonic() + 30,
+                "u1", {"dept": "人力资源部", "answer_shape": "count"}))
+        self.assertIn("34 位成员", ans)
+        self.assertEqual(calls, ["resolve:人力资源部", "count:473947875"])
 
 
 class TestExecutionLogPanel(unittest.TestCase):
@@ -222,6 +245,11 @@ class TestExecutionLogPanel(unittest.TestCase):
                 "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
                 (ts, ev, "tdeadbeef", json.dumps(payload, ensure_ascii=False)))
         conn.execute("INSERT INTO console_logs(ts,line) VALUES(?,?)",
+                     ("2026-12-25T10:34:02.640", "[TOOL] contacts -> 姓名：张三 职位：测试"))
+        conn.execute("INSERT INTO console_logs(ts,line) VALUES(?,?)",
+                     ("2026-12-25T10:34:29.591",
+                      "[TOOL] contacts -> 工具执行超时（超过 21.27 秒未返回，已取消）"))
+        conn.execute("INSERT INTO console_logs(ts,line) VALUES(?,?)",
                      ("2026-12-25T10:34:59", "[trace=tdeadbeef] plan timeout"))
         conn.commit()
         conn.close()
@@ -243,8 +271,15 @@ class TestExecutionLogPanel(unittest.TestCase):
         self.assertEqual(detail["stats"]["slowest_tool_ms"], 31141)
         self.assertEqual(detail["stats"]["slowest_tool_name"], "通讯录查询")
         self.assertEqual(len(detail["tool_loops"]), 2)
-        self.assertEqual(detail["tool_loops"][1]["status"], "error")
-        self.assertEqual(detail["tool_loops"][1]["tool_cn"], "通讯录查询")
+        loop1, loop2 = detail["tool_loops"]
+        self.assertEqual(loop2["status"], "error")
+        self.assertEqual(loop2["tool_cn"], "通讯录查询")
+        self.assertIn("张三", loop1["result_preview"])
+        self.assertEqual(loop2["failure_kind"], "timeout")
+        self.assertTrue(loop2["budget_limited"])
+        self.assertAlmostEqual(loop2["timeout_s"], 21.27)
+        self.assertIn("21.27 秒内没有返回", loop2["failure_reason"])
+        self.assertIn("150 秒", loop2["suggestion"])
         self.assertEqual(len(detail["events"]), 7)
         titles = [e["title"] for e in detail["events"]]
         self.assertIn("模型调用", titles)
@@ -255,9 +290,13 @@ class TestExecutionLogPanel(unittest.TestCase):
         self.assertNotIn("purpose=", summaries)
         diag = " ".join(x["title"] + x["detail"] for x in detail["diagnosis"])
         self.assertIn("阶段「计划执行」耗时 1分46.38秒", diag)
-        self.assertIn("工具失败 1 次（通讯录查询）", diag)
-        self.assertIn("处理时间上限", diag)
-        self.assertEqual(detail["console"], ["[trace=tdeadbeef] plan timeout"])
+        self.assertIn("工具调用失败：通讯录查询（第 2 轮）", diag)
+        self.assertIn("失败原因：工具调用超时", diag)
+        self.assertIn("处理建议：已把多任务子任务预算从 75 秒提升到 150 秒", diag)
+        self.assertIn("触发处理时间上限", diag)
+        self.assertIn("已提升多任务子任务预算至 150 秒", diag)
+        self.assertEqual(len(detail["console"]), 3)
+        self.assertIn("[trace=tdeadbeef] plan timeout", detail["console"])
 
     def test_log_panel_html_served_content(self) -> None:
         page = (ROOT / "evals" / "execution_log_panel.html").read_text(encoding="utf-8")
@@ -265,6 +304,73 @@ class TestExecutionLogPanel(unittest.TestCase):
                        "最慢工具", "/api/logs/traces", "每 20 秒静默刷新",
                        "fmtDur", "工具循环第", "上次"):
             self.assertIn(marker, page)
+
+
+class TestToolFailureHandling(unittest.TestCase):
+    def test_timeout_message_is_chinese_and_actionable(self) -> None:
+        from app.agent_core.execution.tool_executor import execute_tool
+
+        async def slow():
+            await asyncio.sleep(1)
+            return "never"
+
+        result = asyncio.run(execute_tool(slow, 0.05))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "timeout")
+        self.assertIn("工具执行超时", result.output)
+        self.assertIn("0.05 秒", result.output)
+        self.assertNotIn("0.05s", result.output)
+
+    def test_failure_classification_answers_why_and_what_next(self) -> None:
+        from app.tools.tool_evidence import classify_tool_failure
+
+        timeout = classify_tool_failure("工具执行超时（超过 21.27 秒未返回，已取消）")
+        self.assertEqual(timeout["kind"], "timeout")
+        self.assertIn("21.27 秒", timeout["reason"])
+        self.assertTrue(timeout["suggestion"])
+        perm = classify_tool_failure("只有管理员可以查询")
+        self.assertEqual(perm["kind"], "permission")
+        self.assertIn("管理员", perm["suggestion"])
+        empty = classify_tool_failure("没有找到「HR」相关的部门")
+        self.assertEqual(empty["kind"], "empty")
+        self.assertIn("完整路径", empty["suggestion"])
+        upstream = classify_tool_failure("查询失败（无权限或服务异常）")
+        self.assertEqual(upstream["kind"], "upstream")
+        render = classify_tool_failure("图表生成失败：上传图床失败")
+        self.assertEqual(render["kind"], "render")
+
+    def test_run_tool_impl_logs_failure_reason_args_and_budget(self) -> None:
+        from app.agent_core.execution.tool_executor import ToolExecution
+
+        events: list[tuple[str, dict]] = []
+
+        async def fake_exec(_runner, _timeout):
+            return ToolExecution("工具执行超时（超过 21.27 秒未返回，已取消）", False, "timeout")
+
+        with patch.object(reply_bot, "execute_tool", fake_exec), \
+                patch.object(reply_bot, "journal_emit",
+                             lambda ev, **kw: events.append((ev, kw))):
+            text, struct = asyncio.run(reply_bot._run_tool_impl(
+                "contacts", {"scope": "search", "dept": "HR"},
+                {"chat_id": "c1", "sender": "测试", "sender_id": "u1", "question": "HR人数"},
+                timeout=21.27))
+        self.assertIsNone(struct)
+        self.assertIn("工具执行超时", text)
+        failed = [kw for ev, kw in events if ev == "tool.failed"]
+        self.assertEqual(len(failed), 1)
+        payload = failed[0]
+        self.assertEqual(payload["failure_kind"], "timeout")
+        self.assertEqual(payload["args"], {"scope": "search", "dept": "HR"})
+        self.assertTrue(payload["budget_limited"])
+        self.assertEqual(payload["timeout_s"], 21.27)
+        self.assertIn("21.27 秒内没返回", payload["error"])
+        self.assertIn("剩余时间预算不足", payload["error"])
+        self.assertIn("150", payload["suggestion"])
+        called = [kw for ev, kw in events if ev == "tool.called"]
+        self.assertEqual(called[0]["args"]["dept"], "HR")
+
+    def test_multi_task_budget_raised(self) -> None:
+        self.assertGreaterEqual(reply_bot.MULTI_TASK_SUBTASK_BUDGET, 150.0)
 
 
 if __name__ == "__main__":

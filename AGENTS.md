@@ -417,9 +417,16 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
            · `contacts` 新增 `scope=dept_tree`（含负责人/人数的层级 JSON，可含直属成员）；
            · 部门多候选计数：`directory_tools.describe_dept_candidates` 并发取 memberCount
              逐项列人数，`maybe_answer_dept_members` 歧义分支直接答人数；
+             只问人数走 `get-info.memberCount` 快路径（不再递归拉全量成员，避免超时）；
+           · 工具失败原因唯一归属点：`tool_evidence.classify_tool_failure` 输出
+             kind/reason/suggestion；`_run_tool_impl` 把 args/failure_kind/error/suggestion/
+             budget_limited/timeout_s/result_preview 写入 journal；ReAct 与 `_run_plan`
+             失败 observation 带原因与建议，剩余时间耗尽时答复逐条列出失败工具与建议；
+             `MULTI_TASK_SUBTASK_BUDGET_SECONDS` 75→150（避免第二次慢工具只剩 21 秒被截断）；
            · 执行日志面板：`evals/answer_dashboard.py` `/logs` + `/api/logs/traces` +
              `/api/logs/trace/{trace_id}`，前端 `evals/execution_log_panel.html`
-             （统计卡片/诊断/执行时间线，只读 agent_logs.sqlite）；
+             （统计卡片/工具循环调用含失败原因与建议/诊断/执行时间线，只读 agent_logs.sqlite；
+             老日志从控制台 `[TOOL] 工具 -> ...` 按时间对齐补失败原因与返回摘要）；
            · 黄金用例 `tests/test_diagram_and_trace_panel.py` + `run_verified.py::diagram_dept_panel_loop`。
 已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
           · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：
