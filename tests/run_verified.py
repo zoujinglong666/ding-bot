@@ -5117,6 +5117,83 @@ def _recall_content_from_chat_messages_by_sender() -> str:
             recall_time="2026-12-10 14:21:42")) or ""
 
 
+def _diagram_dept_panel_loop() -> str:
+    """2026-12-25 黄金（tfb1d9da1）：通用绘图 + 部门多候选人数 + 执行日志时间线。"""
+    import sqlite3
+    import tempfile
+
+    from app.intent import agent_planning
+    from app.langchain_bridge.chains import CHAIN_DEFAULTS
+    from app.runtime import reply_bot
+    from app.tools import diagram_tools, directory_tools
+    from evals import answer_dashboard
+
+    problems: list[str] = []
+    if "render_diagram" not in reply_bot.TOOL_REGISTRY:
+        problems.append("render_diagram_not_registered")
+    if "render_diagram" not in agent_planning.PLANNER_SYSTEM:
+        problems.append("planner_prompt_missing_diagram")
+    if CHAIN_DEFAULTS.get("planner", {}).get("max_tokens", 0) < 1200:
+        problems.append("planner_tokens_too_small")
+    png, count = diagram_tools.render_diagram(
+        "tree", "架构", '{"label":"人力资源部","children":[{"label":"HRBP"}]}')
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or count != 2:
+        problems.append("render_tree_failed")
+
+    async def fake_search(_dept):
+        return [("1", "创通易购-人力资源部-HRBP"), ("2", "创通易购-人力资源部-HRBP-一组")]
+
+    async def fake_count(did):
+        return {"1": 15, "2": 6}.get(did)
+
+    with patch.object(directory_tools, "_dept_search_candidates", fake_search), \
+            patch.object(directory_tools, "_dept_member_count", fake_count):
+        summary = _run(directory_tools.describe_dept_candidates("HR")) or ""
+    if "15 人" not in summary or "6 人" not in summary:
+        problems.append("dept_counts_missing")
+
+    with tempfile.TemporaryDirectory() as td:
+        db = Path(td) / "agent_logs.sqlite"
+        conn = sqlite3.connect(db)
+        conn.executescript("""
+            CREATE TABLE request_traces(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trace_id TEXT, ts TEXT, chat_id TEXT, sender TEXT, sender_id TEXT,
+                question_len INTEGER, question_sha TEXT, latency_ms INTEGER,
+                intent TEXT, plan_tools TEXT, tools TEXT, tool_failures INTEGER,
+                write_denied INTEGER, rate_limited INTEGER, error TEXT);
+            CREATE TABLE journal_events(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT, event TEXT, trace_id TEXT, run_id TEXT, session_id TEXT,
+                payload TEXT);
+            CREATE TABLE console_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, line TEXT);
+        """)
+        conn.execute(
+            "INSERT INTO request_traces(trace_id,ts,latency_ms,intent,plan_tools,"
+            "tools,tool_failures,write_denied,rate_limited,error) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("tg", "2026-12-25T10:00:00", 1200, "multi_task", "[]",
+             '["contacts"]', 0, 0, 0, ""))
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            ("2026-12-25T10:00:00", "turn.started", "tg", '{"source":"group"}'))
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            ("2026-12-25T10:00:01", "turn.answered", "tg",
+             '{"question":"q","answer":"a"}'))
+        conn.commit()
+        conn.close()
+        with patch.object(answer_dashboard, "DB_PATH", db):
+            detail = answer_dashboard._load_trace_detail("tg") or {}
+    stats = detail.get("stats") or {}
+    if stats.get("total_ms") != 1200 or len(detail.get("events") or []) != 2:
+        problems.append("log_panel_timeline")
+    if not (Path(__file__).resolve().parent.parent / "evals" / "execution_log_panel.html").exists():
+        problems.append("log_panel_html_missing")
+    ok = not problems
+    return (f"ok={str(ok).lower()} problems={len(problems)} {problems[:4]}")
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -5657,6 +5734,12 @@ def build_cases() -> list[Case]:
           _calendar_time_range_owner, match="eq",
           repro="问「我最近有什么日程」：slots.time=最近 在契约点被当幻觉丢弃，"
                 "工具只查今天，答「今天没有日程，需要我帮你查明天吗」"),
+        C("diagram_dept_panel_loop",
+          "2026-12-25 黄金（tfb1d9da1）：通用绘图 + 部门多候选人数 + 执行日志时间线",
+          "ok=true problems=0 []",
+          _diagram_dept_panel_loop, match="eq",
+          repro="tfb1d9da1：规划器 600 tokens 截断 JSON 回退 ReAct，无绘图工具，"
+                "HR 部门名多候选只回「匹配到 7 个部门」不统计人数，执行日志无时间线面板"),
         C("legacy_lexicon_removed",
           "P6 黄金：死代码与重复词表清掉后不许复活（代聊命令/组织后缀各只留一份）",
           "problems=0 [] ok=true",

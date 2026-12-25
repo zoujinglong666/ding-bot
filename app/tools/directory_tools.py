@@ -161,8 +161,8 @@ async def _collect_dept_members(dept_id: str, depth: int = 0,
     return {"direct": direct, "all": uniq, "children": children}
 
 
-async def _resolve_dept_target(dept: str) -> tuple[str, str] | str:
-    """把部门名解析成唯一 (deptId, deptName)；失败或多候选时返回可读错误。"""
+async def _dept_search_candidates(dept: str) -> list[tuple[str, str]] | str:
+    """部门名搜索归一化后的候选列表 [(deptId, deptName)]；查询失败返回错误字符串。"""
     segments = [s for s in re.split(r"[-/]", dept) if s.strip()]
     query = segments[-1] if len(segments) > 1 else dept
     data = await run_dws_json(["contact", "dept", "search", "--query", query, "-f", "json"])
@@ -201,6 +201,14 @@ async def _resolve_dept_target(dept: str) -> tuple[str, str] | str:
             ]
             if matched:
                 candidates = matched
+    return candidates
+
+
+async def _resolve_dept_target(dept: str) -> tuple[str, str] | str:
+    """把部门名解析成唯一 (deptId, deptName)；失败或多候选时返回可读错误。"""
+    candidates = await _dept_search_candidates(dept)
+    if isinstance(candidates, str):
+        return candidates
     if not candidates:
         return f"没有找到「{dept}」相关的部门"
     if len(candidates) > 1:
@@ -209,6 +217,143 @@ async def _resolve_dept_target(dept: str) -> tuple[str, str] | str:
                 + "\n".join(lines))
     dept_id, dept_name = candidates[0]
     return dept_id, _strip_highlight(dept_name)
+
+
+async def describe_dept_candidates(dept: str, limit: int = 10) -> str | None:
+    """多候选部门的确定性说明（含各部门人数），供计数类问答给出可核对的数字。
+
+    只给出每个候选部门各自的 memberCount（含子部门），不擅自替用户选一个部门；
+    查询失败或无多候选时返回 None，由调用方走原有单部门/报错路径。
+    """
+    candidates = await _dept_search_candidates(dept)
+    if isinstance(candidates, str) or len(candidates) <= 1:
+        return None
+    picked = candidates[:max(1, int(limit))]
+    counts = await asyncio.gather(*(_dept_member_count(did) for did, _ in picked))
+    lines = []
+    for (did, name), count in zip(picked, counts, strict=True):
+        suffix = f"{count} 人" if count is not None else "人数暂不可用"
+        lines.append(f"- {_strip_highlight(name)}（deptId: {did}）：{suffix}")
+    more = f"\n…还有 {len(candidates) - len(picked)} 个候选" if len(candidates) > len(picked) else ""
+    return (f"「{dept}」匹配到 {len(candidates)} 个部门，各部门人数如下（含子部门）：\n"
+            + "\n".join(lines) + more
+            + "\n如果你指的是其中某个部门，用完整部门路径再问一次即可。")
+
+
+async def _dept_info(dept_id: str) -> dict:
+    """读取单个部门详情（名称/路径/负责人/人数）；失败返回空 dict。"""
+    data = await run_dws_json(
+        ["contact", "dept", "get-info", "--dept-id", str(dept_id), "-f", "json"], timeout=15)
+    if not isinstance(data, dict):
+        return {}
+    res = data.get("result") if isinstance(data.get("result"), dict) else data
+    if not isinstance(res, dict):
+        return {}
+    managers = []
+    for m in res.get("deptManagers") or []:
+        if isinstance(m, dict):
+            name = _strip_highlight(str(m.get("name") or "")).strip()
+            if name:
+                managers.append(name)
+    try:
+        count = int(res.get("memberCount"))
+    except (TypeError, ValueError):
+        count = None
+    return {
+        "deptId": str(res.get("deptId") or dept_id),
+        "name": _strip_highlight(str(res.get("deptName") or "")).strip(),
+        "path": _strip_highlight(str(res.get("deptPathName") or "")).strip(),
+        "managers": managers,
+        "count": count,
+    }
+
+
+async def build_dept_tree(dept_id: str, *, include_members: bool = False,
+                          depth: int = 3, max_nodes: int = 120) -> dict:
+    """递归组装部门树（含负责人/人数，可选直属成员），供组织架构图渲染使用。
+
+    只读公开字段；节点超过上限时停止展开并如实标注，不编造缺失层级。
+    钉钉接口并发过多会超时：统一用信号量限制同时在途请求数。
+    """
+    budget = {"left": max(1, int(max_nodes))}
+    sem = asyncio.Semaphore(4)
+
+    async def safe(coro):
+        async with sem:
+            return await coro
+
+    async def walk(did: str, level: int, seen: set, fallback_name: str = "") -> dict:
+        async with sem:
+            info = await _dept_info(did)
+        name = info.get("name") or fallback_name or f"部门{did}"
+        node: dict = {"label": name, "children": []}
+        if info.get("count") is not None:
+            node["count"] = info["count"]
+        managers = info.get("managers") or []
+        if managers:
+            node["manager"] = "、".join(managers[:2])
+        budget["left"] -= 1
+        if level >= depth or did in seen or budget["left"] <= 0:
+            return node
+        seen = seen | {did}
+        direct, children = await asyncio.gather(
+            safe(_dept_members_direct(did)) if include_members else _empty_list(),
+            safe(_dept_children(did)),
+        )
+        if include_members:
+            manager_names = set(managers)
+            for m in direct[:60]:
+                if budget["left"] <= 0:
+                    break
+                if m["name"] in manager_names and len(manager_names) == 1:
+                    continue  # 负责人已在部门卡片上展示，避免重复画一次
+                title = m.get("title") or ""
+                label = f"{m['name']} · {title}" if title else m["name"]
+                node["children"].append({"label": label})
+                budget["left"] -= 1
+        if children and budget["left"] > 0:
+            kids = await asyncio.gather(*(
+                walk(c["deptId"], level + 1, seen, c.get("name") or "")
+                for c in children))
+            node["children"].extend(kids)
+        return node
+
+    async def _empty_list() -> list:
+        return []
+
+    root = await walk(str(dept_id), 0, set())
+    root["label"] = _strip_highlight(root.get("label") or "")
+    return root
+
+
+async def _tool_dept_tree(args: dict, ctx: dict) -> str:
+    """contacts{scope:'dept_tree'}：返回部门组织架构树 JSON（可交给 render_diagram）。"""
+    dept = str((args or {}).get("dept") or "").strip()
+    try:
+        include_members = int((args or {}).get("include_members") or 0) == 1
+    except (TypeError, ValueError):
+        include_members = False
+    try:
+        depth = max(1, min(5, int((args or {}).get("depth") or 3)))
+    except (TypeError, ValueError):
+        depth = 3
+    dept_id, dept_name = "1", "公司组织架构"
+    if dept:
+        resolved = await _resolve_dept_target(dept)
+        if isinstance(resolved, str):
+            # 歧义/未找到都不能当成功证据：带「未找到」前缀让执行层触发修复重查
+            # （并把候选 deptId/路径完整回喂给模型，下一步可用完整路径重查）。
+            if resolved.startswith(("查询失败", "没有找到", "未找到")):
+                return resolved
+            return f"未找到唯一部门：{resolved}"
+        dept_id, dept_name = resolved
+    elif include_members:
+        # 全公司带成员节点会过大：未指定部门时不展开成员，保持输出可控。
+        include_members = False
+    tree = await build_dept_tree(dept_id, include_members=include_members, depth=depth)
+    if not tree.get("label") or tree.get("label") == "部门1":
+        tree["label"] = dept_name
+    return json.dumps(tree, ensure_ascii=False)
 
 
 async def get_dept_leaders(dept: str) -> str:

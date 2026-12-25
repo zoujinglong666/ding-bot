@@ -2199,6 +2199,77 @@ chitchat/general 放行即命中，且 `forbidden_actions=["person_fact_gate"]` 
 
 ---
 
+## 坑 31：模型账户余额不足（402）答成含糊的「模型调用失败（APIStatusError）」（2026-12-25）
+
+### 现象
+
+群内提问统一回复「模型服务这次异常（模型调用失败（APIStatusError））」；
+`journal_events` 的 `model.called` 全是
+`APIStatusError Error code: 402 - {'code': 30001, 'message': 'Sorry, your account balance is insufficient'}`，
+`intent_warm` 每 4 分钟仍持续撞接口并刷日志。
+
+### 根因
+
+SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但工程侧把它当普通 APIError：
+话术只给「模型调用失败（APIStatusError）」，且没有账户级熔断，预热与每轮请求继续频繁调用。
+
+### 修法
+
+- `pipeline/degrade.py`：新增 `is_billing_error`（402 / insufficient balance / code 30001），
+  `BILLING_ANSWER` 明确提示「账户余额不足，充值或更换 .env 的 LLM_API_KEY 后重启」；
+  `decide_failure` 与 `model_error_brief` 统一走这一判据。
+- `reply_bot._note_model_error`：402 触发账户级全局冷却 `MODEL_BILLING_COOLDOWN_SECONDS`（默认 600s），
+  预热循环遇到 402 同样进入冷却，避免持续撞接口。
+- 黄金用例 `tests/test_billing_failure.py`。
+
+### 处置
+
+管理员在硅基流动控制台充值，或把 `.env` 的 `LLM_API_KEY` 换成有余额的 Key 后运行 `start.bat`
+（或重启 `python -m app.runtime.reply_bot`）。
+
+---
+
+## 坑 32：多步诉求只回「处理时间已用完」+「HR 匹配到 7 个部门」不画图不统计（tfb1d9da1，2026-12-25）
+
+### 现象
+
+用户问「根据公司HR架构生成一张树形人员阶梯组织架构图…然后回答HR人数」：
+子问题 1 规划器返回 912 字符 / 600 completion tokens 但 JSON 解析失败 → 回退 ReAct →
+只调了 2 次 `contacts`（31s + 22.6s），105s 后返回「处理时间已用完」；
+子问题 2 走 `DEPT` 确定性 handler，`_resolve_dept_target("HR")` 匹配 7 个 HRBP 部门
+（HRBP 及各组）后只返回候选清单，没有回答人数；全程无任何图片生成/发送。
+
+### 根因
+
+1. **规划器预算截断**：`CHAIN_DEFAULTS["planner"]` 与 `_make_plan` 回落都是 `max_tokens=600`，
+   中文多步 JSON 被截断 → `extract_json_obj` 解析失败 → 回退慢速 ReAct。
+2. **结构化绘图没有工具**：`PLANNER_SYSTEM` 把「画图」一律排除工具；`TOOL_REGISTRY`
+   只有文生图 `image_gen`（自由绘画），没有可把真实组织数据渲染成图的通用工具，
+   模型只能拿 `contacts` 反复查。
+3. **部门歧义直接终止**：`_resolve_dept_target` 多候选只返回清单，计数类问答没有给出
+   各候选人数；`dept_tree` 组织层级数据也没有统一工具入口。
+4. **可观测缺口**：只有评分台，没有逐 trace 的「统计卡片 + 诊断 + 时间线」面板，
+   这次 106s 的 plan 阶段只能手工查 SQLite。
+
+### 修法（判断上移到唯一归属层）
+
+- 规划预算：`chains.py` / `_make_plan` 的 planner `max_tokens` 600 → 1200（避免 JSON 截断）。
+- 通用绘图：新增 `app/tools/diagram_tools.py` + `TOOL_REGISTRY["render_diagram"]`
+  （通用 tree/flow/bar，PIL 中文渲染，上传图床后返回 markdown 图片与 `图片地址` 字段）；
+  `contacts` 新增 `scope=dept_tree`（返回含负责人/人数的层级 JSON，可选 `include_members`），
+  模型按「查真实数据 → 把 JSON 交给 render_diagram → 图片随答复发送」循环完成；
+  planner 提示词同步区分「开放式文生图」与「结构化绘图」，并补组织架构图示例。
+- 部门歧义计数：`directory_tools.describe_dept_candidates` 对多候选并发取 `memberCount`
+  逐项列出人数（含子部门），`maybe_answer_dept_members` 在歧义分支调用，不再只让人重问；
+  多候选并发用信号量限流避免 dws 超时。
+- 日志面板：`evals/answer_dashboard.py` 新增 `/logs` 与 `/api/logs/traces`、
+  `/api/logs/trace/{trace_id}`（只读 `agent_logs.sqlite`，聚合 request_traces/journal_events/
+  console_logs → 总耗时/模型轮次/工具调用/最慢工具/事件数 + 诊断 + 执行时间线），
+  前端 `evals/execution_log_panel.html` 深色面板；评分台顶部加入入口。
+- 黄金用例：`tests/test_diagram_and_trace_panel.py` + `run_verified.py::diagram_dept_panel_loop`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

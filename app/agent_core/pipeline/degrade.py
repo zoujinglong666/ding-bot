@@ -18,6 +18,11 @@ from app.agent_core.pipeline.decision import DEGRADE, Decision
 RATE_LIMIT_ANSWER = ("模型额度暂时用尽（429 限流）。构建、查构建日志等固定命令仍可用；"
                      "纯问答大约 1 分钟后恢复，或升级套餐/更换 API Key 🙏")
 
+# 402 / 余额不足：账户级硬故障，重试不会恢复，必须如实告诉用户并提醒管理员充值。
+BILLING_ANSWER = ("⚠️ 模型服务账户余额不足（SiliconFlow 402），意图识别与问答暂时不可用。"
+                  "请在硅基流动控制台充值，或更换 .env 里的 LLM_API_KEY 后重启服务；"
+                  "查群成员、构建状态、打卡等固定命令不受影响 🙏")
+
 # 回答模型硬故障（超时/连接中断，非 429）统一话术：
 # 这类问题必须模型作答，模型不可达时必须明确告知，不能拿降级结果冒充答案（2026-12-08 红包事故）。
 MODEL_ERROR_ANSWER = ("⚠️ 这个问题需要模型来答，但模型服务这次异常（{reason}）。"
@@ -32,8 +37,23 @@ def is_rate_limit(exc: BaseException | None) -> bool:
     return "429" in s or "rate limit" in s
 
 
+def is_billing_error(exc: BaseException | None) -> bool:
+    """模型服务账户余额不足（402 / insufficient balance / code 30001）。
+
+    账户级故障：重试、切换同账号下的模型都无法恢复，必须明确告知管理员充值或换 Key。
+    """
+    s = str(exc or "").lower()
+    if "insufficient" in s and ("balance" in s or "quota" in s):
+        return True
+    if "30001" in s and ("余额" in s or "402" in s or "balance" in s):
+        return True
+    return "402" in s and any(k in s for k in ("balance", "insufficient", "余额", "credit"))
+
+
 def model_error_brief(exc: BaseException | None) -> str:
     """把模型异常压缩成一句用户能懂的原因。"""
+    if is_billing_error(exc):
+        return "模型服务账户余额不足（402）"
     if is_rate_limit(exc):
         return "接口限流(429)"
     name = type(exc).__name__ if exc is not None else "Exception"
@@ -62,6 +82,9 @@ def looks_like_model_error(exc: BaseException | None) -> bool:
 
 def decide_failure(exc: BaseException | None) -> Decision:
     """模型失败 → 降级裁决（话术 + 原因）。这是「降级」这一类裁决的唯一入口。"""
+    if is_billing_error(exc):
+        return Decision(DEGRADE, answer=BILLING_ANSWER, tag="DEGRADE",
+                        reason="billing")
     if is_rate_limit(exc):
         return Decision(DEGRADE, answer=RATE_LIMIT_ANSWER, tag="DEGRADE",
                         reason="rate_limit")

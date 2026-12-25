@@ -197,7 +197,7 @@ CAPABILITIES: dict[str, Capability] = {
             fast_answer=True,
         ),
         _cap("image_batch"),
-        _cap("image_gen"),
+        _cap("image_gen", {"render_diagram"}),
         _cap(
             "knowledge",
             {"memory_search", "search_drive", "read_doc", "search_web", "search_chat",

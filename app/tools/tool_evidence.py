@@ -101,6 +101,8 @@ def _tool_failed(obs: str) -> bool:
         "外部平台查询失败",
         # 外部 MCP 服务失败：连接/超时/调用异常统一前缀，同样不缓存、不当证据
         "MCP 工具调用失败",
+        # 图表渲染失败：解析/上传失败不冒充已生成图片
+        "图表生成失败",
     ))
 
 
@@ -120,6 +122,7 @@ TOOL_SOURCES = {
     "list_approvals": "钉钉审批", "approval_detail": "钉钉审批",
     "handle_approval": "钉钉审批", "submit_leave": "钉钉审批",
     "run_calculation": "本地代码计算",
+    "render_diagram": "本地图表渲染",
     "agent_reach": "外部平台（Agent Reach）",
     "mcp": "外部 MCP 服务",
 }
@@ -128,10 +131,10 @@ _CONTACT_TOOLS = {"contacts"}
 
 
 def _contacts_scope(args: dict) -> str:
-    """通讯录工具本次的子范围：profile / search / group（与 reply_bot._tool_contacts 同口径）。"""
+    """通讯录工具本次的子范围：profile / search / group / dept_tree（与 reply_bot._tool_contacts 同口径）。"""
     a = args or {}
     scope = str(a.get("scope") or "").strip().lower()
-    if scope in ("profile", "search", "group"):
+    if scope in ("profile", "search", "group", "dept_tree"):
         return scope
     if str(a.get("user_id") or "").strip():
         return "profile"
@@ -179,6 +182,8 @@ def _tool_subject(name: str, args: dict) -> str:
         scope = _contacts_scope(args)
         if scope == "group":
             return "本群成员"
+        if scope == "dept_tree":
+            return str((args or {}).get("dept") or "公司组织架构")[:80]
         if scope == "profile":
             v = str((args or {}).get("name") or "").strip()
             if v:
@@ -208,7 +213,18 @@ def _structured_obs(name: str, args: dict, text: str, ok: bool = True) -> dict:
     """把工具文本投影成结构化结果，主体/来源/字段显式分离"""
     fields = _parse_kv_fields(text)
     subject = _tool_subject(name, args or {})
-    if name == "jenkins_log":
+    if name == "render_diagram":
+        # 图片地址是给用户的交付物：作为结构化字段保留，后续步骤/回答可直接引用。
+        m = re.search(r"图片地址[:：]\s*(\S+)", text or "")
+        if m:
+            fields["图片地址"] = m.group(1)
+        m = re.search(r"图表已生成（[^）]*）", text or "")
+        if m:
+            fields["图表"] = m.group(0)
+    elif name == "contacts" and _contacts_scope(args or {}) == "dept_tree":
+        # 组织架构树 JSON 可能较长：保留首行摘要作字段，原文仍完整在 raw 里。
+        fields["组织架构"] = "层级 JSON（见原始结果）"
+    elif name == "jenkins_log":
         m = re.search(r"Jenkins #(\d+) 控制台日志（状态：([^）]+)）", text or "")
         if m:
             fields = {k: v for k, v in fields.items() if not k.startswith("Jenkins #")}
@@ -263,7 +279,7 @@ _EVIDENCE_BAD_PREFIX = (
     # 「没有查到/没有检索到」同样是空结果：此前会被判为可作证据，
     # 模型随后基于空结果编造答案，且该空结果会被缓存 60s 复用。
     "没有查到", "没有检索到", "未查询到", "查询不到", "暂无数据", "没有相关",
-    "查不到", "无结果", "没有数据", "未检索到",
+    "查不到", "无结果", "没有数据", "未检索到", "图表生成失败",
 )
 
 
@@ -306,6 +322,12 @@ def _extract_artifacts(text: str, structured: dict | None = None) -> dict:
             if val and len(val) <= _ARTIFACT_MAX_LEN:
                 out[str(k)] = val
     t = str((structured or {}).get("raw") or text or "")
+    # 组织架构树 JSON 要能作为上一步产出被引用（render_diagram data="$1" / "$1.data"）：
+    # 它不是短参数，单独以 data 字段原样保留（上限 8000 字，与观察块一致）。
+    if (structured or {}).get("tool") == "contacts" and "组织架构" in (fields or {}):
+        raw_tree = t.strip()
+        if raw_tree.startswith("{") and len(raw_tree) <= 8000:
+            out["data"] = raw_tree
     m = re.search(r"/nodes/([A-Za-z0-9_-]+)", t)
     if m:
         out["nodeId"] = m.group(1)
@@ -345,7 +367,7 @@ def _resolve_value(v, artifacts: list[dict]):
     if key:
         return art.get(key, v) if isinstance(art, dict) else v
     if isinstance(art, dict):
-        for k in ("nodeId", "userId", "id"):
+        for k in ("data", "nodeId", "userId", "id"):
             if art.get(k):
                 return art[k]
     return v
@@ -402,6 +424,10 @@ def _observations_block(plan: dict, observations: list[dict]) -> str:
         if tool.startswith("gitlab_"):
             result_text = raw if len(raw) <= 16000 else (
                 raw[:8000] + "\n…（中间已裁剪）…\n" + raw[-8000:])
+        elif tool == "contacts" and str((o.get("args") or {}).get("scope") or "") == "dept_tree":
+            # 组织架构 JSON 要原样交给 render_diagram：中间裁剪会直接破坏 JSON。
+            result_text = raw if len(raw) <= 8000 else (
+                raw[:8000] + "\n…（组织架构过大已截断）")
         else:
             result_text = prune_tool_result(raw)
         lines.append(f"\n{ev}步骤{o['step']} {o['tool']}（{o['purpose']}）参数："

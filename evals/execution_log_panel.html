@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>执行日志面板</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --panel: #11151f;
+      --panel-2: #141a26;
+      --border: rgba(148, 163, 184, .16);
+      --border-strong: rgba(148, 163, 184, .28);
+      --text: #e5e7eb;
+      --muted: #8b95a7;
+      --blue: #60a5fa;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(37, 99, 235, .10), transparent 60%), var(--bg);
+      color: var(--text);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    button, input { font: inherit; }
+    a { color: var(--blue); text-decoration: none; }
+    .app { display: grid; grid-template-columns: 320px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar {
+      border-right: 1px solid var(--border);
+      background: rgba(13, 17, 25, .86);
+      backdrop-filter: blur(14px);
+      display: flex; flex-direction: column; min-height: 0;
+      position: sticky; top: 0; height: 100vh;
+    }
+    .brand { padding: 18px 16px 12px; border-bottom: 1px solid var(--border); }
+    .brand h1 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
+    .brand p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+    .search-wrap { padding: 12px 12px 8px; display: flex; gap: 8px; }
+    .search {
+      flex: 1; min-width: 0; background: var(--panel); color: var(--text);
+      border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; outline: none;
+    }
+    .search:focus { border-color: rgba(96, 165, 250, .6); box-shadow: 0 0 0 3px rgba(96, 165, 250, .12); }
+    .icon-btn {
+      background: var(--panel); color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 0 10px; cursor: pointer;
+    }
+    .icon-btn:hover { border-color: var(--border-strong); background: var(--panel-2); }
+    .trace-list { overflow-y: auto; padding: 4px 8px 14px; flex: 1; }
+    .trace-item {
+      width: 100%; text-align: left; border: 1px solid transparent; color: inherit;
+      background: transparent; border-radius: 10px; padding: 9px 10px; margin: 4px 0; cursor: pointer;
+    }
+    .trace-item:hover { background: rgba(148, 163, 184, .07); }
+    .trace-item.active { background: rgba(37, 99, 235, .14); border-color: rgba(96, 165, 250, .35); }
+    .trace-top { display: flex; align-items: center; gap: 7px; }
+    .trace-id { font-family: var(--mono); font-size: 12px; color: var(--blue); }
+    .trace-time { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+    .dot.ok { background: var(--green); }
+    .dot.warn { background: var(--amber); }
+    .dot.error { background: var(--red); }
+    .trace-q {
+      margin-top: 4px; color: var(--text); font-size: 12.5px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .trace-sub { margin-top: 3px; display: flex; gap: 7px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(148, 163, 184, .07); font-size: 11px; color: var(--muted);
+    }
+    .pill.blue { color: #bfdbfe; border-color: rgba(96, 165, 250, .3); background: rgba(37, 99, 235, .14); }
+    .pill.green { color: #a7f3d0; border-color: rgba(52, 211, 153, .3); background: rgba(16, 185, 129, .12); }
+    .pill.amber { color: #fde68a; border-color: rgba(251, 191, 36, .3); background: rgba(245, 158, 11, .12); }
+    .pill.red { color: #fecaca; border-color: rgba(248, 113, 113, .3); background: rgba(239, 68, 68, .12); }
+    .pill.purple { color: #ddd6fe; border-color: rgba(167, 139, 250, .3); background: rgba(139, 92, 246, .12); }
+    .main { padding: 22px 26px 48px; min-width: 0; }
+    .topline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+    .topline .trace-title { font-family: var(--mono); font-size: 18px; font-weight: 700; color: var(--blue); }
+    .topline .meta { color: var(--muted); font-size: 12.5px; }
+    .question {
+      margin: 10px 0 16px; padding: 12px 14px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--panel); color: #dbeafe; font-size: 13.5px;
+    }
+    .cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, .16);
+    }
+    .card .label { color: var(--muted); font-size: 11.5px; }
+    .card .value { margin-top: 4px; font-size: 23px; font-weight: 750; letter-spacing: -.02em; }
+    .card .hint { margin-top: 2px; color: var(--muted); font-size: 11px; }
+    .panel {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px; margin-bottom: 16px;
+      overflow: hidden;
+    }
+    .panel-head {
+      padding: 12px 15px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 9px;
+    }
+    .panel-head h2 { margin: 0; font-size: 13.5px; }
+    .panel-head .sub { color: var(--muted); font-size: 12px; }
+    .diag-list { padding: 6px 10px 10px; display: grid; gap: 6px; }
+    .diag-item {
+      display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border-radius: 10px;
+      background: rgba(148, 163, 184, .05); border: 1px solid transparent;
+    }
+    .diag-item.error { background: rgba(239, 68, 68, .08); border-color: rgba(248, 113, 113, .22); }
+    .diag-item.warn { background: rgba(245, 158, 11, .08); border-color: rgba(251, 191, 36, .22); }
+    .diag-item.ok { background: rgba(16, 185, 129, .07); border-color: rgba(52, 211, 153, .18); }
+    .diag-badge { font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 7px; margin-top: 1px; }
+    .diag-item.error .diag-badge { color: #fecaca; background: rgba(239, 68, 68, .2); }
+    .diag-item.warn .diag-badge { color: #fde68a; background: rgba(245, 158, 11, .2); }
+    .diag-item.ok .diag-badge { color: #a7f3d0; background: rgba(16, 185, 129, .2); }
+    .diag-title { font-size: 13px; font-weight: 600; }
+    .diag-detail { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-word; }
+    .timeline { padding: 14px 15px 18px; display: grid; gap: 10px; }
+    .timeline-item {
+      border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2);
+      padding: 11px 12px; position: relative;
+    }
+    .timeline-item.error { border-color: rgba(248, 113, 113, .32); }
+    .timeline-item.warn { border-color: rgba(251, 191, 36, .28); }
+    .timeline-item.ok { border-color: rgba(52, 211, 153, .16); }
+    .event-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .event-seq {
+      font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 24px;
+    }
+    .event-title { font-size: 13px; font-weight: 650; }
+    .event-summary { margin-left: auto; color: var(--muted); font-size: 12px; font-family: var(--mono); text-align: right; }
+    .event-meta { margin-top: 5px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 11.5px; }
+    .event-payload {
+      margin-top: 8px; background: rgba(0, 0, 0, .24); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 11px; font-family: var(--mono); font-size: 11.5px;
+      color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
+      max-height: 260px; overflow: auto;
+    }
+    details.event-details summary {
+      cursor: pointer; color: var(--muted); font-size: 11.5px; margin-top: 7px; user-select: none;
+    }
+    details.event-details[open] summary { color: var(--blue); }
+    .empty { color: var(--muted); padding: 28px; text-align: center; }
+    .console-box { padding: 12px 15px; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; white-space: pre-wrap; max-height: 260px; overflow: auto; }
+    @media (max-width: 1080px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; max-height: 320px; border-right: 0; border-bottom: 1px solid var(--border); }
+      .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>执行日志面板</h1>
+      <p>只读 agent_logs.sqlite · 逐事件执行时间线</p>
+    </div>
+    <div class="search-wrap">
+      <input id="search" class="search" placeholder="搜索 trace / 问题 / 意图…">
+      <button id="refresh" class="icon-btn" title="刷新">↻</button>
+    </div>
+    <div id="traceList" class="trace-list"></div>
+  </aside>
+  <main class="main">
+    <div id="content"><div class="empty">从左侧选择一条 trace 查看执行时间线</div></div>
+  </main>
+</div>
+<script>
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtMs = (ms) => {
+  const n = Number(ms || 0);
+  if (n >= 60000) return (n / 1000).toFixed(1) + 's';
+  if (n >= 1000) return (n / 1000).toFixed(2) + 's';
+  return n + 'ms';
+};
+const statusPill = (status) => {
+  const cls = status === 'ok' ? 'green' : status === 'warn' ? 'amber' : status === 'error' ? 'red' : 'blue';
+  const label = status === 'ok' ? '成功' : status === 'warn' ? '警告' : status === 'error' ? '失败' : '信息';
+  return `<span class="pill ${cls}">${label}</span>`;
+};
+let state = { traces: [], active: '', timer: null };
+
+async function loadTraces(selectId) {
+  const q = encodeURIComponent($('#search').value.trim());
+  const res = await fetch(`/api/logs/traces?limit=80&q=${q}`);
+  const data = await res.json();
+  state.traces = data.traces || [];
+  renderTraceList();
+  if (selectId) {
+    await selectTrace(selectId);
+  } else if (!state.active && state.traces.length) {
+    await selectTrace(state.traces[0].trace_id);
+  }
+}
+
+function renderTraceList() {
+  const box = $('#traceList');
+  if (!state.traces.length) {
+    box.innerHTML = '<div class="empty">没有匹配的 trace</div>';
+    return;
+  }
+  box.innerHTML = state.traces.map((t) => `
+    <button class="trace-item ${t.trace_id === state.active ? 'active' : ''}" data-id="${esc(t.trace_id)}">
+      <div class="trace-top">
+        <span class="dot ${esc(t.status)}"></span>
+        <span class="trace-id">${esc(t.trace_id)}</span>
+        <span class="trace-time">${esc(String(t.ts || '').slice(5, 19).replace('T', ' '))}</span>
+      </div>
+      <div class="trace-q">${esc(t.question || '(无问题文本)')}</div>
+      <div class="trace-sub">
+        <span class="pill ${t.intent === 'multi_task' ? 'purple' : 'blue'}">${esc(t.intent || '未知意图')}</span>
+        <span>${fmtMs(t.latency_ms)}</span>
+        <span>工具 ${t.tools.length}</span>
+        ${t.tool_failures ? `<span style="color:var(--red)">失败 ${t.tool_failures}</span>` : ''}
+        <span style="margin-left:auto">${esc(t.sender || '')}</span>
+      </div>
+    </button>`).join('');
+  box.querySelectorAll('.trace-item').forEach((el) => {
+    el.addEventListener('click', () => selectTrace(el.dataset.id));
+  });
+}
+
+async function selectTrace(traceId) {
+  if (!traceId) return;
+  state.active = traceId;
+  renderTraceList();
+  const url = new URL(location.href);
+  url.searchParams.set('trace', traceId);
+  history.replaceState(null, '', url);
+  $('#content').innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const res = await fetch(`/api/logs/trace/${encodeURIComponent(traceId)}`);
+    if (!res.ok) throw new Error('trace 不存在或接口失败');
+    const detail = await res.json();
+    renderDetail(detail);
+  } catch (err) {
+    $('#content').innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
+  }
+}
+
+function renderDetail(detail) {
+  const { meta, stats, diagnosis, events, console: consoleLines } = detail;
+  const status = meta.error || stats.tool_failures ? 'error'
+    : (diagnosis.some((d) => d.level === 'warn') ? 'warn' : 'ok');
+  const stages = Object.entries(meta.stages || {}).map(([k, v]) => `${k} ${fmtMs(v)}`).join(' · ');
+  const cards = [
+    ['总耗时', fmtMs(stats.total_ms), stages || '—'],
+    ['模型轮次', stats.model_rounds, 'model.called 事件数'],
+    ['工具调用', stats.tool_calls, `失败 ${stats.tool_failures} 次`],
+    ['最慢工具', stats.slowest_tool_ms ? fmtMs(stats.slowest_tool_ms) : '—', '单次工具耗时'],
+    ['事件总数', stats.events, 'journal_events 条数'],
+  ];
+  $('#content').innerHTML = `
+    <div class="topline">
+      <span class="trace-title">${esc(meta.trace_id)}</span>
+      ${statusPill(status)}
+      <span class="meta">${esc(meta.ts)} · 提问人 ${esc(meta.sender || '-')} · 意图 ${esc(meta.intent || '-')} · 总耗时 ${fmtMs(meta.latency_ms)}</span>
+      <button class="icon-btn" id="copyTrace" style="margin-left:auto">复制 trace 链接</button>
+    </div>
+    <div class="question">${meta.question ? esc(meta.question) : '(本次 trace 没有捕获到问题原文)'}</div>
+    <div class="cards">
+      ${cards.map(([label, value, hint]) => `
+        <div class="card"><div class="label">${esc(label)}</div>
+          <div class="value">${esc(value)}</div><div class="hint">${esc(hint)}</div></div>`).join('')}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>慢在哪 / 诊断</h2><span class="sub">${diagnosis.length} 条结论</span></div>
+      <div class="diag-list">
+        ${diagnosis.map((d) => `
+          <div class="diag-item ${esc(d.level)}">
+            <span class="diag-badge">${d.level === 'error' ? '异常' : d.level === 'warn' ? '注意' : '正常'}</span>
+            <div><div class="diag-title">${esc(d.title)}</div>
+            <div class="diag-detail">${esc(d.detail)}</div></div>
+          </div>`).join('')}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>执行时间线</h2><span class="sub">${events.length} 个事件</span></div>
+      <div class="timeline">
+        ${events.length ? events.map((e, i) => `
+          <div class="timeline-item ${esc(e.status)}">
+            <div class="event-head">
+              <span class="event-seq">#${i + 1}</span>
+              <span class="event-title">${esc(e.title)}</span>
+              ${statusPill(e.status)}
+              ${e.latency_ms != null ? `<span class="pill">${fmtMs(e.latency_ms)}</span>` : ''}
+              ${e.offset_ms != null ? `<span class="pill">+${fmtMs(e.offset_ms)}</span>` : ''}
+              <span class="event-summary">${esc(e.summary || '')}</span>
+            </div>
+            <div class="event-meta">
+              <span style="font-family:var(--mono)">${esc(e.event)}</span>
+              <span>${esc(e.ts)}</span>
+            </div>
+            <details class="event-details">
+              <summary>查看原始 payload</summary>
+              <div class="event-payload">${esc(JSON.stringify(e.payload, null, 2))}</div>
+            </details>
+          </div>`).join('') : '<div class="empty">这条 trace 没有 journal 事件</div>'}
+      </div>
+    </section>
+    ${meta.answer ? `
+    <section class="panel">
+      <div class="panel-head"><h2>最终答复</h2></div>
+      <div class="event-payload" style="margin:12px 15px">${esc(meta.answer)}</div>
+    </section>` : ''}
+    ${consoleLines && consoleLines.length ? `
+    <section class="panel">
+      <div class="panel-head"><h2>控制台日志</h2><span class="sub">${consoleLines.length} 行</span></div>
+      <div class="console-box">${esc(consoleLines.join('\n'))}</div>
+    </section>` : ''}
+  `;
+  const copyBtn = $('#copyTrace');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(location.href); copyBtn.textContent = '已复制'; }
+      catch (e) { copyBtn.textContent = '复制失败'; }
+      setTimeout(() => { copyBtn.textContent = '复制 trace 链接'; }, 1400);
+    });
+  }
+}
+
+$('#search').addEventListener('input', () => {
+  clearTimeout(state.timer);
+  state.timer = setTimeout(() => loadTraces(''), 250);
+});
+$('#refresh').addEventListener('click', () => loadTraces(state.active));
+const initialTrace = new URLSearchParams(location.search).get('trace');
+loadTraces(initialTrace || '');
+setInterval(() => { if (document.visibilityState === 'visible') loadTraces(state.active); }, 15000);
+</script>
+</body>
+</html>

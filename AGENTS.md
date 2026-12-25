@@ -406,7 +406,22 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           会先变成一个独立待答任务，答复里就会出现用户从没提过的条件。
           黄金用例 sub_question_validity_owner（编造条件不升级成任务、不变成缺口；
           用户真说过的条件不误杀；两条真诉求仍升级 multi_task）。
-  已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
+  已收敛（2026-12-25）：模型账户余额不足（402）识别与账户级熔断
+          · `pipeline/degrade.py::is_billing_error` + `BILLING_ANSWER`（明确提示充值/换 LLM_API_KEY）；
+            `reply_bot._note_model_error` 对 402 触发全局长冷却（MODEL_BILLING_COOLDOWN_SECONDS=600），
+            预热循环不再持续撞接口；黄金用例 tests/test_billing_failure.py。
+  已收敛（2026-12-25 tfb1d9da1）：多步组织架构图 + 人数查询
+           · planner `max_tokens` 600→1200（中文多步 JSON 不再截断回退 ReAct）；
+           · 通用绘图工具 `render_diagram`（`app/tools/diagram_tools.py`，tree/flow/bar，
+             PIL 中文渲染，上传图床返回 markdown 图片；归 `image_gen` 能力，不封装专用工具）；
+           · `contacts` 新增 `scope=dept_tree`（含负责人/人数的层级 JSON，可含直属成员）；
+           · 部门多候选计数：`directory_tools.describe_dept_candidates` 并发取 memberCount
+             逐项列人数，`maybe_answer_dept_members` 歧义分支直接答人数；
+           · 执行日志面板：`evals/answer_dashboard.py` `/logs` + `/api/logs/traces` +
+             `/api/logs/trace/{trace_id}`，前端 `evals/execution_log_panel.html`
+             （统计卡片/诊断/执行时间线，只读 agent_logs.sqlite）；
+           · 黄金用例 `tests/test_diagram_and_trace_panel.py` + `run_verified.py::diagram_dept_panel_loop`。
+已清理（2026-12-24）：旧味道代码清零（AST 扫描：模块级死定义 0、未用导入 0）
           · 删除无任何引用/测试的死代码 36 处（模块级函数/常量/残留兼容别名：
             casual_chat.PERSONA_RE/PERSONA_SOURCE_RE/is_persona、fast_path 旧别名视图、
             reply_bot._clarify_slot_free/_IMPL_REFUSAL/run_tool、chat_tools.send_clarify_card 系列、

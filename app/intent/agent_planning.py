@@ -25,7 +25,9 @@ PLANNER_SYSTEM = (
     '{"tool": "工具名", "args": {...}, "purpose": "这一步为什么"}]}\n'
     "</output_format>\n"
     "<rules>\n"
-    "- 闲聊、常识、写文案、画图/视频 → need_tools=false，steps=[]\n"
+    "- 闲聊、常识、写文案、开放式文生图/视频 → need_tools=false，steps=[]；"
+    "但结构化绘图（组织架构图/树形图/流程图/柱状图/统计图）必须用 render_diagram，"
+    "数据来自通讯录/群聊/文档等真实查询时先规划查询步骤，再在 ReAct 里把真实结果整理成 data 调 render_diagram\n"
     "- 凡是需要精确计算/枚举/逻辑验证的问题，必须用 run_calculation 把约束写成代码实际运行，"
     "用 print(...) 或 result 变量输出结果；严禁心算后直接给数字、排名或真假结论。\n"
     "- 需要事实/文件/日程/人员/纪要/群消息 → need_tools=true，必须规划工具，最多 4 步\n"
@@ -115,6 +117,12 @@ PLANNER_SYSTEM = (
     '{"need_tools":true,"goal":"穷举所有排列并按真假约束筛选","steps":['
     '{"tool":"run_calculation","args":{"code":"from itertools import permutations\\n'
     'result=list(permutations(range(1,5)))"},"purpose":"用代码穷举所有排列并验证约束"}]}\n'
+    '问：根据公司研发中心架构生成一张组织架构图，并告诉我研发中心有多少人\n'
+    '{"need_tools":true,"goal":"取研发中心组织架构数据并统计人数，再生成组织架构图","steps":['
+    '{"tool":"contacts","args":{"scope":"dept_tree","dept":"研发中心","include_members":1},'
+    '"purpose":"取部门层级/负责人/人数；若匹配到多个同名部门，用完整路径重查"},'
+    '{"tool":"contacts","args":{"scope":"search","dept":"研发中心"},'
+    '"purpose":"统计该部门人数"}]}\n'
     "</examples>"
 )
 
@@ -127,7 +135,14 @@ PLANNER_TOOL_HINTS = {
     "search_chat": '群消息统一入口；参数 keyword、days、message_id。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论；读单条消息/引用链传 message_id',
     "contacts": '通讯录统一入口：scope=search 查人/部门成员/某职位（name 姓名或单个姓氏、dept、role、gender）；'
                 'scope=profile 查档案/部门/职位/直属主管（name 或 user_id；不传=提问者本人）；'
-                'scope=group 查本群是什么群 + 全量成员（人类/机器人分开）。只用于身份/组织信息，不用于性格/画像/群聊行为分析',
+                'scope=group 查本群是什么群 + 全量成员（人类/机器人分开）；'
+                'scope=dept_tree 查部门组织架构树（dept 可选；include_members=1 含直属成员），'
+                '返回带负责人/人数的层级 JSON，可交给 render_diagram 画组织架构图。'
+                '只用于身份/组织信息，不用于性格/画像/群聊行为分析',
+    "render_diagram": '通用绘图：把结构化数据画成中文图片（返回 markdown 图片，随答复发送）。'
+                      'kind=tree 树形图/组织架构图（data=嵌套 JSON 如 {"label":"...","children":[...]} 或缩进大纲）；'
+                      'kind=flow 流程图（data=步骤列表）；kind=bar 柱状图（data={"标签":数值}）；title=标题。'
+                      '画组织架构图先用 contacts{scope:"dept_tree",dept:"部门",include_members:1} 取真实数据再绘图',
     "minutes": '会议纪要；传 query、days 检索，传 id 读该纪要的摘要与行动项',
     "search_web": '联网搜索实时/外部信息；参数 query、days（可选）',
     "mcp": '调用外部 MCP 只读服务；参数 server、tool、args（JSON 字符串，如 args="{\\"city\\":\\"北京\\"}"）。'

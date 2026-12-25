@@ -13,7 +13,9 @@ CHAIN_DEFAULTS: dict[str, dict] = {
     "clarify": {"temperature": 0.3, "max_tokens": 300},
     "roleplay": {"temperature": 0.7, "max_tokens": 600},
     "tool_choice": {"temperature": 0.0, "max_tokens": 400},
-    "planner": {"temperature": 0.1, "max_tokens": 600},
+    # 2026-12-25：规划器输出含多步 args/purpose 的中文 JSON，600 tokens 会被截断
+    # 导致 JSON 解析失败回退 ReAct（tfb1d9da1 106s 耗尽预算）；提高到 1200。
+    "planner": {"temperature": 0.1, "max_tokens": 1200},
     "answer": {"temperature": 0.2, "max_tokens": 2048},
     "rewrite": {"temperature": 0.0, "max_tokens": 1200},
     "taxonomy": {"temperature": 0.0, "max_tokens": 300},

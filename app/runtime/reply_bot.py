@@ -101,8 +101,9 @@ from app.agent_core.pipeline.decision import (
 from app.agent_core.pipeline.admission import IMPL_REFUSAL, decide_inbound
 from app.agent_core.pipeline.plan import eligible_fast_paths
 from app.agent_core.pipeline.degrade import (
-    GENERIC_ANSWER, MODEL_ERROR_ANSWER, RATE_LIMIT_ANSWER, decide_failure,
-    error_text, failure_reason, failure_text,
+    BILLING_ANSWER, GENERIC_ANSWER, MODEL_ERROR_ANSWER, RATE_LIMIT_ANSWER,
+    decide_failure, error_text, failure_reason, failure_text,
+    is_billing_error as _is_billing_error,
     is_rate_limit as _is_rate_limit,
 )
 from app.agent_core.semantic_router import EXPANDED_ROUTE_INTENTS
@@ -291,9 +292,10 @@ from app.tools.chat_tools import (
 )
 from app.tools.directory_tools import (
     _dept_children,
-    _dept_member_count, _find_role_members_in_dept, _format_contact_lines, _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _resolve_dept_target, _search_people_by_title, _tool_search_contact, _tool_user_detail,
-    get_dept_leaders,
+    _dept_member_count, _find_role_members_in_dept, _format_contact_lines, _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _resolve_dept_target, _search_people_by_title, _tool_dept_tree, _tool_search_contact, _tool_user_detail,
+    describe_dept_candidates, get_dept_leaders,
 )
+from app.tools.diagram_tools import tool_render_diagram
 from app.tools.document_tools import (
     _tool_read_doc, _tool_search_drive,
 )
@@ -600,6 +602,8 @@ INTENT_GATE_ENFORCE_ALL = os.getenv("INTENT_GATE_ENFORCE_ALL", "1") != "0"
 # 回答模型硬故障话术与异常分类的唯一实现：app.agent_core.pipeline.degrade。
 # 回答模型故障后的按群短冷却：模型已不可达时继续干等 60s 只会更糟，先直接说明。
 MODEL_ERROR_COOLDOWN = int(os.getenv("MODEL_ERROR_COOLDOWN_SECONDS", "20"))
+# 账户余额不足（402）是账户级硬故障：重试/换同账号模型都不会恢复，长冷却避免每轮撞接口与刷日志。
+MODEL_BILLING_COOLDOWN = int(os.getenv("MODEL_BILLING_COOLDOWN_SECONDS", "600"))
 _model_answer_fail_until: dict[str, float] = {}
 _model_answer_fail_reason: dict[str, str] = {}
 
@@ -660,6 +664,15 @@ def _note_model_error(exc: Exception, chat_id: str = "") -> None:
     """
     global _model_block_until
     detail = f"{type(exc).__name__}: {str(exc)[:200]}"
+    if _is_billing_error(exc):
+        until = time.time() + MODEL_BILLING_COOLDOWN
+        _model_block_until = until
+        reason = failure_reason(exc)
+        if not MODEL_TURN_ERROR.get():
+            MODEL_TURN_ERROR.set(reason)
+        _trace_set("model_error", reason)
+        print(f"[MODEL] 账户余额不足(402)，全局暂停模型调用 {MODEL_BILLING_COOLDOWN}s | {detail}")
+        return
     if _is_rate_limit(exc):
         wait = _rate_limit_wait_seconds(exc)
         until = time.time() + wait
@@ -1012,6 +1025,8 @@ async def _intent_warm_loop() -> None:
             if await _intent_warm_once():
                 print("[INTENT] 前缀缓存预热完成")
         except Exception as e:
+            if _is_billing_error(e):
+                _note_model_error(e)
             print(f"[INTENT] 预热跳过: {type(e).__name__}: {str(e)[:60]}")
         await asyncio.sleep(max(30.0, INTENT_WARM_INTERVAL))
 
@@ -1471,10 +1486,15 @@ def build_messages(chat_id: str, sender: str, question: str,
         "查不到就直接说「没有查到相关消息」。\n"
         '- contacts {"scope":"search","name":"姓名"} 或 {"scope":"search","dept":"部门名","role":"岗位"} 查人/部门成员（仅公开字段）；'
         '{"scope":"profile","name":"姓名"} 或 {"scope":"profile","user_id":"userId"} 查档案（部门/职位/直属主管/角色），'
-        '不传参数=查提问者本人；{"scope":"group"} 查本群群名/群主/全量成员。'
+        '不传参数=查提问者本人；{"scope":"group"} 查本群群名/群主/全量成员；'
+        '{"scope":"dept_tree","dept":"部门名","include_members":1} 查部门层级树（含负责人/人数/直属成员，返回 JSON）。'
         '查「XX的主管/上级/汇报线」必须用 scope="profile"，不要用 scope="search" 拼凑，'
         '也不要让用户自己提供部门；若直属主管未维护，工具会自动返回所属部门/上级部门负责人，'
         '直接采用这些结果回答。\n'
+        '- render_diagram {"kind":"tree","title":"组织架构图","data":"{...}"} 通用绘图（tree 树形图/组织架构图、'
+        'flow 流程图、bar 柱状图），返回可直接显示的 markdown 图片；'
+        '画组织架构图先用 contacts{scope:"dept_tree",dept,include_members:1} 取真实数据，'
+        '把返回的 JSON 作为 data 传给 render_diagram；工具结果里的 markdown 图片链接必须原样保留在答复中。\n'
         "（查人是允许且推荐的能力：scope=\"search\" 只返回公开字段如姓名/职位/部门。"
         "用户问「XX 是谁」「XX 的个人信息」「XX 部门有哪些人」时必须调用 contacts，"
         "不要以隐私为由拒绝公开字段查询；手机号等敏感字段系统会自动脱敏，查不到就如实说。）\n"
@@ -2085,6 +2105,8 @@ async def _tool_contacts(args: dict, ctx: dict) -> str:
     scope = str(a.get("scope") or "").strip().lower()
     if scope == "group":
         return await _tool_list_group_members({}, ctx)
+    if scope == "dept_tree":
+        return await _tool_dept_tree(a, ctx)
     has_filter = any(str(a.get(k) or "").strip() for k in ("name", "dept", "role", "gender"))
     is_profile = (scope == "profile"
                   or (scope != "search" and str(a.get("user_id") or "").strip())
@@ -2148,13 +2170,17 @@ TOOL_REGISTRY = ToolRegistry({
     "contacts": {
         "desc": "通讯录统一入口：scope=search 按 name/dept/role/gender 查人（默认，仅公开字段，"
                 "中文姓名优先，limit 控制条数默认 8）；scope=profile 查档案（部门/职位/直属主管/角色；"
-                "传 name 或 user_id，不传=提问者本人）；scope=group 查本群群名/群主/全量成员",
+                "传 name 或 user_id，不传=提问者本人）；scope=group 查本群群名/群主/全量成员；"
+                "scope=dept_tree 查部门层级树（dept 可选，include_members=1 含直属成员，depth 默认 3），"
+                "返回带负责人/人数的 JSON，可交给 render_diagram 画组织架构图",
         "params": {"scope": {"required": False, "type": "str"},
                    "name": {"required": False, "type": "str"},
                    "dept": {"required": False, "type": "str"},
                    "role": {"required": False, "type": "str"},
                    "gender": {"required": False, "type": "str"},
                    "user_id": {"required": False, "type": "str"},
+                   "include_members": {"required": False, "type": "int"},
+                   "depth": {"required": False, "type": "int"},
                    "limit": {"required": False, "type": "int"}},
         "run": _tool_contacts,
         "cache": None,  # 含个人信息，不缓存（PRD §5.9）
@@ -2419,6 +2445,18 @@ TOOL_REGISTRY = ToolRegistry({
         "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）",
         "params": {"code": {"required": True, "type": "str"}},
         "run": TOOL_HANDLERS.inject("run_calculation"),
+        "cache": None,
+        "requires_confirmation": False,
+    },
+    "render_diagram": {
+        "desc": "把结构化数据渲染成中文图片并返回可发送的 markdown 图片（通用绘图）："
+                "kind=tree 树形图/组织架构图（data 为嵌套 JSON 或缩进大纲）、"
+                "kind=flow 流程图（步骤列表/每行一步）、kind=bar 柱状图（{标签:数值}）；"
+                "title 为图片标题。需要先查到的真实数据时先调对应查询工具再绘图",
+        "params": {"kind": {"required": False, "type": "str"},
+                   "title": {"required": False, "type": "str"},
+                   "data": {"required": True, "type": "str"}},
+        "run": tool_render_diagram,
         "cache": None,
         "requires_confirmation": False,
     },
@@ -3931,7 +3969,7 @@ async def _make_plan(chat_id: str, sender: str, question: str,
                     model=AGNES_MODEL,
                     messages=[{"role": "system", "content": sys_prompt},
                               {"role": "user", "content": user_content}],
-                    max_tokens=600, temperature=0.1,
+                    max_tokens=1200, temperature=0.1,
                 ),
                 timeout=min(25.0, remaining))
             content = resp.choices[0].message.content or ""
@@ -5635,6 +5673,18 @@ async def maybe_answer_dept_members(chat_id: str, sender: str, question: str,
         return f"{display_name(sender, sender_id)}，通讯录查询失败了，稍后再试一下 🙏"
     if "没有找到" in obs:
         return f"{display_name(sender, sender_id)}，通讯录里没有找到「{dept}」的成员。"
+    if "匹配到" in obs and "个部门" in obs:
+        # 部门名有歧义（如 HR 匹配到 HRBP/HRBP一组…）：给出每个候选部门的人数，
+        # 不替用户猜一个；比只回「匹配到 N 个部门，请重问」更完整（I2）。
+        try:
+            summary = await asyncio.wait_for(
+                describe_dept_candidates(dept), timeout=min(30.0, budget))
+        except Exception as e:
+            print(f"[DEPT] 多候选人数统计失败: {type(e).__name__}: {e}")
+            summary = None
+        if summary:
+            return f"{display_name(sender, sender_id)}，{summary}"
+        return f"{display_name(sender, sender_id)}，{obs}"
     last_people[(chat_id, sender)] = _parse_people_from_text(obs)
     # 「有几个人，以及分别是谁」：既要数量也要名单，不能只回数量
     wants_names = bool(re.search(
