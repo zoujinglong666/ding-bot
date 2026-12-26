@@ -7,22 +7,25 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #070a11;
-      --panel: #0f1420;
-      --panel-2: #131a2a;
-      --panel-3: #182132;
+      --bg: #060910;
+      --surface: #0c121d;
+      --surface-2: #111a29;
+      --surface-3: #172235;
       --border: rgba(148, 163, 184, .14);
-      --border-strong: rgba(148, 163, 184, .28);
-      --text: #e8edf6;
-      --muted: #8b97ab;
-      --blue: #78a6ff;
+      --border-strong: rgba(148, 163, 184, .3);
+      --text: #e8eef8;
+      --muted: #8b98ae;
+      --faint: #64748b;
+      --blue: #7aa8ff;
       --blue-strong: #3b82f6;
       --green: #34d399;
       --amber: #fbbf24;
       --red: #fb7185;
       --purple: #a78bfa;
+      --cyan: #22d3ee;
       --radius: 14px;
-      --shadow: 0 14px 34px rgba(0, 0, 0, .28);
+      --radius-sm: 10px;
+      --shadow: 0 16px 38px rgba(0, 0, 0, .34);
       --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
     * { box-sizing: border-box; }
@@ -30,73 +33,66 @@
     body {
       margin: 0;
       background:
-        radial-gradient(1000px 520px at 8% -12%, rgba(59, 130, 246, .14), transparent 62%),
-        radial-gradient(900px 520px at 100% 0%, rgba(139, 92, 246, .10), transparent 58%),
+        radial-gradient(900px 480px at 8% -12%, rgba(59, 130, 246, .12), transparent 62%),
+        radial-gradient(800px 480px at 100% 0%, rgba(139, 92, 246, .08), transparent 58%),
         var(--bg);
       color: var(--text);
       font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       -webkit-font-smoothing: antialiased;
     }
-    button, input { font: inherit; }
+    button, input, select { font: inherit; }
     button { transition: background .16s ease, border-color .16s ease, transform .12s ease, color .16s ease; }
     button:active { transform: translateY(1px); }
-    button:focus-visible, input:focus-visible, summary:focus-visible {
+    button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
       outline: 2px solid rgba(120, 166, 255, .8); outline-offset: 2px;
     }
     ::-webkit-scrollbar { width: 9px; height: 9px; }
     ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, .22); border-radius: 99px; border: 2px solid transparent; background-clip: padding-box; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, .38); background-clip: padding-box; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, .4); background-clip: padding-box; }
     ::-webkit-scrollbar-track { background: transparent; }
-    .app { display: grid; grid-template-columns: 360px minmax(0, 1fr); min-height: 100vh; }
-    .sidebar {
-      border-right: 1px solid var(--border);
-      background: rgba(11, 15, 24, .86);
-      backdrop-filter: blur(18px);
-      display: flex; flex-direction: column; min-height: 0;
-      position: sticky; top: 0; height: 100vh;
+
+    .shell { min-height: 100vh; display: flex; flex-direction: column; }
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+      background: rgba(8, 12, 20, .88); border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(18px); flex-wrap: wrap;
     }
-    .brand { padding: 20px 16px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: flex-start; gap: 11px; }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 190px; }
     .brand-mark {
-      width: 34px; height: 34px; border-radius: 11px; flex: 0 0 auto;
-      display: grid; place-items: center; font-size: 17px;
-      background: linear-gradient(135deg, rgba(59, 130, 246, .32), rgba(139, 92, 246, .26));
-      border: 1px solid rgba(120, 166, 255, .34);
+      width: 32px; height: 32px; border-radius: 10px; flex: 0 0 auto;
+      display: grid; place-items: center; font-size: 16px;
+      background: linear-gradient(135deg, rgba(59, 130, 246, .32), rgba(139, 92, 246, .24));
+      border: 1px solid rgba(120, 166, 255, .32);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
     }
-    .brand h1 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
-    .brand p { margin: 3px 0 0; color: var(--muted); font-size: 11.5px; }
-    .search-wrap { padding: 12px 12px 6px; display: flex; gap: 8px; }
-    .search-box { position: relative; flex: 1; min-width: 0; display: flex; }
+    .brand h1 { margin: 0; font-size: 15px; letter-spacing: -.01em; }
+    .brand p { margin: 1px 0 0; color: var(--muted); font-size: 11px; }
+    .top-search { flex: 1; min-width: 220px; display: flex; position: relative; }
     .search {
-      flex: 1; min-width: 0; background: var(--panel); color: var(--text);
-      border: 1px solid var(--border); border-radius: 10px; padding: 9px 30px 9px 11px; outline: none;
-      transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+      flex: 1; min-width: 0; background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; padding: 8px 30px 8px 12px; outline: none;
     }
-    .search:focus { border-color: rgba(120, 166, 255, .65); background: var(--panel-2); box-shadow: 0 0 0 3px rgba(59, 130, 246, .13); }
+    .search:focus { border-color: rgba(120, 166, 255, .65); background: var(--surface-2); box-shadow: 0 0 0 3px rgba(59, 130, 246, .13); }
     .clear-btn {
       position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
       border: 0; background: transparent; color: var(--muted); cursor: pointer;
-      width: 22px; height: 22px; border-radius: 7px; display: none; place-items: center; font-size: 15px; line-height: 1;
+      width: 22px; height: 22px; border-radius: 7px; display: none; place-items: center; font-size: 15px;
     }
     .clear-btn.show { display: grid; }
     .clear-btn:hover { background: rgba(148, 163, 184, .14); color: var(--text); }
-    .icon-btn {
-      background: var(--panel); color: var(--text); border: 1px solid var(--border);
-      border-radius: 10px; padding: 0 11px; cursor: pointer; white-space: nowrap;
-      display: inline-flex; align-items: center; gap: 5px;
+    .top-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .select, .icon-btn {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 7px 10px; cursor: pointer; white-space: nowrap;
     }
-    .icon-btn:hover { border-color: var(--border-strong); background: var(--panel-2); }
-    .icon-btn.spinning .icon { animation: spin .7s linear infinite; }
+    .icon-btn { display: inline-flex; align-items: center; gap: 5px; }
+    .icon-btn:hover, .select:hover { border-color: var(--border-strong); background: var(--surface-2); }
+    .icon-btn.primary { border-color: rgba(120, 166, 255, .42); color: #dbeafe; background: rgba(37, 99, 235, .16); }
+    .icon-btn.spinning .icon { animation: spin .7s linear infinite; display: inline-block; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .refresh-row {
-      padding: 6px 13px 8px; color: var(--muted); font-size: 11px;
-      display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
-    }
     .live-state { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 11.5px; }
-    .live-dot {
-      width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto;
-      box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
-    }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
     .live-dot.live { background: var(--green); animation: livePulse 1.8s ease-out infinite; }
     .live-dot.polling { background: var(--amber); }
     .live-dot.paused { background: #64748b; }
@@ -106,28 +102,50 @@
       70% { box-shadow: 0 0 0 7px rgba(52, 211, 153, 0); }
       100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
     }
-    .filter-row { padding: 0 12px 8px; display: flex; gap: 5px; flex-wrap: wrap; }
+    .refresh-hint { color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+    .workspace { display: grid; grid-template-columns: 360px minmax(0, 1fr); flex: 1; min-height: 0; }
+    .sidebar {
+      border-right: 1px solid var(--border);
+      background: rgba(9, 13, 22, .78);
+      display: flex; flex-direction: column; min-height: 0;
+      position: sticky; top: 53px; height: calc(100vh - 53px);
+    }
+    .side-section { padding: 10px 12px 6px; border-bottom: 1px solid var(--border); }
+    .side-title { color: var(--muted); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; margin-bottom: 7px; }
+    .chip-row { display: flex; gap: 5px; flex-wrap: wrap; }
     .chip {
       border: 1px solid var(--border); background: rgba(148, 163, 184, .05);
       color: var(--muted); border-radius: 999px; padding: 3px 9px; font-size: 11px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px;
     }
     .chip:hover { color: var(--text); border-color: var(--border-strong); }
     .chip.active { color: #dbeafe; border-color: rgba(120, 166, 255, .45); background: rgba(59, 130, 246, .16); }
-    .list-meta { padding: 0 14px 4px; color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; align-items: center; }
-    .link-btn {
-      background: transparent; border: 0; color: var(--blue); cursor: pointer;
-      padding: 0; font-size: 11px; white-space: nowrap; flex: 0 0 auto;
-    }
+    .chip .cnt { color: var(--faint); font-size: 10px; }
+    .chip.active .cnt { color: #bfdbfe; }
+    .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .filter-grid .select { width: 100%; font-size: 12px; padding: 6px 8px; }
+    .filter-grid .wide { grid-column: 1 / -1; }
+    .list-meta { padding: 8px 14px 4px; color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .link-btn { background: transparent; border: 0; color: var(--blue); cursor: pointer; padding: 0; font-size: 11px; white-space: nowrap; }
     .trace-list { overflow-y: auto; padding: 2px 8px 14px; flex: 1; }
     .trace-item {
       width: 100%; text-align: left; border: 1px solid transparent; color: inherit;
-      background: transparent; border-radius: 11px; padding: 10px 11px; margin: 4px 0; cursor: pointer;
+      background: transparent; border-radius: 11px; padding: 10px 11px 10px 14px; margin: 4px 0; cursor: pointer;
+      position: relative;
     }
+    .trace-item::before {
+      content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px;
+      border-radius: 99px; background: transparent;
+    }
+    .trace-item.ok::before { background: rgba(52, 211, 153, .55); }
+    .trace-item.warn::before { background: rgba(251, 191, 36, .65); }
+    .trace-item.error::before { background: rgba(251, 113, 133, .75); }
+    .trace-item.running::before { background: rgba(122, 168, 255, .85); }
     .trace-item:hover { background: rgba(148, 163, 184, .07); }
-    .trace-item.active { background: linear-gradient(135deg, rgba(59, 130, 246, .17), rgba(59, 130, 246, .08)); border-color: rgba(120, 166, 255, .38); }
-    .trace-item.running { border-color: rgba(120, 166, 255, .25); }
+    .trace-item.active { background: linear-gradient(135deg, rgba(59, 130, 246, .17), rgba(59, 130, 246, .07)); border-color: rgba(120, 166, 255, .38); }
     .trace-top { display: flex; align-items: center; gap: 7px; }
-    .trace-id { font-family: var(--mono); font-size: 12px; color: var(--blue); }
+    .trace-id { font-family: var(--mono); font-size: 12px; color: var(--blue); overflow: hidden; text-overflow: ellipsis; }
     .trace-time { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
     .dot.ok { background: var(--green); }
@@ -135,13 +153,13 @@
     .dot.error { background: var(--red); }
     .dot.running { background: var(--blue); animation: livePulse 1.6s ease-out infinite; }
     .trace-q {
-      margin-top: 4px; color: var(--text); font-size: 12.5px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      margin-top: 4px; color: var(--text); font-size: 12.5px; line-height: 1.45;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
     }
-    .trace-sub { margin-top: 3px; display: flex; gap: 7px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+    .trace-sub { margin-top: 5px; display: flex; gap: 6px; color: var(--muted); font-size: 11px; flex-wrap: wrap; align-items: center; }
     .pill {
-      display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
-      border: 1px solid var(--border); background: rgba(148, 163, 184, .07); font-size: 11px; color: var(--muted);
+      display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(148, 163, 184, .07); font-size: 10.5px; color: var(--muted);
       white-space: nowrap;
     }
     .pill.blue { color: #bfdbfe; border-color: rgba(96, 165, 250, .3); background: rgba(37, 99, 235, .14); }
@@ -149,45 +167,72 @@
     .pill.amber { color: #fde68a; border-color: rgba(251, 191, 36, .3); background: rgba(245, 158, 11, .12); }
     .pill.red { color: #fecaca; border-color: rgba(248, 113, 113, .3); background: rgba(239, 68, 68, .12); }
     .pill.purple { color: #ddd6fe; border-color: rgba(167, 139, 250, .3); background: rgba(139, 92, 246, .12); }
-    .main { padding: 24px 28px 56px; min-width: 0; }
-    .topline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+    .pill.cyan { color: #a5f3fc; border-color: rgba(34, 211, 238, .3); background: rgba(8, 145, 178, .14); }
+    .load-more-wrap { padding: 4px 12px 12px; }
+    .load-more-wrap button { width: 100%; justify-content: center; }
+    .keyboard-hint { padding: 0 14px 10px; color: var(--faint); font-size: 10.5px; line-height: 1.6; }
+    .keyboard-hint kbd { font-family: var(--mono); font-size: 10px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; background: rgba(148, 163, 184, .07); color: var(--muted); }
+
+    .main { padding: 20px 26px 64px; min-width: 0; }
+    .detail-head {
+      position: sticky; top: 53px; z-index: 20;
+      margin: -20px -26px 16px; padding: 14px 26px 0;
+      background: rgba(6, 9, 16, .9); backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topline { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 8px; }
     .topline .trace-title { font-family: var(--mono); font-size: 19px; font-weight: 750; color: var(--blue); letter-spacing: -.01em; }
     .topline .meta { color: var(--muted); font-size: 12.5px; }
+    .head-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+    .head-actions .icon-btn { padding: 5px 9px; font-size: 11.5px; }
+    .tablist { display: flex; gap: 2px; margin-top: 4px; overflow-x: auto; }
+    .tab {
+      border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
+      padding: 9px 13px; cursor: pointer; font-size: 12.5px; white-space: nowrap;
+    }
+    .tab:hover { color: var(--text); }
+    .tab[aria-selected="true"] { color: #dbeafe; border-bottom-color: var(--blue); }
+    .tab .badge { margin-left: 5px; font-size: 10px; color: var(--muted); }
     .question {
       margin: 12px 0 16px; padding: 13px 15px; border-radius: 13px;
-      border: 1px solid var(--border); background: linear-gradient(180deg, var(--panel-2), var(--panel)); color: #dbeafe; font-size: 13.5px;
-      white-space: pre-wrap; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03);
+      border: 1px solid var(--border); background: linear-gradient(180deg, var(--surface-2), var(--surface));
+      color: #dbeafe; font-size: 13.5px; white-space: pre-wrap;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03);
     }
-    .cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 11px; margin-bottom: 16px; }
-    .card {
-      background: linear-gradient(180deg, rgba(24, 33, 50, .75), var(--panel)); border: 1px solid var(--border); border-radius: 13px; padding: 13px 14px;
-      box-shadow: var(--shadow); transition: border-color .16s ease, transform .16s ease;
-    }
-    .card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
-    .card .label { color: var(--muted); font-size: 11.5px; }
-    .card .value { margin-top: 5px; font-size: 22px; font-weight: 750; letter-spacing: -.02em; }
-    .card .hint { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.45; }
-    .panel {
-      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 16px;
-      overflow: hidden; box-shadow: 0 8px 22px rgba(0, 0, 0, .14);
-    }
-    .panel-head {
-      padding: 13px 16px; border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
-      background: rgba(148, 163, 184, .02);
-    }
-    .panel-head h2 { margin: 0; font-size: 13.5px; letter-spacing: .01em; }
-    .panel-head .sub { color: var(--muted); font-size: 12px; }
     .running-banner {
       display: flex; align-items: center; gap: 10px; margin: 0 0 16px; padding: 11px 14px;
       border-radius: 12px; border: 1px solid rgba(120, 166, 255, .35);
-      background: linear-gradient(90deg, rgba(59, 130, 246, .16), rgba(59, 130, 246, .05));
+      background: linear-gradient(90deg, rgba(59, 130, 246, .16), rgba(59, 130, 246, .04));
       color: #dbeafe; font-size: 12.5px;
     }
     .running-banner .spinner {
       width: 15px; height: 15px; border-radius: 50%; border: 2px solid rgba(191, 219, 254, .35);
       border-top-color: #bfdbfe; animation: spin .8s linear infinite; flex: 0 0 auto;
     }
+    .cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 11px; margin-bottom: 16px; }
+    .card {
+      background: linear-gradient(180deg, rgba(23, 34, 53, .7), var(--surface)); border: 1px solid var(--border);
+      border-radius: 13px; padding: 12px 13px; box-shadow: var(--shadow);
+    }
+    .card .label { color: var(--muted); font-size: 11.5px; }
+    .card .value { margin-top: 4px; font-size: 21px; font-weight: 750; letter-spacing: -.02em; }
+    .card .hint { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+    .card.accent-blue .value { color: #bfdbfe; }
+    .card.accent-green .value { color: #a7f3d0; }
+    .card.accent-amber .value { color: #fde68a; }
+    .card.accent-red .value { color: #fecaca; }
+    .panel {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      margin-bottom: 16px; overflow: hidden; box-shadow: 0 8px 22px rgba(0, 0, 0, .16);
+    }
+    .panel-head {
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+      background: rgba(148, 163, 184, .02);
+    }
+    .panel-head h2 { margin: 0; font-size: 13.5px; letter-spacing: .01em; }
+    .panel-head .sub { color: var(--muted); font-size: 12px; }
+    .panel-body { padding: 14px 15px 16px; }
     .skeleton { display: grid; gap: 12px; padding-top: 6px; }
     .sk-line, .sk-card {
       border-radius: 12px; border: 1px solid var(--border);
@@ -197,14 +242,10 @@
     .sk-line { height: 46px; } .sk-card { height: 96px; }
     .sk-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 11px; }
     @keyframes shimmer { from { background-position: 180% 0; } to { background-position: -20% 0; } }
-    .timeline-filters { display: flex; gap: 5px; margin-left: auto; flex-wrap: wrap; }
-    .timeline-filters .chip { padding: 2px 8px; font-size: 10.5px; }
-    .event-flash { animation: fadeSlide .22s ease both; }
-    @keyframes fadeSlide { from { opacity: .45; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-    .keyboard-hint { padding: 0 14px 10px; color: #64748b; font-size: 10.5px; line-height: 1.6; }
-    .keyboard-hint kbd { font-family: var(--mono); font-size: 10px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; background: rgba(148, 163, 184, .07); color: var(--muted); }
-    .copy-answer-btn { margin-left: auto; }
-    .diag-list { padding: 6px 10px 10px; display: grid; gap: 6px; }
+    .empty { color: var(--muted); padding: 28px; text-align: center; }
+    .loading-line { color: var(--muted); font-size: 12px; padding: 8px 2px; }
+
+    .diag-list { padding: 8px 12px 12px; display: grid; gap: 6px; }
     .diag-item {
       display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border-radius: 10px;
       background: rgba(148, 163, 184, .05); border: 1px solid transparent;
@@ -219,19 +260,33 @@
     .diag-title { font-size: 13px; font-weight: 600; }
     .diag-detail { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-word; }
 
-    /* 工具循环调用链路 */
-    .loop-panel { padding: 14px 15px 16px; display: grid; gap: 10px; }
-    .loop-summary { color: var(--muted); font-size: 12px; margin-bottom: -2px; }
+    .stage-bars { display: grid; gap: 8px; padding: 14px 15px 16px; }
+    .stage-row { display: grid; grid-template-columns: 104px minmax(0, 1fr) 96px; align-items: center; gap: 9px; font-size: 12px; }
+    .stage-name { color: var(--muted); }
+    .stage-track { height: 9px; border-radius: 99px; background: rgba(148, 163, 184, .12); overflow: hidden; }
+    .stage-track span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--blue-strong), var(--cyan)); }
+    .stage-val { text-align: right; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; }
+
+    table.data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.data-table th, table.data-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+    table.data-table th { color: var(--muted); font-weight: 600; font-size: 11px; white-space: nowrap; }
+    table.data-table tr:last-child td { border-bottom: 0; }
+    .table-wrap { overflow-x: auto; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    .loop-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 10px 15px 0; }
+    .loop-panel { padding: 12px 15px 16px; display: grid; gap: 10px; }
+    .loop-summary { color: var(--muted); font-size: 12px; }
     .loop-card {
       position: relative; border: 1px solid var(--border); border-radius: 12px;
-      background: var(--panel-2); padding: 11px 13px;
+      background: var(--surface-2); padding: 11px 13px;
     }
     .loop-card.ok { border-color: rgba(52, 211, 153, .26); }
     .loop-card.error { border-color: rgba(248, 113, 113, .36); background: rgba(239, 68, 68, .05); }
     .loop-card.running { border-color: rgba(96, 165, 250, .3); }
     .loop-card:not(:last-child)::after {
       content: "↓"; position: absolute; left: 24px; bottom: -15px; color: var(--muted);
-      font-size: 12px; line-height: 1; z-index: 1; background: var(--panel); padding: 0 3px;
+      font-size: 12px; line-height: 1; z-index: 1; background: var(--surface); padding: 0 3px;
     }
     .loop-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .loop-index {
@@ -256,24 +311,39 @@
     .loop-detail.error .v { color: #fecaca; }
     .loop-detail.result .v { color: #d1fae5; }
 
-    .timeline { padding: 14px 15px 18px; display: grid; gap: 10px; }
+    .timeline-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 15px 0; }
+    .timeline-toolbar .search { padding: 6px 10px; font-size: 12px; max-width: 260px; }
+    .timeline-filters { display: flex; gap: 5px; margin-left: auto; flex-wrap: wrap; }
+    .timeline-filters .chip { padding: 2px 8px; font-size: 10.5px; }
+    .event-flash { animation: fadeSlide .22s ease both; }
+    @keyframes fadeSlide { from { opacity: .45; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+    .timeline { padding: 12px 15px 18px; display: grid; gap: 10px; }
     .timeline-item {
-      border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2);
-      padding: 11px 12px; position: relative;
+      border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2);
+      padding: 10px 12px; position: relative;
     }
     .timeline-item.error { border-color: rgba(248, 113, 113, .32); }
     .timeline-item.warn { border-color: rgba(251, 191, 36, .28); }
     .timeline-item.ok { border-color: rgba(52, 211, 153, .16); }
-    .timeline-item.tool { background: linear-gradient(90deg, rgba(37, 99, 235, .08), transparent 55%), var(--panel-2); }
+    .timeline-item.tool { background: linear-gradient(90deg, rgba(37, 99, 235, .08), transparent 55%), var(--surface-2); }
     .event-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .event-seq { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 24px; }
     .event-title { font-size: 13px; font-weight: 650; }
     .event-summary { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
     .event-meta { margin-top: 5px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 11.5px; }
     .event-time { font-variant-numeric: tabular-nums; }
-    details.event-details summary {
-      cursor: pointer; color: var(--muted); font-size: 11.5px; margin-top: 7px; user-select: none;
+    .waterfall {
+      margin-top: 7px; position: relative; height: 16px; border-radius: 6px;
+      background: rgba(148, 163, 184, .08); overflow: hidden;
     }
+    .waterfall span {
+      position: absolute; top: 3px; bottom: 3px; border-radius: 4px;
+      background: var(--blue); min-width: 3px;
+    }
+    .timeline-item.tool .waterfall span { background: var(--purple); }
+    .timeline-item.error .waterfall span { background: var(--red); }
+    .timeline-item.warn .waterfall span { background: var(--amber); }
+    details.event-details summary { cursor: pointer; color: var(--muted); font-size: 11.5px; margin-top: 7px; user-select: none; }
     details.event-details[open] summary { color: var(--blue); }
     .kv-grid {
       margin-top: 8px; background: rgba(0, 0, 0, .22); border: 1px solid var(--border);
@@ -292,16 +362,67 @@
       margin: 12px 15px; padding: 11px 13px; border-radius: 10px; background: rgba(0, 0, 0, .22);
       border: 1px solid var(--border); white-space: pre-wrap; color: #e5e7eb; font-size: 13px;
     }
-    .console-box { padding: 12px 15px; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; white-space: pre-wrap; max-height: 260px; overflow: auto; }
+    .console-box { padding: 12px 15px; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1; white-space: pre-wrap; max-height: 280px; overflow: auto; }
     .console-details { padding: 10px 15px 14px; }
     .console-details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-    .empty { color: var(--muted); padding: 28px; text-align: center; }
-    .loading-line { color: var(--muted); font-size: 12px; padding: 8px 2px; }
-    @media (max-width: 1080px) {
-      .app { grid-template-columns: 1fr; }
-      .sidebar { position: static; height: auto; max-height: 390px; border-right: 0; border-bottom: 1px solid var(--border); }
+    .copy-answer-btn { margin-left: auto; }
+
+    /* 对比视图 */
+    .compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .compare-card { border: 1px solid var(--border); border-radius: 13px; background: var(--surface); padding: 13px 14px; }
+    .compare-card.base { border-color: rgba(148, 163, 184, .28); }
+    .compare-card.candidate { border-color: rgba(120, 166, 255, .36); }
+    .compare-card h3 { margin: 0 0 4px; font-size: 13px; }
+    .compare-card .id { font-family: var(--mono); font-size: 12px; color: var(--blue); }
+    .delta-list { display: grid; gap: 7px; padding: 12px 15px 15px; }
+    .delta-row { display: grid; grid-template-columns: 130px 120px 120px 120px; gap: 10px; align-items: center; font-size: 12px; border-bottom: 1px solid var(--border); padding-bottom: 7px; }
+    .delta-row:last-child { border-bottom: 0; }
+    .delta-row .label { color: var(--muted); }
+    .delta-row .delta.pos { color: var(--red); }
+    .delta-row .delta.neg { color: var(--green); }
+    .delta-row .delta.zero { color: var(--muted); }
+    .compare-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+
+    /* 自修复中心抽屉 */
+    .drawer-mask {
+      position: fixed; inset: 0; background: rgba(2, 5, 10, .62); z-index: 60;
+      display: none; align-items: stretch; justify-content: flex-end;
+    }
+    .drawer-mask.open { display: flex; }
+    .drawer {
+      width: min(540px, 94vw); background: #0a101a; border-left: 1px solid var(--border-strong);
+      box-shadow: -18px 0 44px rgba(0, 0, 0, .45); display: flex; flex-direction: column; min-height: 0;
+    }
+    .drawer-head { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+    .drawer-head h2 { margin: 0; font-size: 15px; }
+    .drawer-body { padding: 12px 14px 20px; overflow-y: auto; display: grid; gap: 10px; align-content: start; }
+    .drawer-tools { padding: 10px 14px 0; display: flex; gap: 7px; flex-wrap: wrap; }
+    .drawer-tools .search { padding: 6px 10px; font-size: 12px; }
+    .repair-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 11px 12px; }
+    .repair-card.critical { border-color: rgba(248, 113, 113, .38); }
+    .repair-card.warning { border-color: rgba(251, 191, 36, .32); }
+    .repair-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .repair-head .trace-link { margin-left: auto; }
+    .toast {
+      position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(12px);
+      background: #111a29; border: 1px solid var(--border-strong); color: var(--text);
+      border-radius: 10px; padding: 9px 14px; font-size: 12.5px; z-index: 90;
+      opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease;
+      box-shadow: var(--shadow);
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%); }
+
+    @media (max-width: 1180px) {
+      .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .compare-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 980px) {
+      .workspace { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; max-height: 420px; border-right: 0; border-bottom: 1px solid var(--border); }
+      .detail-head { position: static; margin: 0 0 16px; padding: 0; background: transparent; border-bottom: 0; }
+      .main { padding: 16px 14px 50px; }
       .cards, .sk-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .main { padding: 18px 14px 44px; }
+      .delta-row { grid-template-columns: 100px 1fr 1fr 1fr; font-size: 11px; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
@@ -309,44 +430,106 @@
   </style>
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar">
+<div class="shell">
+  <header class="topbar">
     <div class="brand">
       <div class="brand-mark">⚡</div>
       <div>
         <h1>执行日志面板</h1>
-        <p>只读本地运行日志 · 实时事件流 · 逐事件时间线</p>
+        <p>只读本地运行日志 · 实时事件流 · 诊断与对比</p>
       </div>
     </div>
-    <div class="search-wrap">
-      <div class="search-box">
-        <input id="search" class="search" placeholder="搜索 trace / 问题 / 意图…（/）">
-        <button id="clearSearch" class="clear-btn" title="清空搜索">×</button>
-      </div>
-      <button id="refresh" class="icon-btn" title="立即刷新（R）"><span class="icon">↻</span><span>刷新</span></button>
+    <div class="top-search">
+      <input id="search" class="search" placeholder="搜索 trace / 问题 / 答复 / 意图…（/）">
+      <button id="clearSearch" class="clear-btn" title="清空搜索">×</button>
     </div>
-    <div class="refresh-row">
+    <div class="top-controls">
+      <select id="windowFilter" class="select" title="时间窗">
+        <option value="all">全部时间</option>
+        <option value="15m">最近 15 分钟</option>
+        <option value="1h">最近 1 小时</option>
+        <option value="24h">最近 24 小时</option>
+        <option value="7d">最近 7 天</option>
+      </select>
       <span class="live-state"><span id="liveDot" class="live-dot connecting"></span><span id="liveText">连接中…</span></span>
-      <span id="refreshHint">初始化…</span>
-      <button id="toggleAuto" class="link-btn">暂停刷新</button>
+      <button id="toggleAuto" class="icon-btn" title="暂停/继续自动刷新">暂停刷新</button>
+      <button id="refresh" class="icon-btn" title="立即刷新（R）"><span class="icon">↻</span><span>刷新</span></button>
+      <button id="openRepairCenter" class="icon-btn primary">自修复中心</button>
+      <span id="refreshHint" class="refresh-hint">初始化…</span>
     </div>
-    <div class="filter-row" id="listFilters">
-      <button class="chip active" data-filter="all">全部</button>
-      <button class="chip" data-filter="running">运行中</button>
-      <button class="chip" data-filter="error">异常</button>
-      <button class="chip" data-filter="slow">慢 &gt;5s</button>
-      <button class="chip" data-filter="tool_fail">工具失败</button>
-    </div>
-    <div class="list-meta"><span id="traceCount">0 条</span><span>点击查看执行时间线</span></div>
-    <div id="traceList" class="trace-list"></div>
-    <div class="keyboard-hint"><kbd>/</kbd> 搜索 · <kbd>J</kbd>/<kbd>K</kbd> 切换记录 · <kbd>R</kbd> 刷新 · <kbd>Esc</kbd> 清空</div>
-  </aside>
-  <main class="main">
-    <div id="content"><div class="empty">从左侧选择一条记录查看执行时间线</div></div>
-  </main>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="side-section">
+        <div class="side-title">状态筛选</div>
+        <div class="chip-row" id="listFilters">
+          <button class="chip active" data-filter="all">全部 <span class="cnt" id="cntAll">0</span></button>
+          <button class="chip" data-filter="running">运行中 <span class="cnt" id="cntRunning">0</span></button>
+          <button class="chip" data-filter="error">异常 <span class="cnt" id="cntError">0</span></button>
+          <button class="chip" data-filter="slow">慢 &gt;5s <span class="cnt" id="cntSlow">0</span></button>
+          <button class="chip" data-filter="tool_fail">工具失败 <span class="cnt" id="cntToolFail">0</span></button>
+        </div>
+      </div>
+      <div class="side-section">
+        <div class="side-title">服务端筛选 / 排序</div>
+        <div class="filter-grid">
+          <select id="intentFilter" class="select wide" title="意图">
+            <option value="">全部意图</option>
+          </select>
+          <select id="toolFilter" class="select wide" title="工具">
+            <option value="">全部工具</option>
+          </select>
+          <select id="sortFilter" class="select" title="排序">
+            <option value="newest">最新优先</option>
+            <option value="latency">最慢优先</option>
+            <option value="failures">失败优先</option>
+          </select>
+          <button id="resetFilters" class="icon-btn">重置筛选</button>
+        </div>
+      </div>
+      <div class="list-meta">
+        <span id="traceCount">0 条</span>
+        <span id="summaryLine">点击查看执行时间线</span>
+      </div>
+      <div id="traceList" class="trace-list"></div>
+      <div id="loadMoreWrap" class="load-more-wrap" style="display:none">
+        <button id="loadMore" class="icon-btn">加载更多</button>
+      </div>
+      <div class="keyboard-hint"><kbd>/</kbd> 搜索 · <kbd>J</kbd>/<kbd>K</kbd> 切换记录 · <kbd>R</kbd> 刷新 · <kbd>Esc</kbd> 清空</div>
+    </aside>
+
+    <main class="main">
+      <div id="content"><div class="empty">从左侧选择一条记录查看执行时间线</div></div>
+    </main>
+  </div>
 </div>
+
+<div id="repairMask" class="drawer-mask" role="dialog" aria-modal="true" aria-label="自修复中心">
+  <div class="drawer">
+    <div class="drawer-head">
+      <h2>自修复中心</h2>
+      <span id="repairCount" class="sub" style="color:var(--muted);font-size:12px"></span>
+      <button id="closeRepairCenter" class="icon-btn" style="margin-left:auto">关闭</button>
+    </div>
+    <div class="drawer-tools">
+      <input id="repairSearch" class="search" placeholder="搜索根因 / 建议 / trace…">
+      <select id="repairSeverity" class="select">
+        <option value="">全部级别</option>
+        <option value="critical">严重</option>
+        <option value="warning">注意</option>
+        <option value="info">提示</option>
+      </select>
+      <button id="reloadRepairs" class="icon-btn">刷新</button>
+    </div>
+    <div id="repairBody" class="drawer-body"></div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+
 <script>
 const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 const INTENT_CN = {
@@ -367,7 +550,8 @@ const STAGE_CN = {
 };
 const PURPOSE_CN = {
   intent: '意图识别', tool_choice: '工具选择', planner: '任务规划', answer: '回答生成',
-  rewrite: '重写', taxonomy: '分类解析', vision: '图像理解', route: '路由判断', clarify: '澄清生成'
+  rewrite: '重写', taxonomy: '分类解析', vision: '图像理解', route: '路由判断', clarify: '澄清生成',
+  self_repair: '自我修复反思', rag_rerank: '召回重排'
 };
 const TOOL_CN = {
   contacts: '通讯录查询', search_chat: '群消息检索', search_web: '联网搜索',
@@ -416,15 +600,15 @@ const KEY_CN = {
   next_action: '下一步动作', missing: '缺失槽位', gate: '门禁', mode: '模式', version: '版本',
   write_denied: '写操作拒绝数', rate_limited: '限流次数', tool_failures: '工具失败数',
   sender: '提问人', trace_id: '链路编号', ts: '时间', run_id: '运行编号',
-  scope: '查询范围', dept: '部门', name: '姓名', role: '岗位', gender: '性别',
+  dept: '部门', name: '姓名', role: '岗位', gender: '性别',
   include_members: '包含直属成员', depth: '层级深度', limit: '返回条数',
-  kind: '图表类型', title: '标题', data: '数据', user_id: '用户编号',
+  title: '标题', data: '数据', user_id: '用户编号',
   budget_limited: '是否被剩余预算截断', timeout_s: '超时预算', failure_kind: '失败类型',
   suggestion: '处理建议', result_preview: '返回摘要', args: '调用参数',
   answer_len: '答复长度', content_chars: '内容字数', observations: '工具证据条数', checks: '校验项目',
   issues: '发现问题', summary: '质检结论', modified: '是否修正', blocked: '是否拦截',
   skipped: '是否跳过', category: '问题类别', message: '问题说明', fixed: '是否已修正',
-  level: '级别'
+  level: '级别', cancelled: '是否取消', error_type: '错误类型', error_code: '错误码'
 };
 const VALUE_CN = {
   read: '只读', write: '写入', continue: '继续', stop: '结束执行', reply: '直接答复',
@@ -446,7 +630,8 @@ const VALUE_CN = {
   empty: '未查询到结果', upstream: '上游接口异常', exception: '工具执行异常',
   render: '图表渲染失败', failed: '工具返回失败',
   internal_marker: '内部标记泄漏', fact: '事实断言无依据', count: '数量不一致',
-  citation: '引用编号无依据', fixed: '已自动修正', blocked: '已拦截'
+  citation: '引用编号无依据', fixed: '已自动修正', blocked: '已拦截',
+  critical: '严重', warning: '注意', info: '提示'
 };
 function cn(map, key) {
   const raw = String(key ?? '').trim();
@@ -472,6 +657,10 @@ function fmtDur(ms) {
   }
   if (n >= 1000) return `${(n / 1000).toFixed(2)}秒`;
   return `${Math.round(n)}毫秒`;
+}
+function fmtInt(n) {
+  const v = Number(n || 0);
+  return Number.isFinite(v) ? v.toLocaleString('zh-CN') : '0';
 }
 function fmtOffset(ms) {
   if (ms == null) return '';
@@ -513,9 +702,6 @@ function formatNestedValue(key, value, depth = 0) {
     if (key === 'stages') {
       return Object.entries(value).map(([k, v]) => `${cn(STAGE_CN, k)} ${fmtDur(v)}`).join(' · ');
     }
-    if (key === 'decision') {
-      return Object.entries(value).map(([k, v]) => `${formatKey(k)}：${formatNestedValue(k, v, depth + 1)}`).join('；');
-    }
     return Object.entries(value).map(([k, v]) => `${formatKey(k)}：${formatNestedValue(k, v, depth + 1)}`).join('；');
   }
   const text = String(value);
@@ -529,8 +715,7 @@ function formatNestedValue(key, value, depth = 0) {
   if (key === 'route') return cn(ROUTE_CN, text);
   if (key === 'ts') return fmtTime(text);
   if (key === 'tools' || key === 'plan_tools') return text.split(',').map((x) => cn(TOOL_CN, x.trim())).join('、');
-  if (VALUE_CN[text]) return VALUE_CN[text];
-  return text;
+  return VALUE_CN[text] || text;
 }
 function payloadRows(payload) {
   return Object.entries(payload || {}).map(([k, v]) => {
@@ -543,14 +728,58 @@ function payloadRows(payload) {
     return `<div class="kv-row"><span class="kv-key">${esc(formatKey(k))}</span><span class="kv-val">${esc(val)}</span></div>`;
   }).join('');
 }
+function toast(text) {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => el.classList.remove('show'), 1800);
+}
+function storeGet(key, fallback = '') {
+  try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; }
+}
+function storeSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (e) { /* ignore */ }
+}
+function downloadFile(name, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function copyText(text, okMsg = '已复制') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMsg);
+    return true;
+  } catch (e) {
+    toast('复制失败，请手动选择文本复制');
+    return false;
+  }
+}
 
+const initialParams = new URLSearchParams(location.search);
 let state = {
   traces: [],
   visibleIds: [],
   tracesSig: '',
-  active: '',
+  total: 0,
+  hasMore: false,
+  summary: {},
+  facets: { intents: [], tools: [] },
+  offset: 0,
+  limit: 60,
+  active: initialParams.get('trace') || '',
   detail: null,
   detailSig: '',
+  tab: initialParams.get('tab') || 'overview',
+  view: initialParams.get('view') === 'compare' ? 'compare' : 'detail',
+  base: initialParams.get('base') || storeGet('logPanelBase', ''),
+  compare: null,
+  compareSig: '',
   openDetails: new Set(),
   inflight: false,
   pendingRefresh: false,
@@ -559,18 +788,32 @@ let state = {
   auto: true,
   lastRefresh: '',
   listFilter: 'all',
+  intentFilter: '',
+  toolFilter: '',
+  windowFilter: 'all',
+  sort: 'newest',
   eventFilter: 'all',
+  eventQuery: '',
+  loopFilter: 'all',
+  consoleQuery: '',
   es: null,
-  liveMode: 'connecting'
+  liveMode: 'connecting',
+  detailSeq: 0,
+  listSeq: 0,
+  listAbort: null,
+  detailAbort: null,
+  repairs: [],
+  repairSearch: '',
+  repairSeverity: ''
 };
 
 function captureOpenDetails() {
   const keys = new Set();
-  document.querySelectorAll('details[data-key][open]').forEach((el) => keys.add(el.dataset.key));
+  $$('details[data-key][open]').forEach((el) => keys.add(el.dataset.key));
   return keys;
 }
 function restoreOpenDetails(keys) {
-  document.querySelectorAll('details[data-key]').forEach((el) => {
+  $$('details[data-key]').forEach((el) => {
     if (keys.has(el.dataset.key)) el.open = true;
   });
 }
@@ -600,50 +843,90 @@ function updateRefreshHint() {
   $('#toggleAuto').textContent = state.auto ? '暂停刷新' : '继续刷新';
 }
 
-async function fetchTraces(query) {
-  const q = encodeURIComponent(query || '');
-  const res = await fetch(`/api/logs/traces?limit=80&q=${q}`, { cache: 'no-store' });
-  if (!res.ok) throw new Error('日志列表加载失败');
-  const data = await res.json();
-  return data.traces || [];
+function syncUrl() {
+  const url = new URL(location.href);
+  if (state.active) url.searchParams.set('trace', state.active); else url.searchParams.delete('trace');
+  if (state.tab && state.tab !== 'overview') url.searchParams.set('tab', state.tab); else url.searchParams.delete('tab');
+  if (state.view === 'compare') url.searchParams.set('view', 'compare'); else url.searchParams.delete('view');
+  if (state.base) url.searchParams.set('base', state.base); else url.searchParams.delete('base');
+  history.replaceState(null, '', url);
 }
 
-function filterTraces(traces) {
-  switch (state.listFilter) {
-    case 'running': return traces.filter((t) => t.status === 'running' || t.running);
-    case 'error': return traces.filter((t) => t.status === 'error' || t.status === 'warn' || t.error || t.tool_failures);
-    case 'slow': return traces.filter((t) => Number(t.latency_ms || 0) >= 5000 || t.status === 'running');
-    case 'tool_fail': return traces.filter((t) => Number(t.tool_failures || 0) > 0);
-    default: return traces;
+function updateFacetSelects(facets) {
+  const intentSel = $('#intentFilter');
+  const toolSel = $('#toolFilter');
+  if (intentSel) {
+    const current = state.intentFilter;
+    const items = (facets && facets.intents) || [];
+    intentSel.innerHTML = '<option value="">全部意图</option>' + items.map((it) =>
+      `<option value="${esc(it.value)}">${esc(it.label || it.value)} (${esc(it.count)})</option>`).join('');
+    intentSel.value = items.some((it) => it.value === current) ? current : '';
+    state.intentFilter = intentSel.value;
   }
+  if (toolSel) {
+    const current = state.toolFilter;
+    const items = (facets && facets.tools) || [];
+    toolSel.innerHTML = '<option value="">全部工具</option>' + items.map((it) =>
+      `<option value="${esc(it.value)}">${esc(it.label || it.value)} (${esc(it.count)})</option>`).join('');
+    toolSel.value = items.some((it) => it.value === current) ? current : '';
+    state.toolFilter = toolSel.value;
+  }
+}
+
+function renderListSummary() {
+  const s = state.summary || {};
+  const set = (id, val) => { const el = $(id); if (el) el.textContent = String(val); };
+  set('#cntAll', s.total || 0);
+  set('#cntRunning', s.running || 0);
+  set('#cntError', (Number(s.error || 0) + Number(s.warn || 0)) || 0);
+  set('#cntSlow', s.slow || 0);
+  set('#cntToolFail', s.tool_fail || 0);
+  const countEl = $('#traceCount');
+  if (countEl) countEl.textContent = `显示 ${state.traces.length} / 共 ${state.total || state.traces.length} 条`;
+  const line = $('#summaryLine');
+  if (line) {
+    const rate = s.total ? Math.round(Number(s.success_rate || 0) * 100) : 0;
+    line.textContent = s.total ? `成功率 ${rate}% · 平均 ${fmtDur(s.avg_latency_ms)}` : '点击查看执行时间线';
+  }
+  const wrap = $('#loadMoreWrap');
+  if (wrap) wrap.style.display = state.hasMore ? 'block' : 'none';
+}
+
+function buildListQuery(append) {
+  const params = new URLSearchParams();
+  params.set('limit', String(state.limit));
+  params.set('offset', String(append ? state.offset : 0));
+  params.set('q', ($('#search').value || '').trim());
+  params.set('status', state.listFilter);
+  if (state.intentFilter) params.set('intent', state.intentFilter);
+  if (state.toolFilter) params.set('tool', state.toolFilter);
+  params.set('window', state.windowFilter);
+  params.set('sort', state.sort);
+  return params;
 }
 
 function renderTraceList() {
   const box = $('#traceList');
-  const visible = filterTraces(state.traces);
-  state.visibleIds = visible.map((t) => t.trace_id);
-  const countEl = $('#traceCount');
-  if (countEl) {
-    countEl.textContent = visible.length === state.traces.length
-      ? `${state.traces.length} 条`
-      : `${visible.length} / ${state.traces.length} 条`;
-  }
-  const sig = state.active + '|' + state.listFilter + '|' + JSON.stringify(visible);
+  const traces = state.traces;
+  state.visibleIds = traces.map((t) => t.trace_id);
+  const sig = state.active + '|' + state.listFilter + '|' + state.intentFilter + '|' +
+    state.toolFilter + '|' + state.windowFilter + '|' + state.sort + '|' + JSON.stringify(traces);
   if (sig === state.tracesSig) return;
   state.tracesSig = sig;
-  if (!visible.length) {
-    box.innerHTML = `<div class="empty">${state.traces.length ? '当前筛选无匹配记录' : '没有匹配的记录'}</div>`;
+  if (!traces.length) {
+    box.innerHTML = `<div class="empty">${state.listFilter === 'all' && !state.intentFilter && !state.toolFilter && !state.windowFilter ? '没有匹配的记录' : '当前筛选无匹配记录'}</div>`;
     return;
   }
   const scrollTop = box.scrollTop;
-  box.innerHTML = visible.map((t) => {
+  box.innerHTML = traces.map((t) => {
     const running = t.status === 'running' || !!t.running;
-    const status = running ? 'running' : t.status;
+    const status = running ? 'running' : (t.status || 'ok');
+    const tools = Array.isArray(t.tools) ? t.tools : [];
     const intentPill = running
       ? '<span class="pill blue">运行中</span>'
       : `<span class="pill ${t.intent === 'multi_task' ? 'purple' : 'blue'}">${esc(cn(INTENT_CN, t.intent))}</span>`;
     return `
-    <button class="trace-item ${t.trace_id === state.active ? 'active' : ''} ${running ? 'running' : ''}" data-id="${esc(t.trace_id)}">
+    <button class="trace-item ${esc(status)} ${t.trace_id === state.active ? 'active' : ''}" data-id="${esc(t.trace_id)}">
       <div class="trace-top">
         <span class="dot ${esc(status)}"></span>
         <span class="trace-id">${esc(t.trace_id)}</span>
@@ -653,8 +936,10 @@ function renderTraceList() {
       <div class="trace-sub">
         ${intentPill}
         <span>${running ? '已运行 ' : ''}${esc(fmtDur(t.latency_ms))}</span>
-        <span>工具 ${(t.tools || []).length} 次</span>
-        ${t.tool_failures ? `<span style="color:var(--red)">失败 ${t.tool_failures} 次</span>` : ''}
+        <span>工具 ${tools.length} 次</span>
+        ${t.tool_failures ? `<span style="color:var(--red)">失败 ${esc(t.tool_failures)} 次</span>` : ''}
+        ${t.model_calls ? `<span>模型 ${esc(t.model_calls)} 轮</span>` : ''}
+        ${t.tokens ? `<span>${esc(fmtInt(t.tokens))} 词元</span>` : ''}
         <span style="margin-left:auto">${esc(t.sender || '')}</span>
       </div>
     </button>`;
@@ -665,28 +950,82 @@ function renderTraceList() {
   });
 }
 
+async function loadPage({ append = false, silent = false } = {}) {
+  if (state.listAbort) {
+    try { state.listAbort.abort(); } catch (e) { /* ignore */ }
+  }
+  const abort = new AbortController();
+  state.listAbort = abort;
+  const seq = ++state.listSeq;
+  const params = buildListQuery(append);
+  try {
+    const res = await fetch(`/api/logs/traces?${params.toString()}`, { cache: 'no-store', signal: abort.signal });
+    if (!res.ok) throw new Error('日志列表加载失败');
+    const data = await res.json();
+    if (seq !== state.listSeq) return;
+    const incoming = Array.isArray(data.traces) ? data.traces : [];
+    if (append) {
+      const seen = new Set(state.traces.map((t) => t.trace_id));
+      state.traces = state.traces.concat(incoming.filter((t) => !seen.has(t.trace_id)));
+      state.offset = state.traces.length;
+    } else {
+      state.traces = incoming;
+      state.offset = incoming.length;
+    }
+    state.total = Number(data.total || state.traces.length);
+    state.hasMore = !!data.has_more;
+    state.summary = data.summary || {};
+    state.facets = data.facets || { intents: [], tools: [] };
+    updateFacetSelects(state.facets);
+    renderListSummary();
+    renderTraceList();
+    state.lastRefresh = new Date().toTimeString().slice(0, 8);
+    updateRefreshHint();
+    if (!state.active && state.traces.length) {
+      await selectTrace(state.traces[0].trace_id, { silent: true });
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (!silent && !state.traces.length) {
+      $('#traceList').innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
+    }
+  }
+}
+
 async function selectTrace(traceId, { silent = false } = {}) {
   if (!traceId) return;
   const changed = traceId !== state.active;
+  if (state.detailAbort) {
+    try { state.detailAbort.abort(); } catch (e) { /* ignore */ }
+  }
+  const abort = new AbortController();
+  state.detailAbort = abort;
+  const seq = ++state.detailSeq;
   if (changed) {
     state.active = traceId;
     state.detail = null;
     state.detailSig = '';
+    state.compare = null;
+    state.compareSig = '';
+    state.openDetails = new Set();
+    state.eventQuery = '';
+    state.consoleQuery = '';
+    state.loopFilter = 'all';
+    syncUrl();
     renderTraceList();
-    const url = new URL(location.href);
-    url.searchParams.set('trace', traceId);
-    history.replaceState(null, '', url);
+  } else {
+    syncUrl();
   }
   if (!silent && changed) {
     $('#content').innerHTML = skeletonHtml();
   }
   try {
-    const res = await fetch(`/api/logs/trace/${encodeURIComponent(traceId)}`, { cache: 'no-store' });
+    const res = await fetch(`/api/logs/trace/${encodeURIComponent(traceId)}`, { cache: 'no-store', signal: abort.signal });
     if (!res.ok) throw new Error('没有找到这条执行记录');
     const detail = await res.json();
-    if (traceId !== state.active) return; // 用户已切到别的记录，丢弃过期响应
-    const sig = JSON.stringify(detail);
-    if (sig === state.detailSig) return; // 内容没变：不重绘，避免闪烁/折叠被重置
+    if (seq !== state.detailSeq || traceId !== state.active) return;
+    const sig = JSON.stringify(detail) + '|' + state.tab + '|' + state.view;
+    if (sig === state.detailSig) return;
     const openKeys = captureOpenDetails();
     const scrollY = window.scrollY;
     state.detail = detail;
@@ -694,64 +1033,95 @@ async function selectTrace(traceId, { silent = false } = {}) {
     renderDetail(detail);
     restoreOpenDetails(openKeys);
     requestAnimationFrame(() => window.scrollTo(0, scrollY));
+    if (state.view === 'compare') await loadCompare();
   } catch (err) {
+    if (err && err.name === 'AbortError') return;
     if (silent && state.detail) return;
-    $('#content').innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
+    $('#content').innerHTML = `<div class="empty">加载失败：${esc(err.message)} <button class="icon-btn" id="retryDetail" style="margin-left:8px">重试</button></div>`;
+    const btn = $('#retryDetail');
+    if (btn) btn.addEventListener('click', () => selectTrace(traceId));
   }
 }
 
+function eventMatchesFilter(e, filter) {
+  if (filter === 'tool') return e.event && e.event.startsWith('tool.');
+  if (filter === 'model') return e.event === 'model.called';
+  if (filter === 'error') return e.status === 'error' || e.status === 'warn';
+  return true;
+}
+
 function loopsHtml(detail) {
-  const loops = detail.tool_loops || [];
-  if (!loops.length) {
-    return '<div class="loop-panel"><div class="empty">本轮没有调用工具（模型直接回答或规则路由完成）</div></div>';
+  const allLoops = detail.tool_loops || [];
+  const filter = state.loopFilter || 'all';
+  const loops = allLoops.filter((l) => {
+    if (filter === 'ok') return l.status === 'ok';
+    if (filter === 'error') return l.status === 'error';
+    if (filter === 'running') return l.status !== 'ok' && l.status !== 'error';
+    return true;
+  });
+  if (!allLoops.length) {
+    return `<div class="loop-panel"><div class="empty">本轮没有调用工具（模型直接回答或规则路由完成）</div></div>`;
   }
-  const maxLatency = Math.max(1, ...loops.map((l) => Number(l.latency_ms || 0)));
-  const ok = loops.filter((l) => l.status === 'ok').length;
-  const failed = loops.filter((l) => l.status === 'error').length;
-  return `<div class="loop-panel">
-    <div class="loop-summary">共 ${loops.length} 轮工具循环 · 成功 ${ok} 轮${failed ? ` · 失败 ${failed} 轮` : ''}</div>
-    ${loops.map((loop) => {
-      const info = statusInfo(loop.status === 'ok' ? 'ok' : loop.status === 'error' ? 'error' : 'running');
-      const width = Math.max(4, Math.round(100 * Number(loop.latency_ms || 0) / maxLatency));
-      const evidence = loop.evidence_ok === true ? '证据有效，可用于回答'
-        : loop.evidence_ok === false ? '证据无效，不进入回答' : '调用进行中';
-      const argEntries = Object.entries(loop.args || {});
-      const argsText = argEntries.length
-        ? argEntries.map(([k, v]) => `${formatKey(k)}：${formatNestedValue(k, v)}`).join('；')
-        : '';
-      const detailRows = [];
-      if (argsText) {
-        detailRows.push(`<div class="loop-detail-row"><span class="k">调用参数</span><span class="v">${esc(argsText)}</span></div>`);
+  const maxLatency = Math.max(1, ...allLoops.map((l) => Number(l.latency_ms || 0)));
+  const okCount = allLoops.filter((l) => l.status === 'ok').length;
+  const failedCount = allLoops.filter((l) => l.status === 'error').length;
+  if (!loops.length) {
+    return `<div class="loop-toolbar">
+        <button class="chip ${filter === 'all' ? 'active' : ''}" data-loop-filter="all">全部 ${allLoops.length}</button>
+        <button class="chip ${filter === 'ok' ? 'active' : ''}" data-loop-filter="ok">成功 ${okCount}</button>
+        <button class="chip ${filter === 'error' ? 'active' : ''}" data-loop-filter="error">失败 ${failedCount}</button>
+      </div><div class="loop-panel"><div class="empty">当前筛选下没有工具循环</div></div>`;
+  }
+  const cards = loops.map((loop) => {
+    const info = statusInfo(loop.status === 'ok' ? 'ok' : loop.status === 'error' ? 'error' : 'running');
+    const width = Math.max(4, Math.round(100 * Number(loop.latency_ms || 0) / maxLatency));
+    const evidence = loop.evidence_ok === true ? '证据有效，可用于回答'
+      : loop.evidence_ok === false ? '证据无效，不进入回答' : '调用进行中';
+    const argEntries = Object.entries(loop.args || {});
+    const argsText = argEntries.length
+      ? argEntries.map(([k, v]) => `${formatKey(k)}：${formatNestedValue(k, v)}`).join('；')
+      : '';
+    const detailRows = [];
+    if (argsText) {
+      detailRows.push(`<div class="loop-detail-row"><span class="k">调用参数</span><span class="v">${esc(argsText)}</span></div>`);
+    }
+    if (loop.status === 'error') {
+      detailRows.push(`<div class="loop-detail-row"><span class="k">失败原因</span><span class="v">${esc(loop.failure_reason || '工具返回失败（未记录详细原因）')}</span></div>`);
+      if (loop.failure_kind) {
+        detailRows.push(`<div class="loop-detail-row"><span class="k">失败类型</span><span class="v">${esc(cn(VALUE_CN, loop.failure_kind))}${loop.budget_limited ? '（被剩余时间预算截断）' : ''}${loop.timeout_s ? ` · 当时可用预算约 ${esc(loop.timeout_s)} 秒` : ''}</span></div>`);
       }
-      if (loop.status === 'error') {
-        detailRows.push(`<div class="loop-detail-row"><span class="k">失败原因</span><span class="v">${esc(loop.failure_reason || '工具返回失败（未记录详细原因）')}</span></div>`);
-        if (loop.failure_kind) {
-          detailRows.push(`<div class="loop-detail-row"><span class="k">失败类型</span><span class="v">${esc(cn(VALUE_CN, loop.failure_kind))}${loop.budget_limited ? '（被剩余时间预算截断）' : ''}${loop.timeout_s ? ` · 当时可用预算约 ${esc(loop.timeout_s)} 秒` : ''}</span></div>`);
-        }
-        if (loop.suggestion) {
-          detailRows.push(`<div class="loop-detail-row"><span class="k">处理建议</span><span class="v">${esc(loop.suggestion)}</span></div>`);
-        }
-      } else if (loop.result_preview) {
-        detailRows.push(`<div class="loop-detail-row"><span class="k">返回摘要</span><span class="v">${esc(loop.result_preview)}</span></div>`);
+      if (loop.suggestion) {
+        detailRows.push(`<div class="loop-detail-row"><span class="k">处理建议</span><span class="v">${esc(loop.suggestion)}</span></div>`);
       }
-      return `<div class="loop-card ${loop.status === 'ok' ? 'ok' : loop.status === 'error' ? 'error' : 'running'}">
-        <div class="loop-head">
-          <span class="loop-index">第 ${loop.index} 轮</span>
-          <span class="loop-tool">${esc(loop.tool_cn || cn(TOOL_CN, loop.tool))}</span>
-          <span class="pill ${info.cls}">${info.text}</span>
-          ${loop.latency_ms != null ? `<span class="pill">耗时 ${esc(fmtDur(loop.latency_ms))}</span>` : ''}
-          ${loop.model_round ? `<span class="pill blue">由第 ${loop.model_round} 轮模型触发</span>` : ''}
-        </div>
-        <div class="loop-meta">
-          <span>开始 <b>${esc(fmtTime(loop.started_ts))}</b>${loop.started_offset_ms != null ? `（${esc(fmtOffset(loop.started_offset_ms))}）` : ''}</span>
-          <span>结束 <b>${esc(fmtTime(loop.ended_ts))}</b>${loop.ended_offset_ms != null ? `（${esc(fmtOffset(loop.ended_offset_ms))}）` : ''}</span>
-          <span>${esc(evidence)}</span>
-        </div>
-        ${detailRows.length ? `<div class="loop-detail ${loop.status === 'error' ? 'error' : 'result'}">${detailRows.join('')}</div>` : ''}
-        <div class="loop-bar"><span style="width:${width}%"></span></div>
-      </div>`;
-    }).join('')}
-  </div>`;
+    } else if (loop.result_preview) {
+      detailRows.push(`<div class="loop-detail-row"><span class="k">返回摘要</span><span class="v">${esc(loop.result_preview)}</span></div>`);
+    }
+    return `<div class="loop-card ${loop.status === 'ok' ? 'ok' : loop.status === 'error' ? 'error' : 'running'}">
+      <div class="loop-head">
+        <span class="loop-index">第 ${loop.index} 轮</span>
+        <span class="loop-tool">${esc(loop.tool_cn || cn(TOOL_CN, loop.tool))}</span>
+        <span class="pill ${info.cls}">${info.text}</span>
+        ${loop.latency_ms != null ? `<span class="pill">耗时 ${esc(fmtDur(loop.latency_ms))}</span>` : ''}
+        ${loop.model_round ? `<span class="pill blue">由第 ${loop.model_round} 轮模型触发</span>` : ''}
+      </div>
+      <div class="loop-meta">
+        <span>开始 <b>${esc(fmtTime(loop.started_ts))}</b>${loop.started_offset_ms != null ? `（${esc(fmtOffset(loop.started_offset_ms))}）` : ''}</span>
+        <span>结束 <b>${esc(fmtTime(loop.ended_ts))}</b>${loop.ended_offset_ms != null ? `（${esc(fmtOffset(loop.ended_offset_ms))}）` : ''}</span>
+        <span>${esc(evidence)}</span>
+      </div>
+      ${detailRows.length ? `<div class="loop-detail ${loop.status === 'error' ? 'error' : 'result'}">${detailRows.join('')}</div>` : ''}
+      <div class="loop-bar"><span style="width:${width}%"></span></div>
+    </div>`;
+  }).join('');
+  return `<div class="loop-toolbar">
+      <button class="chip ${filter === 'all' ? 'active' : ''}" data-loop-filter="all">全部 ${allLoops.length}</button>
+      <button class="chip ${filter === 'ok' ? 'active' : ''}" data-loop-filter="ok">成功 ${okCount}</button>
+      <button class="chip ${filter === 'error' ? 'active' : ''}" data-loop-filter="error">失败 ${failedCount}</button>
+    </div>
+    <div class="loop-panel">
+      <div class="loop-summary">共 ${allLoops.length} 轮工具循环 · 成功 ${okCount} 轮${failedCount ? ` · 失败 ${failedCount} 轮` : ''}（工具循环第 N 轮按时间排序）</div>
+      ${cards}
+    </div>`;
 }
 
 function selfRepairHtml(detail) {
@@ -781,52 +1151,86 @@ function selfRepairHtml(detail) {
   </section>`;
 }
 
-function eventMatchesFilter(e, filter) {
-  if (filter === 'tool') return e.event && e.event.startsWith('tool.');
-  if (filter === 'model') return e.event === 'model.called';
-  if (filter === 'error') return e.status === 'error' || e.status === 'warn';
-  return true;
+function stageBarsHtml(detail) {
+  const stages = Array.isArray(detail.stages) ? detail.stages : [];
+  if (!stages.length) return '<div class="empty">未记录阶段耗时</div>';
+  const maxMs = Math.max(1, ...stages.map((s) => Number(s.ms || 0)));
+  return `<div class="stage-bars">${stages.map((s) => {
+    const width = Math.max(2, Math.round(100 * Number(s.ms || 0) / maxMs));
+    return `<div class="stage-row">
+      <span class="stage-name">${esc(s.name || cn(STAGE_CN, s.stage))}</span>
+      <div class="stage-track" title="${esc(s.percent)}%"><span style="width:${width}%"></span></div>
+      <span class="stage-val">${esc(fmtDur(s.ms))} · ${esc(s.percent)}%</span>
+    </div>`;
+  }).join('')}</div>`;
 }
 
-function rerenderDetailPreserve() {
-  if (!state.detail) return;
-  const openKeys = captureOpenDetails();
-  const scrollY = window.scrollY;
-  renderDetail(state.detail);
-  restoreOpenDetails(openKeys);
-  requestAnimationFrame(() => window.scrollTo(0, scrollY));
+function modelCallsHtml(detail) {
+  const calls = Array.isArray(detail.model_calls) ? detail.model_calls : [];
+  if (!calls.length) return '<div class="empty">本轮没有模型调用记录</div>';
+  return `<div class="table-wrap"><table class="data-table">
+    <thead><tr>
+      <th>#</th><th>用途</th><th>模型</th><th>耗时</th><th>词元</th><th>结果</th><th>时间偏移</th>
+    </tr></thead>
+    <tbody>${calls.map((c) => {
+      const ok = c.ok !== false;
+      const tags = [];
+      if (!ok) tags.push('<span class="pill red">失败</span>');
+      if (c.optional) tags.push('<span class="pill amber">可选</span>');
+      if (c.cancelled) tags.push('<span class="pill">已取消</span>');
+      if (ok && !c.optional) tags.push('<span class="pill green">成功</span>');
+      const err = c.error_type || c.error;
+      return `<tr>
+        <td class="num">${esc(c.index || '')}</td>
+        <td>${esc(c.purpose_cn || cn(PURPOSE_CN, c.purpose) || '-')}</td>
+        <td class="num">${esc(c.model || '-')}</td>
+        <td class="num">${c.latency_ms != null ? esc(fmtDur(c.latency_ms)) : '-'}</td>
+        <td class="num">${esc(fmtInt(c.total_tokens))}</td>
+        <td>${tags.join(' ') || '-'}${err ? `<div class="diag-detail">${esc(err)}</div>` : ''}</td>
+        <td class="num">${c.offset_ms != null ? esc(fmtOffset(c.offset_ms)) : '-'}</td>
+      </tr>`;
+    }).join('')}</tbody>
+  </table></div>`;
 }
 
-function renderDetail(detail) {
-  const { meta, stats, diagnosis, events, console: consoleLines } = detail;
-  const loops = detail.tool_loops || [];
-  const running = !!(detail.running || meta.running);
-  const status = running ? 'running' : (meta.error || stats.tool_failures ? 'error'
-    : (diagnosis.some((d) => d.level === 'warn') ? 'warn' : 'ok'));
-  const stages = Object.entries(meta.stages || {}).map(([k, v]) => `${cn(STAGE_CN, k)} ${fmtDur(v)}`).join(' · ');
-  const purposes = Object.entries(stats.model_purpose_counts || {})
-    .map(([k, v]) => `${k} ${v} 次`).join(' · ');
-  const okLoops = loops.filter((l) => l.status === 'ok').length;
-  const failedLoops = loops.filter((l) => l.status === 'error').length;
-  const cards = [
-    [running ? '已运行' : '总耗时', fmtDur(stats.total_ms), stages || '未记录阶段耗时'],
-    ['模型轮次', `${stats.model_rounds} 次`, purposes || '未调用模型'],
-    ['工具循环调用', `${loops.length || stats.tool_calls || 0} 轮`,
-      loops.length ? `成功 ${okLoops} 轮${failedLoops ? ` · 失败 ${failedLoops} 轮` : ''}` : '本轮未调用工具'],
-    ['最慢工具', stats.slowest_tool_ms ? fmtDur(stats.slowest_tool_ms) : '无',
-      stats.slowest_tool_name ? `工具：${stats.slowest_tool_name}` : '本轮没有工具调用'],
-    ['时间线事件', `${stats.events} 条`, '按发生顺序记录的关键事件'],
-  ];
+function diagnosisHtml(diagnosis) {
+  const items = diagnosis || [];
+  if (!items.length) return '<div class="empty">没有诊断条目</div>';
+  return `<div class="diag-list">${items.map((d) => `
+    <div class="diag-item ${esc(d.level)}">
+      <span class="diag-badge">${d.level === 'error' ? '异常' : d.level === 'warn' ? '注意' : '正常'}</span>
+      <div><div class="diag-title">${esc(d.title)}</div>
+      <div class="diag-detail">${esc(d.detail)}</div></div>
+    </div>`).join('')}</div>`;
+}
+
+function timelineHtml(detail) {
+  const events = detail.events || [];
   const filter = state.eventFilter || 'all';
-  const visibleEvents = (events || []).filter((e) => eventMatchesFilter(e, filter));
-  const eventsHtml = visibleEvents.length ? visibleEvents.map((e) => {
+  const q = (state.eventQuery || '').trim().toLowerCase();
+  const visibleEvents = events.filter((e) => {
+    if (!eventMatchesFilter(e, filter)) return false;
+    if (!q) return true;
+    return JSON.stringify(e).toLowerCase().includes(q);
+  });
+  const filterButtons = [['all', '全部'], ['tool', '工具'], ['model', '模型'], ['error', '异常']];
+  const eventMaxOffset = Math.max(1, ...events.map((e) => Number(e.offset_ms || 0) + Number(e.latency_ms || 0)));
+  const eventsList = visibleEvents.length ? visibleEvents.map((e) => {
     const isTool = e.event && e.event.startsWith('tool.');
-    const seq = (events || []).findIndex((x) => x.id === e.id) + 1;
+    const seq = events.findIndex((x) => x.id === e.id) + 1;
+    const offset = Number(e.offset_ms);
+    const latency = Number(e.latency_ms);
+    const hasBar = Number.isFinite(offset) && offset >= 0;
+    const bar = hasBar ? (() => {
+      const left = Math.max(0, Math.min(100, 100 * offset / eventMaxOffset));
+      const width = latency > 0 ? Math.max(1.5, Math.min(100 - left, 100 * latency / eventMaxOffset)) : 1.5;
+      return `<div class="waterfall" title="偏移 ${esc(fmtOffset(offset))} · 耗时 ${esc(fmtDur(latency))}"><span style="left:${left}%;width:${width}%"></span></div>`;
+    })() : '';
     const badges = [
       e.model_round ? `<span class="pill blue">模型第 ${e.model_round} 轮</span>` : '',
       e.loop_index ? `<span class="pill purple">工具循环第 ${e.loop_index} 轮</span>` : '',
       e.latency_ms != null ? `<span class="pill">耗时 ${esc(fmtDur(e.latency_ms))}</span>` : '',
-      e.offset_ms != null ? `<span class="pill">${esc(fmtOffset(e.offset_ms))}</span>` : '',
+      e.offset_ms != null ? `<span class="pill cyan">${esc(fmtOffset(e.offset_ms))}</span>` : '',
     ].join('');
     return `<div class="timeline-item ${esc(e.status)} ${isTool ? 'tool' : ''}">
       <div class="event-head">
@@ -840,93 +1244,427 @@ function renderDetail(detail) {
         <span>事件类型：${esc(EVENT_CN[e.event] || e.title)}</span>
         ${e.summary ? `<span class="event-summary">${esc(e.summary)}</span>` : ''}
       </div>
-      <details class="event-details" data-key="event-${e.id}">
+      ${bar}
+      <details class="event-details" data-key="event-${e.id}" ${state.openDetails.has(`event-${e.id}`) ? 'open' : ''}>
         <summary>查看事件详情</summary>
         <div class="kv-grid">${payloadRows(e.payload)}</div>
-        <details class="event-details" data-key="raw-${e.id}">
+        <details class="event-details" data-key="raw-${e.id}" ${state.openDetails.has(`raw-${e.id}`) ? 'open' : ''}>
           <summary>查看技术原始数据</summary>
           <div class="raw-payload">${esc(JSON.stringify(e.payload, null, 2))}</div>
         </details>
       </details>
     </div>`;
-  }).join('') : `<div class="empty">${(events || []).length ? '当前筛选下没有事件' : '这条记录没有可展示的执行事件'}</div>`;
-  const filters = [['all', '全部'], ['tool', '工具'], ['model', '模型'], ['error', '异常']];
-
-  $('#content').innerHTML = `
-    <div class="topline">
-      <span class="trace-title">${esc(meta.trace_id)}</span>
-      ${statusPill(status)}
-      <span class="meta">时间 ${esc(fmtTime(meta.ts, false))} · 提问人 ${esc(meta.sender || '-')} · 意图 ${running ? '判定中…' : esc(cn(INTENT_CN, meta.intent))} · ${running ? '已运行' : '总耗时'} ${esc(fmtDur(meta.latency_ms))}</span>
-      <button class="icon-btn" id="copyTrace" style="margin-left:auto">复制当前链接</button>
+  }).join('') : `<div class="empty">${events.length ? '当前筛选下没有事件' : '这条记录没有可展示的执行事件'}</div>`;
+  return `<div class="timeline-toolbar">
+      <input id="eventSearch" class="search" placeholder="搜索事件 / 参数…" value="${esc(state.eventQuery)}">
+      <div class="timeline-filters">
+        ${filterButtons.map(([key, label]) => `<button class="chip ${filter === key ? 'active' : ''}" data-event-filter="${key}">${label}</button>`).join('')}
+        <button class="chip" id="jumpError" title="定位首个异常事件">跳到异常</button>
+      </div>
     </div>
-    ${running ? `<div class="running-banner"><span class="spinner"></span><div><b>执行进行中</b> · 日志事件实时追加中，页面会自动刷新；本轮结束后将补全问题原文与最终答复。</div></div>` : ''}
-    <div class="question">${meta.question ? esc(meta.question) : (running ? '（正在执行中，问题原文将在本轮结束后显示）' : '(这条记录没有捕获到问题原文)')}</div>
-    <div class="cards">
-      ${cards.map(([label, value, hint]) => `
-        <div class="card"><div class="label">${esc(label)}</div>
+    <div class="timeline">${eventsList}</div>`;
+}
+
+function consoleHtml(detail) {
+  const lines = detail.console || [];
+  const q = (state.consoleQuery || '').trim().toLowerCase();
+  const visible = q ? lines.filter((line) => String(line).toLowerCase().includes(q)) : lines;
+  if (!lines.length) return '<div class="empty">没有控制台开发日志</div>';
+  return `<div class="timeline-toolbar">
+      <input id="consoleSearch" class="search" placeholder="搜索控制台日志…" value="${esc(state.consoleQuery)}">
+      <button class="icon-btn" id="copyConsole">复制控制台日志</button>
+    </div>
+    <div class="console-box">${esc(visible.join('\n') || '（无匹配行）')}</div>`;
+}
+
+function overviewTabHtml(detail) {
+  const { meta, stats, diagnosis } = detail;
+  const loops = detail.tool_loops || [];
+  const running = !!(detail.running || meta.running);
+  const stagesText = Object.entries(meta.stages || {}).map(([k, v]) => `${cn(STAGE_CN, k)} ${fmtDur(v)}`).join(' · ');
+  const purposes = Object.entries(stats.model_purpose_counts || {})
+    .map(([k, v]) => `${k} ${v} 次`).join(' · ');
+  const okLoops = loops.filter((l) => l.status === 'ok').length;
+  const failedLoops = loops.filter((l) => l.status === 'error').length;
+  const cards = [
+    [running ? '已运行' : '总耗时', fmtDur(stats.total_ms), stagesText || '未记录阶段耗时', ''],
+    ['模型轮次', `${stats.model_rounds} 次`, purposes || '未调用模型', 'accent-blue'],
+    ['工具循环调用', `${loops.length || stats.tool_calls || 0} 轮`,
+      loops.length ? `成功 ${okLoops} 轮${failedLoops ? ` · 失败 ${failedLoops} 轮` : ''}` : '本轮未调用工具', ''],
+    ['最慢工具', stats.slowest_tool_ms ? fmtDur(stats.slowest_tool_ms) : '无',
+      stats.slowest_tool_name ? `工具：${stats.slowest_tool_name}` : '本轮没有工具调用', ''],
+    ['时间线事件', `${stats.events} 条`, '按发生顺序记录的关键事件', ''],
+    ['词元消耗', fmtInt(stats.total_tokens || 0), `模型调用 ${(detail.model_calls || []).length} 次${stats.model_failures ? ` · 失败 ${stats.model_failures} 次` : ''}`, 'accent-blue'],
+    ['模型耗时', fmtDur(stats.model_ms || 0), `平均 ${detail.model_calls && detail.model_calls.length ? fmtDur(Math.round((stats.model_ms || 0) / detail.model_calls.length)) : '0毫秒'} / 次`, ''],
+    ['工具失败', `${stats.tool_failures || 0} 次`, `工具调用 ${stats.tool_calls || 0} 次`, stats.tool_failures ? 'accent-red' : 'accent-green'],
+    ['写操作拒绝', `${meta.write_denied || 0} 次`, `限流 ${meta.rate_limited || 0} 次`, ''],
+    ['状态结论', running ? '执行中' : (meta.error ? '异常结束' : (stats.tool_failures ? '有失败' : '正常')), meta.error ? `错误：${meta.error}` : '来自运行记录与诊断', running ? 'accent-blue' : (meta.error ? 'accent-red' : 'accent-green')],
+  ];
+  return `<div class="cards">
+      ${cards.map(([label, value, hint, accent]) => `
+        <div class="card ${accent || ''}"><div class="label">${esc(label)}</div>
           <div class="value">${esc(value)}</div><div class="hint">${esc(hint)}</div></div>`).join('')}
     </div>
     <section class="panel">
-      <div class="panel-head"><h2>工具调用循环</h2><span class="sub">每次“模型决定 → 调用工具 → 拿到证据”组成一轮循环</span></div>
-      ${loopsHtml(detail)}
+      <div class="panel-head"><h2>阶段耗时占比</h2><span class="sub">按耗时降序 · 来源 stage.completed</span></div>
+      ${stageBarsHtml(detail)}
     </section>
     <section class="panel">
-      <div class="panel-head"><h2>慢在哪 / 诊断</h2><span class="sub">${diagnosis.length} 条结论</span></div>
-      <div class="diag-list">
-        ${diagnosis.map((d) => `
-          <div class="diag-item ${esc(d.level)}">
-            <span class="diag-badge">${d.level === 'error' ? '异常' : d.level === 'warn' ? '注意' : '正常'}</span>
-            <div><div class="diag-title">${esc(d.title)}</div>
-            <div class="diag-detail">${esc(d.detail)}</div></div>
-          </div>`).join('')}
-      </div>
+      <div class="panel-head"><h2>模型调用</h2><span class="sub">${(detail.model_calls || []).length} 次调用 · 含可选辅助模型与失败原因</span></div>
+      ${modelCallsHtml(detail)}
     </section>
-    ${selfRepairHtml(detail)}
     <section class="panel">
-      <div class="panel-head">
-        <h2>执行时间线</h2>
-        <span class="sub">${events.length} 个事件 · 按发生顺序排列${running ? ' · 实时追加' : ''}</span>
-        <div class="timeline-filters">
-          ${filters.map(([key, label]) => `<button class="chip ${filter === key ? 'active' : ''}" data-event-filter="${key}">${label}</button>`).join('')}
-        </div>
-      </div>
-      <div class="timeline">${eventsHtml}</div>
+      <div class="panel-head"><h2>慢在哪 / 诊断</h2><span class="sub">${(diagnosis || []).length} 条结论</span></div>
+      ${diagnosisHtml(diagnosis)}
     </section>
+    ${selfRepairHtml(detail)}`;
+}
+
+function rawTabHtml(detail) {
+  const { meta, events } = detail;
+  return `
     ${meta.answer ? `
     <section class="panel">
       <div class="panel-head"><h2>最终答复</h2><button class="icon-btn copy-answer-btn" id="copyAnswer">复制答复</button></div>
       <div class="answer-box">${esc(meta.answer)}</div>
     </section>` : ''}
-    ${consoleLines && consoleLines.length ? `
     <section class="panel">
-      <details class="console-details" data-key="console">
-        <summary>控制台开发日志（${consoleLines.length} 行，含英文技术信息，默认折叠）</summary>
-        <div class="console-box">${esc(consoleLines.join('\n'))}</div>
-      </details>
-    </section>` : ''}
+      <div class="panel-head"><h2>控制台日志</h2><span class="sub">${(detail.console || []).length} 行 · 含英文技术信息</span></div>
+      ${consoleHtml(detail)}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>元数据与事件 JSON</h2><button class="icon-btn" id="copyRawJson">复制 JSON</button></div>
+      <div class="raw-payload" style="margin:12px 15px 15px;max-height:420px">${esc(JSON.stringify({
+        meta, stats: detail.stats, stages: detail.stages, model_calls: detail.model_calls,
+        events_count: (events || []).length, events
+      }, null, 2))}</div>
+    </section>`;
+}
+
+function compareHtml() {
+  if (!state.base) return '<div class="empty">还没有对比基准：请先在详情页把某条 trace 设为对比基准</div>';
+  if (state.base === state.active) return '<div class="empty">当前 trace 就是基准 trace：请从左侧切换到另一条记录，或为基准选择其它 trace</div>';
+  const data = state.compare;
+  if (!data) return '<div class="empty">正在加载对比数据…</div>';
+  const b = data.base || {};
+  const c = data.candidate || {};
+  const d = data.deltas || {};
+  const sideCard = (title, cls, x) => `<div class="compare-card ${cls}">
+      <h3>${esc(title)}</h3>
+      <div class="id">${esc(x.trace_id || '-')}</div>
+      <div class="meta" style="color:var(--muted);font-size:12px;margin-top:4px">
+        ${esc(x.intent_cn || cn(INTENT_CN, x.intent))} · ${esc(fmtDur(x.latency_ms))} · 词元 ${esc(fmtInt(x.total_tokens))}
+      </div>
+      <div class="meta" style="color:var(--muted);font-size:12px;margin-top:3px">
+        模型 ${esc(x.model_rounds)} 轮（失败 ${esc(x.model_failures)}）· 工具 ${esc(x.tool_calls)} 次（失败 ${esc(x.tool_failures)}）
+      </div>
+    </div>`;
+  const deltaRow = (label, baseVal, candVal, deltaVal, unit = '') => {
+    const numDelta = Number(deltaVal || 0);
+    const cls = numDelta > 0 ? 'pos' : (numDelta < 0 ? 'neg' : 'zero');
+    const sign = numDelta > 0 ? '+' : '';
+    return `<div class="delta-row">
+      <span class="label">${esc(label)}</span>
+      <span>${esc(baseVal)}${esc(unit)}</span>
+      <span>${esc(candVal)}${esc(unit)}</span>
+      <span class="delta ${cls}">${esc(sign)}${esc(numDelta)}${esc(unit)}</span>
+    </div>`;
+  };
+  const stages = d.stages || [];
+  const maxStage = Math.max(1, ...stages.map((s) => Math.max(Number(s.base_ms || 0), Number(s.candidate_ms || 0))));
+  return `<div class="compare-actions">
+      <span class="pill blue">对比视图</span>
+      <span style="color:var(--muted);font-size:12px">基准 trace 来自 URL / 本地记录；差值为 候选 − 基准</span>
+      <button class="icon-btn" id="setCurrentAsBase" style="margin-left:auto">把当前 trace 设为基准</button>
+    </div>
+    <div class="compare-grid">
+      ${sideCard('基准 trace', 'base', b)}
+      ${sideCard('候选 trace', 'candidate', c)}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>指标差异</h2><span class="sub">耗时 / 词元 / 模型 / 工具</span></div>
+      <div class="delta-list">
+        ${deltaRow('总耗时', fmtDur(b.latency_ms), fmtDur(c.latency_ms), Math.round((Number(c.latency_ms || 0) - Number(b.latency_ms || 0)) / 1000), '秒')}
+        ${deltaRow('总词元', fmtInt(b.total_tokens), fmtInt(c.total_tokens), d.total_tokens)}
+        ${deltaRow('模型轮次', b.model_rounds, c.model_rounds, d.model_rounds)}
+        ${deltaRow('模型失败', b.model_failures, c.model_failures, d.model_failures)}
+        ${deltaRow('工具调用', b.tool_calls, c.tool_calls, d.tool_calls)}
+        ${deltaRow('工具失败', b.tool_failures, c.tool_failures, d.tool_failures)}
+        ${deltaRow('最慢工具', fmtDur(b.slowest_tool_ms), fmtDur(c.slowest_tool_ms), Math.round((Number(c.slowest_tool_ms || 0) - Number(b.slowest_tool_ms || 0)) / 1000), '秒')}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>阶段耗时对比</h2><span class="sub">瀑布式双条对比</span></div>
+      <div class="stage-bars">
+        ${(stages || []).map((s) => {
+          const bw = Math.max(2, Math.round(100 * Number(s.base_ms || 0) / maxStage));
+          const cw = Math.max(2, Math.round(100 * Number(s.candidate_ms || 0) / maxStage));
+          const delta = Number(s.delta_ms || 0);
+          return `<div class="stage-row" style="grid-template-columns:104px minmax(0,1fr) 130px">
+            <span class="stage-name">${esc(s.name || cn(STAGE_CN, s.stage))}</span>
+            <div style="display:grid;gap:4px">
+              <div class="stage-track" title="基准 ${esc(fmtDur(s.base_ms))}"><span style="width:${bw}%;background:#64748b"></span></div>
+              <div class="stage-track" title="候选 ${esc(fmtDur(s.candidate_ms))}"><span style="width:${cw}%"></span></div>
+            </div>
+            <span class="stage-val">${esc(fmtDur(s.base_ms))} → ${esc(fmtDur(s.candidate_ms))}</span>
+          </div>`;
+        }).join('') || '<div class="empty">两侧都没有阶段记录</div>'}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>工具与诊断变化</h2></div>
+      <div class="panel-body" style="display:grid;gap:8px;font-size:12.5px">
+        <div>新增工具：${esc((d.tools_added || []).map((x) => cn(TOOL_CN, x)).join('、') || '无')}</div>
+        <div>移除工具：${esc((d.tools_removed || []).map((x) => cn(TOOL_CN, x)).join('、') || '无')}</div>
+        <div>新增诊断：${esc((d.diagnosis_added || []).join('、') || '无')}</div>
+        <div>消失诊断：${esc((d.diagnosis_removed || []).join('、') || '无')}</div>
+      </div>
+    </section>`;
+}
+
+async function loadCompare() {
+  if (!state.base || !state.active) {
+    state.compare = null;
+    state.compareSig = '';
+    if (state.view === 'compare' && state.detail) renderDetail(state.detail);
+    return;
+  }
+  const params = new URLSearchParams({ base: state.base, candidate: state.active });
+  try {
+    const res = await fetch(`/api/logs/compare?${params.toString()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error('对比加载失败');
+    const data = await res.json();
+    state.compare = data;
+    state.compareSig = JSON.stringify(data);
+    if (state.view === 'compare' && state.detail) renderDetail(state.detail);
+  } catch (err) {
+    state.compare = null;
+    if (state.view === 'compare' && state.detail) {
+      $('#content').querySelector('.compare-host')?.replaceChildren();
+      toast(err.message || '对比加载失败');
+    }
+  }
+}
+
+function renderDetail(detail) {
+  const existingDetails = $$('#content details[data-key]');
+  if (existingDetails.length && state.detail) {
+    state.openDetails = captureOpenDetails();
+  }
+  const { meta, stats, diagnosis } = detail;
+  const events = detail.events || [];
+  const loops = detail.tool_loops || [];
+  const running = !!(detail.running || meta.running);
+  const status = running ? 'running' : (meta.error || stats.tool_failures ? 'error'
+    : (diagnosis.some((d) => d.level === 'warn') ? 'warn' : 'ok'));
+  const tabs = [
+    ['overview', '概览'],
+    ['loops', '工具循环'],
+    ['timeline', '时间线'],
+    ['raw', '原始数据']
+  ];
+  let bodyHtml = '';
+  if (state.view === 'compare') {
+    bodyHtml = `<div class="compare-host">${compareHtml()}</div>
+      <section class="panel">
+        <div class="panel-head"><h2>当前 trace 执行时间线</h2>
+          <span class="sub">${events.length} 个事件 · 概览与对比同时查看</span>
+          <button class="icon-btn" id="backToDetail" style="margin-left:auto">返回详情</button>
+        </div>
+        ${timelineHtml(detail)}
+      </section>`;
+  } else if (state.tab === 'loops') {
+    bodyHtml = `<section class="panel">
+        <div class="panel-head"><h2>工具循环调用</h2><span class="sub">每次“模型决定 → 调用工具 → 拿到证据”组成一轮循环</span></div>
+        ${loopsHtml(detail)}
+      </section>`;
+  } else if (state.tab === 'timeline') {
+    bodyHtml = `<section class="panel">
+        <div class="panel-head"><h2>执行时间线</h2>
+          <span class="sub">${events.length} 个事件 · 瀑布展示偏移与耗时${running ? ' · 实时追加' : ''}</span>
+        </div>
+        ${timelineHtml(detail)}
+      </section>`;
+  } else if (state.tab === 'raw') {
+    bodyHtml = rawTabHtml(detail);
+  } else {
+    bodyHtml = overviewTabHtml(detail);
+  }
+  const actions = [
+    `<button class="icon-btn" data-action="copy-link">复制当前链接</button>`,
+    `<button class="icon-btn" data-action="copy-answer" ${meta.answer ? '' : 'disabled'}>复制答复</button>`,
+    `<button class="icon-btn" data-action="export-json">导出 JSON</button>`,
+    `<button class="icon-btn" data-action="export-md">导出 Markdown</button>`,
+    `<button class="icon-btn" data-action="set-base">${state.base === meta.trace_id ? '当前为基准' : '设为对比基准'}</button>`,
+    `<button class="icon-btn ${state.view === 'compare' ? 'primary' : ''}" data-action="toggle-compare">${state.view === 'compare' ? '返回详情' : '对比'}</button>`,
+  ].join('');
+  $('#content').innerHTML = `
+    <div class="detail-head">
+      <div class="topline">
+        <span class="trace-title">${esc(meta.trace_id)}</span>
+        ${statusPill(status)}
+        <span class="meta">时间 ${esc(fmtTime(meta.ts, false))} · 提问人 ${esc(meta.sender || '-')} · 意图 ${running ? '判定中…' : esc(cn(INTENT_CN, meta.intent))} · ${running ? '已运行' : '总耗时'} ${esc(fmtDur(meta.latency_ms))}</span>
+        <div class="head-actions">${actions}</div>
+      </div>
+      <div class="tablist" role="tablist" aria-label="详情分区">
+        ${tabs.map(([key, label]) => `<button class="tab" role="tab" aria-selected="${state.tab === key}" data-tab="${key}">${label}${key === 'loops' ? `<span class="badge">${loops.length}</span>` : ''}${key === 'timeline' ? `<span class="badge">${events.length}</span>` : ''}</button>`).join('')}
+      </div>
+    </div>
+    ${running ? `<div class="running-banner"><span class="spinner"></span><div><b>执行进行中</b> · 日志事件实时追加中，页面会自动刷新；本轮结束后将补全问题原文与最终答复。</div></div>` : ''}
+    <div class="question">${meta.question ? esc(meta.question) : (running ? '（正在执行中，问题原文将在本轮结束后显示）' : '(这条记录没有捕获到问题原文)')}</div>
+    ${bodyHtml}
   `;
-  const copyBtn = $('#copyTrace');
-  if (copyBtn) {
-    copyBtn.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(location.href); copyBtn.textContent = '已复制'; }
-      catch (e) { copyBtn.textContent = '复制失败'; }
-      setTimeout(() => { copyBtn.textContent = '复制当前链接'; }, 1400);
-    });
-  }
-  const copyAns = $('#copyAnswer');
-  if (copyAns) {
-    copyAns.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(meta.answer || ''); copyAns.textContent = '已复制'; }
-      catch (e) { copyAns.textContent = '复制失败'; }
-      setTimeout(() => { copyAns.textContent = '复制答复'; }, 1400);
-    });
-  }
-  document.querySelectorAll('[data-event-filter]').forEach((btn) => {
+  restoreOpenDetails(state.openDetails);
+  bindDetailControls(detail);
+}
+
+function bindDetailControls(detail) {
+  const content = $('#content');
+  if (!content) return;
+  content.querySelectorAll('[data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.eventFilter = btn.dataset.eventFilter || 'all';
-      rerenderDetailPreserve();
+      state.tab = btn.dataset.tab || 'overview';
+      if (state.view === 'compare') state.view = 'detail';
+      syncUrl();
+      renderDetail(state.detail);
     });
   });
+  const back = $('#backToDetail');
+  if (back) back.addEventListener('click', () => {
+    state.view = 'detail'; syncUrl(); renderDetail(state.detail);
+  });
+  content.querySelectorAll('[data-event-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.eventFilter = btn.dataset.eventFilter || 'all';
+      renderDetail(state.detail);
+    });
+  });
+  const eventSearch = $('#eventSearch');
+  if (eventSearch) {
+    eventSearch.addEventListener('input', () => {
+      state.eventQuery = eventSearch.value;
+      const pos = eventSearch.selectionStart;
+      renderDetail(state.detail);
+      const next = $('#eventSearch');
+      if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (e) { /* ignore */ } }
+    });
+  }
+  const jumpError = $('#jumpError');
+  if (jumpError) jumpError.addEventListener('click', () => {
+    state.eventFilter = 'error';
+    renderDetail(state.detail);
+    const target = content.querySelector('.timeline-item.error, .timeline-item.warn');
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.add('event-flash');
+    } else {
+      toast('没有异常或警告事件');
+    }
+  });
+  content.querySelectorAll('[data-loop-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.loopFilter = btn.dataset.loopFilter || 'all';
+      renderDetail(state.detail);
+    });
+  });
+  const consoleSearch = $('#consoleSearch');
+  if (consoleSearch) {
+    consoleSearch.addEventListener('input', () => {
+      state.consoleQuery = consoleSearch.value;
+      const pos = consoleSearch.selectionStart;
+      renderDetail(state.detail);
+      const next = $('#consoleSearch');
+      if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (e) { /* ignore */ } }
+    });
+  }
+  const copyConsole = $('#copyConsole');
+  if (copyConsole) copyConsole.addEventListener('click', () => copyText((detail.console || []).join('\n'), '控制台日志已复制'));
+  const copyAnswer = $('#copyAnswer');
+  if (copyAnswer) copyAnswer.addEventListener('click', () => copyText((detail.meta || {}).answer || '', '答复已复制'));
+  const copyRaw = $('#copyRawJson');
+  if (copyRaw) copyRaw.addEventListener('click', () => copyText(JSON.stringify(detail, null, 2), 'JSON 已复制'));
+  const setCurBase = $('#setCurrentAsBase');
+  if (setCurBase) setCurBase.addEventListener('click', () => setBaseTrace(state.active));
+  content.querySelectorAll('[data-action]').forEach((btn) => {
+    btn.addEventListener('click', () => handleDetailAction(btn.dataset.action, detail));
+  });
+}
+
+function handleDetailAction(action, detail) {
+  const meta = (detail && detail.meta) || {};
+  if (action === 'copy-link') {
+    copyText(location.href, '链接已复制');
+  } else if (action === 'copy-answer') {
+    copyText(meta.answer || '', '答复已复制');
+  } else if (action === 'export-json') {
+    downloadFile(`trace-${meta.trace_id || 'unknown'}.json`, JSON.stringify(detail, null, 2), 'application/json');
+    toast('已导出 JSON');
+  } else if (action === 'export-md') {
+    const lines = [
+      `# Trace ${meta.trace_id || ''}`,
+      '',
+      `- 时间：${fmtTime(meta.ts)}`,
+      `- 提问人：${meta.sender || '-'}`,
+      `- 意图：${cn(INTENT_CN, meta.intent)}`,
+      `- 耗时：${fmtDur(meta.latency_ms)}`,
+      `- 问题：${meta.question || '-'}`,
+      '',
+      '## 答复',
+      '',
+      meta.answer || '(无)',
+      '',
+      '## 诊断',
+      '',
+      ...((detail.diagnosis || []).map((d) => `- [${d.level}] ${d.title}：${d.detail}`)),
+      '',
+      '## 工具循环',
+      '',
+      ...((detail.tool_loops || []).map((l) => `- 工具循环第 ${l.index} 轮：${l.tool_cn || l.tool} · ${l.status}${l.failure_reason ? ` · ${l.failure_reason}` : ''}`)),
+      '',
+      '## 模型调用',
+      '',
+      ...((detail.model_calls || []).map((c) => `- #${c.index} ${c.purpose_cn || c.purpose} · ${c.model || '-'} · ${fmtDur(c.latency_ms)} · ${c.total_tokens} 词元 · ${c.ok === false ? '失败' : '成功'}`)),
+    ];
+    downloadFile(`trace-${meta.trace_id || 'unknown'}.md`, lines.join('\n'), 'text/markdown');
+    toast('已导出 Markdown');
+  } else if (action === 'set-base') {
+    setBaseTrace(meta.trace_id || '');
+  } else if (action === 'toggle-compare') {
+    if (state.view === 'compare') {
+      state.view = 'detail';
+      syncUrl();
+      renderDetail(state.detail);
+    } else {
+      if (!state.base) {
+        if (!meta.trace_id) return;
+        state.base = meta.trace_id;
+        storeSet('logPanelBase', state.base);
+      }
+      state.view = 'compare';
+      syncUrl();
+      if (state.base === state.active) {
+        state.compare = null;
+        toast('请选择另一条 trace 作为对比对象（当前基准就是本条）');
+      }
+      renderDetail(state.detail);
+      if (state.base !== state.active) loadCompare();
+    }
+  }
+}
+
+function setBaseTrace(traceId) {
+  if (!traceId) return;
+  state.base = traceId;
+  storeSet('logPanelBase', traceId);
+  state.compare = null;
+  state.compareSig = '';
+  syncUrl();
+  if (state.view === 'compare' && state.active && state.base !== state.active) {
+    loadCompare();
+  } else if (state.detail) {
+    renderDetail(state.detail);
+  }
+  toast(`已设为对比基准：${traceId}`);
 }
 
 function scheduleRefresh() {
@@ -969,21 +1707,19 @@ async function loadAll({ silent = false, selectId = '' } = {}) {
   const refreshBtn = $('#refresh');
   if (refreshBtn) refreshBtn.classList.add('spinning');
   try {
-    const traces = await fetchTraces($('#search').value.trim());
-    state.traces = traces;
-    renderTraceList();
-    const target = selectId || state.active || (traces[0] && traces[0].trace_id) || '';
+    await loadPage({ append: false, silent });
+    const target = selectId || state.active || (state.traces[0] && state.traces[0].trace_id) || '';
     if (target) {
-      const exists = traces.some((t) => t.trace_id === target);
-      if (exists || !traces.length || selectId) {
+      const exists = state.traces.some((t) => t.trace_id === target);
+      if (exists || !state.traces.length || selectId) {
         await selectTrace(target, { silent: silent && state.active === target });
       }
     }
-    state.lastRefresh = new Date().toTimeString().slice(0, 8);
-    updateRefreshHint();
   } catch (err) {
     if (!state.detail) {
-      $('#content').innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
+      $('#content').innerHTML = `<div class="empty">加载失败：${esc(err.message || '未知错误')} <button class="icon-btn" id="retryAll" style="margin-left:8px">重试</button></div>`;
+      const btn = $('#retryAll');
+      if (btn) btn.addEventListener('click', () => loadAll());
     }
   } finally {
     state.inflight = false;
@@ -993,6 +1729,73 @@ async function loadAll({ silent = false, selectId = '' } = {}) {
       scheduleRefresh();
     }
   }
+}
+
+async function loadRepairs() {
+  const body = $('#repairBody');
+  if (!body) return;
+  body.innerHTML = '<div class="empty">加载修复记录…</div>';
+  try {
+    const res = await fetch('/api/self-repair?limit=100', { cache: 'no-store' });
+    if (!res.ok) throw new Error('自修复记录加载失败');
+    const data = await res.json();
+    state.repairs = Array.isArray(data.repairs) ? data.repairs : [];
+    renderRepairs();
+  } catch (err) {
+    body.innerHTML = `<div class="empty">加载失败：${esc(err.message)}</div>`;
+  }
+}
+
+function renderRepairs() {
+  const body = $('#repairBody');
+  if (!body) return;
+  const q = (state.repairSearch || '').trim().toLowerCase();
+  const sev = state.repairSeverity || '';
+  const items = state.repairs.filter((r) => {
+    if (sev && String(r.severity || '') !== sev) return false;
+    if (!q) return true;
+    return JSON.stringify(r).toLowerCase().includes(q);
+  });
+  const count = $('#repairCount');
+  if (count) count.textContent = `共 ${state.repairs.length} 条 · 显示 ${items.length} 条`;
+  if (!items.length) {
+    body.innerHTML = `<div class="empty">${state.repairs.length ? '当前筛选没有匹配的修复记录' : '暂无自修复记录'}</div>`;
+    return;
+  }
+  body.innerHTML = items.map((r) => {
+    const sevCls = r.severity === 'critical' ? 'critical' : (r.severity === 'warning' ? 'warning' : '');
+    const badge = r.severity === 'critical' ? '严重' : (r.severity === 'warning' ? '注意' : '提示');
+    const actions = Array.isArray(r.actions) ? r.actions : [];
+    const kinds = Array.isArray(r.failure_kinds_cn) ? r.failure_kinds_cn : (r.failure_kinds || []);
+    return `<div class="repair-card ${sevCls}">
+      <div class="repair-head">
+        <span class="pill ${r.severity === 'critical' ? 'red' : (r.severity === 'warning' ? 'amber' : 'blue')}">${badge}</span>
+        <b>${esc(r.primary_kind_cn || r.primary_kind || '未分类')}</b>
+        ${r.recurrence > 1 ? `<span class="pill amber">重复 ${esc(r.recurrence)} 次</span>` : ''}
+        ${r.trace_id ? `<button class="link-btn trace-link" data-repair-trace="${esc(r.trace_id)}">查看 trace ${esc(r.trace_id)}</button>` : ''}
+      </div>
+      <div class="diag-detail" style="margin-top:6px">${esc(r.summary || '')}</div>
+      <div class="diag-detail">根因：${esc(r.root_cause || '-')}</div>
+      <div class="diag-detail">建议：${esc(r.advice || '-')}</div>
+      <div class="diag-detail">动作：${esc(actions.join('、') || '仅记录')} · ${esc(fmtTime(r.ts, false) || '-')}${r.model_used ? ' · 已做模型反思' : ''}</div>
+      ${kinds.length ? `<div class="diag-detail">识别问题：${esc(kinds.join('、'))}</div>` : ''}
+    </div>`;
+  }).join('');
+  body.querySelectorAll('[data-repair-trace]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tid = btn.dataset.repairTrace;
+      closeRepairCenter();
+      if (tid) selectTrace(tid);
+    });
+  });
+}
+
+function openRepairCenter() {
+  $('#repairMask').classList.add('open');
+  loadRepairs();
+}
+function closeRepairCenter() {
+  $('#repairMask').classList.remove('open');
 }
 
 $('#search').addEventListener('input', () => {
@@ -1012,9 +1815,47 @@ $('#listFilters').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-filter]');
   if (!btn) return;
   state.listFilter = btn.dataset.filter || 'all';
-  document.querySelectorAll('#listFilters .chip').forEach((c) => c.classList.toggle('active', c === btn));
-  renderTraceList();
+  $$('#listFilters .chip').forEach((c) => c.classList.toggle('active', c === btn));
+  state.tracesSig = '';
+  loadAll({ silent: true, selectId: state.active });
 });
+$('#intentFilter').addEventListener('change', (e) => {
+  state.intentFilter = e.target.value;
+  state.tracesSig = '';
+  loadAll({ silent: true, selectId: state.active });
+});
+$('#toolFilter').addEventListener('change', (e) => {
+  state.toolFilter = e.target.value;
+  state.tracesSig = '';
+  loadAll({ silent: true, selectId: state.active });
+});
+$('#sortFilter').addEventListener('change', (e) => {
+  state.sort = e.target.value;
+  state.tracesSig = '';
+  loadAll({ silent: true, selectId: state.active });
+});
+$('#windowFilter').addEventListener('change', (e) => {
+  state.windowFilter = e.target.value;
+  state.tracesSig = '';
+  loadAll({ silent: true, selectId: state.active });
+});
+$('#resetFilters').addEventListener('click', () => {
+  state.listFilter = 'all';
+  state.intentFilter = '';
+  state.toolFilter = '';
+  state.windowFilter = 'all';
+  state.sort = 'newest';
+  $('#search').value = '';
+  $('#clearSearch').classList.remove('show');
+  $('#intentFilter').value = '';
+  $('#toolFilter').value = '';
+  $('#windowFilter').value = 'all';
+  $('#sortFilter').value = 'newest';
+  $$('#listFilters .chip').forEach((c) => c.classList.toggle('active', c.dataset.filter === 'all'));
+  state.tracesSig = '';
+  loadAll({ silent: true, selectId: state.active });
+});
+$('#loadMore').addEventListener('click', () => loadPage({ append: true, silent: true }));
 $('#toggleAuto').addEventListener('click', () => {
   state.auto = !state.auto;
   if (!state.auto) {
@@ -1027,6 +1868,12 @@ $('#toggleAuto').addEventListener('click', () => {
   }
   updateRefreshHint();
 });
+$('#openRepairCenter').addEventListener('click', openRepairCenter);
+$('#closeRepairCenter').addEventListener('click', closeRepairCenter);
+$('#reloadRepairs').addEventListener('click', loadRepairs);
+$('#repairMask').addEventListener('click', (e) => { if (e.target === $('#repairMask')) closeRepairCenter(); });
+$('#repairSearch').addEventListener('input', (e) => { state.repairSearch = e.target.value; renderRepairs(); });
+$('#repairSeverity').addEventListener('change', (e) => { state.repairSeverity = e.target.value; renderRepairs(); });
 
 function isTypingTarget(el) {
   if (!el) return false;
@@ -1036,6 +1883,10 @@ function isTypingTarget(el) {
 
 document.addEventListener('keydown', (e) => {
   const typing = isTypingTarget(e.target);
+  if (e.key === 'Escape' && $('#repairMask').classList.contains('open')) {
+    closeRepairCenter();
+    return;
+  }
   if (e.key === '/' && !typing) {
     e.preventDefault();
     $('#search').focus();
@@ -1073,11 +1924,11 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-const initialTrace = new URLSearchParams(location.search).get('trace') || '';
 updateRefreshHint();
+updateFacetSelects(state.facets);
 setLiveStatus('connecting');
 connectStream();
-loadAll({ silent: false, selectId: initialTrace });
+loadAll({ silent: false, selectId: state.active });
 let pollTick = 0;
 setInterval(() => {
   if (!state.auto || document.visibilityState !== 'visible') return;

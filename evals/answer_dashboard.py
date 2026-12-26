@@ -41,6 +41,12 @@ DB_PATH = state_path("agent_logs.sqlite", "AGENT_LOG_DB")
 FEEDBACK_DB = state_path("answer_feedback.sqlite", "ANSWER_FEEDBACK_DB")
 # 进行中 trace 的可见窗口（秒）：只有 turn.started、尚未写 request_traces 的回合。
 RUNNING_TRACE_MAX_AGE_SEC = int(os.getenv("LOG_PANEL_RUNNING_MAX_AGE_SEC", "900") or 900)
+# 日志面板 v2：服务端时间窗（分钟）与候选扫描上限（只读、有界）。
+LOG_WINDOW_MINUTES = {"all": 0, "15m": 15, "1h": 60, "24h": 1440, "7d": 10080}
+LOG_STATUS_VALUES = {"all", "running", "error", "warn", "ok", "slow", "tool_fail"}
+LOG_SORT_VALUES = {"newest", "latency", "failures"}
+LOG_SWEEP_LIMIT = int(os.getenv("LOG_PANEL_SWEEP_LIMIT", "2000") or 2000)
+SLOW_TRACE_MS = 5000
 # 2026-12-23：FEEDBACK_TAGS（人工反馈分类枚举）已无引用——反馈标签目前由前端自由填写，
 # 这里留着只会让人以为有一份受控标签表在生效。
 
@@ -624,69 +630,324 @@ def _running_trace_items(conn: sqlite3.Connection, limit: int,
     return out
 
 
-def _load_log_traces(limit: int = 80, query: str = "") -> list[dict]:
-    """最近 trace 列表（含进行中 trace / 问题摘要 / 成功率信号）；按 ts 倒序。"""
-    if not DB_PATH.exists():
-        return []
-    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
+def _safe_int(value: object, default: int = 0) -> int:
+    try:
+        if isinstance(value, bool):
+            return int(value)
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _answers_for_traces(conn: sqlite3.Connection,
+                        trace_ids: list[str]) -> dict[str, dict]:
+    """批量取每个 trace 最新一条 turn.answered payload（分块避免变量上限）。"""
+    out: dict[str, dict] = {}
+    ids = [str(t) for t in trace_ids if str(t)]
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        marks = ",".join("?" for _ in chunk)
+        try:
+            rows = conn.execute(
+                f"select trace_id, payload from journal_events "
+                f"where event='turn.answered' and trace_id in ({marks}) "
+                f"order by id desc", chunk).fetchall()
+        except sqlite3.Error:
+            continue
+        for r in rows:
+            tid = str(r["trace_id"] or "")
+            if tid and tid not in out:
+                out[tid] = _json_obj(r["payload"])
+    return out
+
+
+def _model_stats_for_traces(conn: sqlite3.Connection,
+                            trace_ids: list[str]) -> dict[str, dict]:
+    """批量统计每个 trace 的模型调用次数 / 失败 / Token（只读、有界）。"""
+    out: dict[str, dict] = {}
+    ids = [str(t) for t in trace_ids if str(t)]
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        marks = ",".join("?" for _ in chunk)
+        try:
+            rows = conn.execute(
+                f"select trace_id, payload from journal_events "
+                f"where event='model.called' and trace_id in ({marks}) "
+                f"order by id asc", chunk).fetchall()
+        except sqlite3.Error:
+            continue
+        for r in rows:
+            tid = str(r["trace_id"] or "")
+            if not tid:
+                continue
+            item = out.setdefault(tid, {"model_calls": 0, "model_failures": 0,
+                                        "tokens": 0})
+            item["model_calls"] += 1
+            p = _json_obj(r["payload"])
+            if not p.get("ok", True):
+                item["model_failures"] += 1
+            tokens = _safe_int(p.get("total_tokens"), 0)
+            if not tokens:
+                tokens = (_safe_int(p.get("prompt_tokens"), 0)
+                          + _safe_int(p.get("completion_tokens"), 0))
+            item["tokens"] += max(0, tokens)
+    return out
+
+
+def _empty_log_page() -> dict:
+    return {
+        "traces": [], "total": 0, "has_more": False,
+        "summary": {
+            "total": 0, "running": 0, "ok": 0, "warn": 0, "error": 0,
+            "slow": 0, "tool_fail": 0, "success_rate": 0.0, "avg_latency_ms": 0,
+            "p95_latency_ms": 0, "tool_calls": 0, "tool_failures": 0,
+            "model_calls": 0, "model_failures": 0, "total_tokens": 0,
+            "tokens_avg": 0,
+        },
+        "facets": {"intents": [], "tools": []},
+    }
+
+
+def _p95(values: list[int]) -> int:
+    if not values:
+        return 0
+    ordered = sorted(int(v or 0) for v in values)
+    import math as _math
+    idx = max(0, min(len(ordered) - 1, _math.ceil(0.95 * len(ordered)) - 1))
+    return ordered[idx]
+
+
+def _summarize_log_items(items: list[dict]) -> dict:
+    finished = [t for t in items if not t.get("running")]
+    latencies = [int(t.get("latency_ms") or 0) for t in finished]
+    ok = sum(1 for t in finished if t.get("status") == "ok")
+    warn = sum(1 for t in finished if t.get("status") == "warn")
+    error = sum(1 for t in finished if t.get("status") == "error")
+    running = sum(1 for t in items if t.get("running") or t.get("status") == "running")
+    slow = sum(1 for t in items
+               if t.get("running") or int(t.get("latency_ms") or 0) >= SLOW_TRACE_MS)
+    tool_failures = sum(int(t.get("tool_failures") or 0) for t in items)
+    tool_fail_traces = sum(1 for t in items if int(t.get("tool_failures") or 0) > 0)
+    tool_calls = sum(len(t.get("tools") or []) for t in items)
+    model_calls = sum(int(t.get("model_calls") or 0) for t in items)
+    model_failures = sum(int(t.get("model_failures") or 0) for t in items)
+    total_tokens = sum(int(t.get("tokens") or 0) for t in items)
+    return {
+        "total": len(items),
+        "running": running,
+        "ok": ok,
+        "warn": warn,
+        "error": error,
+        "slow": slow,
+        "tool_fail": tool_fail_traces,
+        "success_rate": round(ok / len(finished), 4) if finished else 0.0,
+        "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else 0,
+        "p95_latency_ms": _p95(latencies),
+        "tool_calls": tool_calls,
+        "tool_failures": tool_failures,
+        "model_calls": model_calls,
+        "model_failures": model_failures,
+        "total_tokens": total_tokens,
+        "tokens_avg": round(total_tokens / len(finished)) if finished else 0,
+    }
+
+
+def _log_facets(items: list[dict]) -> dict:
+    intents: dict[str, int] = {}
+    tools: dict[str, int] = {}
+    for t in items:
+        intent = str(t.get("intent") or "").strip()
+        if intent:
+            intents[intent] = intents.get(intent, 0) + 1
+        for tool in (t.get("tools") or []):
+            name = str(tool or "").strip()
+            if name:
+                tools[name] = tools.get(name, 0) + 1
+    return {
+        "intents": [
+            {"value": k, "label": _cn(_INTENT_CN, k), "count": v}
+            for k, v in sorted(intents.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "tools": [
+            {"value": k, "label": _cn(_TOOL_CN, k), "count": v}
+            for k, v in sorted(tools.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+    }
+
+
+def _load_log_page(limit: int = 80, offset: int = 0, query: str = "",
+                   status: str = "all", intent: str = "", tool: str = "",
+                   window: str = "all", sort: str = "newest") -> dict:
+    """trace 浏览器：服务端筛选/排序/分页 + 概览汇总 + facet（只读有界）。"""
     try:
         lim = max(1, min(500, int(limit)))
+    except (TypeError, ValueError):
+        lim = 80
+    try:
+        off = max(0, int(offset))
+    except (TypeError, ValueError):
+        off = 0
+    status = str(status or "all").strip()
+    if status not in LOG_STATUS_VALUES:
+        status = "all"
+    sort = str(sort or "newest").strip()
+    if sort not in LOG_SORT_VALUES:
+        sort = "newest"
+    window = str(window or "all").strip()
+    if window not in LOG_WINDOW_MINUTES:
+        window = "all"
+    minutes = LOG_WINDOW_MINUTES[window]
+    cutoff = datetime.now() - timedelta(minutes=minutes) if minutes else None
+    needle = str(query or "").strip().lower()
+    intent = str(intent or "").strip()
+    tool = str(tool or "").strip()
+    if not DB_PATH.exists():
+        return _empty_log_page()
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return _empty_log_page()
+    try:
+        sweep = max(1, int(LOG_SWEEP_LIMIT))
         rows = conn.execute(
             "select trace_id, ts, sender, latency_ms, intent, plan_tools, tools,"
             " tool_failures, write_denied, rate_limited, error "
-            "from request_traces order by id desc limit ?",
-            (lim * 3,),
-        ).fetchall()
-        answers: dict[str, dict] = {}
-        for r in conn.execute(
-                "select trace_id, payload from journal_events "
-                "where event='turn.answered' order by id desc limit 600"):
-            tid = str(r["trace_id"] or "")
-            if tid and tid not in answers:
-                answers[tid] = _json_obj(r["payload"])
-        out: list[dict] = []
-        needle = str(query or "").strip().lower()
-        # 进行中的 trace 优先出现（即使 request_traces 还没落库）
-        running = _running_trace_items(conn, 12)
-        for item in running:
-            if needle and needle not in (item["trace_id"] + item["sender"]).lower():
+            "from request_traces order by id desc limit ?", (sweep,)).fetchall()
+        running_raw = _running_trace_items(conn, 20)
+        row_ids = [str(r["trace_id"] or "") for r in rows]
+        run_ids = [str(t.get("trace_id") or "") for t in running_raw]
+        all_ids = list(dict.fromkeys(row_ids + run_ids))
+        answers = _answers_for_traces(conn, all_ids)
+        model_stats = _model_stats_for_traces(conn, all_ids)
+
+        def _keep_ts(ts: str) -> bool:
+            if cutoff is None:
+                return True
+            dt = _parse_ts(ts)
+            if dt is None:
+                return True
+            if dt.tzinfo is not None and cutoff.tzinfo is None:
+                dt = dt.replace(tzinfo=None)
+            return dt >= cutoff
+
+        raw_items: list[dict] = []
+        for item in running_raw:
+            if not _keep_ts(str(item.get("ts") or "")):
                 continue
-            out.append(item)
+            stats = model_stats.get(str(item.get("trace_id") or ""), {})
+            item = dict(item)
+            item["tokens"] = int(stats.get("tokens") or 0)
+            item["model_calls"] = int(stats.get("model_calls") or 0)
+            item["model_failures"] = int(stats.get("model_failures") or 0)
+            item["answer_preview"] = str(item.get("answer_preview") or "")
+            search = (str(item.get("trace_id") or "") + str(item.get("sender") or "")
+                      + str(item.get("question") or "")).lower()
+            if needle and needle not in search:
+                continue
+            raw_items.append(item)
         for row in rows:
             tid = str(row["trace_id"] or "")
+            ts = str(row["ts"] or "")
+            if not _keep_ts(ts):
+                continue
             ans = answers.get(tid) or {}
             question = str(ans.get("question") or "")
             answer = str(ans.get("answer") or "")
-            if needle and needle not in (tid + question + str(row["intent"] or "")
-                                         + answer).lower():
+            search = (tid + question + str(row["intent"] or "") + answer
+                      + str(row["sender"] or "")).lower()
+            if needle and needle not in search:
                 continue
             try:
                 tools = json.loads(row["tools"] or "[]")
             except Exception:
                 tools = []
+            tools = tools if isinstance(tools, list) else []
             warn = bool(row["error"] or row["tool_failures"]
                         or "处理时间已用完" in answer
-                        or "模型服务这次异常" in answer or ans.get("model_error"))
-            out.append({
+                        or "模型服务这次异常" in answer
+                        or "模型服务账户余额不足" in answer
+                        or ans.get("model_error"))
+            stats = model_stats.get(tid, {})
+            raw_items.append({
                 "trace_id": tid,
-                "ts": str(row["ts"] or ""),
+                "ts": ts,
                 "sender": str(row["sender"] or ""),
                 "intent": str(row["intent"] or ""),
                 "latency_ms": int(row["latency_ms"] or 0),
-                "tools": tools if isinstance(tools, list) else [],
+                "tools": tools,
                 "tool_failures": int(row["tool_failures"] or 0),
                 "error": str(row["error"] or ""),
                 "question": question[:160],
                 "answer_preview": answer[:160],
                 "status": "error" if row["error"] else ("warn" if warn else "ok"),
                 "running": False,
+                "tokens": int(stats.get("tokens") or 0),
+                "model_calls": int(stats.get("model_calls") or 0),
+                "model_failures": int(stats.get("model_failures") or 0),
             })
-        out.sort(key=lambda x: str(x.get("ts") or ""), reverse=True)
-        return out[:lim]
-    finally:
-        conn.close()
+        facets = _log_facets(raw_items)
 
+        def _pass_status(item: dict) -> bool:
+            running = bool(item.get("running") or item.get("status") == "running")
+            failures = int(item.get("tool_failures") or 0)
+            st = str(item.get("status") or "")
+            if status == "all":
+                return True
+            if status == "running":
+                return running
+            if status == "tool_fail":
+                return failures > 0
+            if status == "slow":
+                return running or int(item.get("latency_ms") or 0) >= SLOW_TRACE_MS
+            if status == "error":
+                return st == "error" or st == "warn" or failures > 0
+            if status == "warn":
+                return st == "warn"
+            if status == "ok":
+                return st == "ok"
+            return True
+
+        filtered = [t for t in raw_items if _pass_status(t)]
+        if intent:
+            filtered = [t for t in filtered if str(t.get("intent") or "") == intent]
+        if tool:
+            filtered = [t for t in filtered if tool in (t.get("tools") or [])]
+        summary = _summarize_log_items(filtered)
+        total = len(filtered)
+
+        running_list = [t for t in filtered if t.get("running") or t.get("status") == "running"]
+        finished_list = [t for t in filtered if t not in running_list]
+        if sort == "latency":
+            finished_list.sort(key=lambda t: (-int(t.get("latency_ms") or 0),
+                                              str(t.get("ts") or "")), reverse=False)
+        elif sort == "failures":
+            finished_list.sort(key=lambda t: (-int(t.get("tool_failures") or 0),
+                                              -int(t.get("latency_ms") or 0),
+                                              str(t.get("ts") or "")))
+        else:
+            finished_list.sort(key=lambda t: str(t.get("ts") or ""), reverse=True)
+        ordered = running_list + finished_list
+        page = ordered[off:off + lim]
+        return {
+            "traces": page,
+            "total": total,
+            "has_more": off + len(page) < total,
+            "summary": summary,
+            "facets": facets,
+        }
+    except sqlite3.Error:
+        return _empty_log_page()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _load_log_traces(limit: int = 80, query: str = "") -> list[dict]:
+    """兼容旧调用：返回最近 trace 列表（含进行中 trace / 问题摘要）。"""
+    return _load_log_page(limit=limit, query=query)["traces"]
 
 def _trace_events(conn: sqlite3.Connection, trace_id: str) -> list[dict]:
     rows = conn.execute(
@@ -959,6 +1220,68 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
     return notes
 
 
+def _model_calls(events: list[dict]) -> list[dict]:
+    """把 model.called 事件整理成结构化调用表（用途/耗时/Token/错误/可选降级）。"""
+    out: list[dict] = []
+    for ev in events:
+        if ev.get("event") != "model.called":
+            continue
+        payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+        purpose = str(payload.get("purpose") or "")
+        prompt_tokens = max(0, _safe_int(payload.get("prompt_tokens"), 0))
+        completion_tokens = max(0, _safe_int(payload.get("completion_tokens"), 0))
+        total_tokens = _safe_int(payload.get("total_tokens"), 0)
+        if total_tokens <= 0:
+            total_tokens = prompt_tokens + completion_tokens
+        idx = len(out) + 1
+        latency = ev.get("latency_ms")
+        if latency is None:
+            latency = payload.get("latency_ms")
+        out.append({
+            "index": idx,
+            "model_round": ev.get("model_round") or idx,
+            "ts": str(ev.get("ts") or ""),
+            "offset_ms": ev.get("offset_ms"),
+            "purpose": purpose,
+            "purpose_cn": _cn(_PURPOSE_CN, purpose),
+            "model": str(payload.get("model") or ""),
+            "latency_ms": (max(0, _safe_int(latency, 0))
+                           if latency is not None else None),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": max(0, total_tokens),
+            "ok": bool(payload.get("ok", True)),
+            "optional": purpose in OPTIONAL_MODEL_PURPOSES,
+            "cancelled": bool(payload.get("cancelled")),
+            "error_type": str(payload.get("error_type") or ""),
+            "error": str(payload.get("error") or ""),
+        })
+    return out
+
+
+def _stage_breakdown(stages: object) -> list[dict]:
+    """阶段耗时占比（按耗时降序；无阶段记录返回空数组）。"""
+    items: list[dict] = []
+    total = 0
+    if isinstance(stages, dict):
+        for key, value in stages.items():
+            ms = max(0, _safe_int(value, 0))
+            items.append({"stage": str(key), "name": _cn(_STAGE_CN, key), "ms": ms})
+            total += ms
+    for item in items:
+        item["percent"] = round(item["ms"] * 100.0 / total, 1) if total > 0 else 0.0
+    items.sort(key=lambda x: (-x["ms"], x["stage"]))
+    return items
+
+
+def _model_totals(calls: list[dict]) -> dict:
+    tokens = sum(int(c.get("total_tokens") or 0) for c in calls)
+    latency = sum(int(c.get("latency_ms") or 0) for c in calls
+                  if c.get("latency_ms") is not None)
+    failures = sum(1 for c in calls if not c.get("ok"))
+    return {"total_tokens": tokens, "model_ms": latency, "model_failures": failures}
+
+
 def _load_running_trace_detail(conn: sqlite3.Connection, trace_id: str) -> dict | None:
     """进行中 trace 的实时详情：只有 journal_events，request_traces 尚未落库。"""
     events = _trace_events(conn, trace_id)
@@ -1028,6 +1351,9 @@ def _load_running_trace_detail(conn: sqlite3.Connection, trace_id: str) -> dict 
         p = ev.get("payload") or {}
         if p.get("stage"):
             stages[str(p["stage"])] = int(p.get("latency_ms") or 0)
+    model_calls = _model_calls(events)
+    stats.update(_model_totals(model_calls))
+    stage_breakdown = _stage_breakdown(stages)
     meta = {
         "trace_id": trace_id,
         "ts": start_ts,
@@ -1063,6 +1389,8 @@ def _load_running_trace_detail(conn: sqlite3.Connection, trace_id: str) -> dict 
         "events": events,
         "console": console,
         "self_repair": {},
+        "model_calls": model_calls,
+        "stages": stage_breakdown,
         "running": True,
     }
 
@@ -1160,6 +1488,9 @@ def _load_trace_detail(trace_id: str) -> dict | None:
                 p = ev.get("payload") or {}
                 if p.get("stage"):
                     stages[str(p["stage"])] = int(p.get("latency_ms") or 0)
+        model_calls = _model_calls(events)
+        stats.update(_model_totals(model_calls))
+        stage_breakdown = _stage_breakdown(stages)
         meta = {
             "trace_id": str(row["trace_id"] or ""),
             "ts": str(row["ts"] or ""),
@@ -1189,10 +1520,93 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "events": events,
             "console": console,
             "self_repair": self_repair,
+            "model_calls": model_calls,
+            "stages": stage_breakdown,
             "running": False,
         }
     finally:
         conn.close()
+
+
+def _compare_side(detail: dict) -> dict:
+    meta = detail.get("meta") or {}
+    stats = detail.get("stats") or {}
+    loops = detail.get("tool_loops") or []
+    diagnosis = detail.get("diagnosis") or []
+    status = "running" if (detail.get("running") or meta.get("running")) else (
+        "error" if (meta.get("error") or stats.get("tool_failures"))
+        else ("warn" if any(d.get("level") == "warn" for d in diagnosis) else "ok"))
+    tools = meta.get("tools") if isinstance(meta.get("tools"), list) else []
+    tools = [str(t) for t in tools if str(t)]
+    if not tools:
+        tools = [str(x.get("tool") or "") for x in loops if x.get("tool")]
+    tools = list(dict.fromkeys(tools))
+    stages_map = meta.get("stages") if isinstance(meta.get("stages"), dict) else {}
+    return {
+        "trace_id": str(meta.get("trace_id") or ""),
+        "ts": str(meta.get("ts") or ""),
+        "sender": str(meta.get("sender") or ""),
+        "intent": str(meta.get("intent") or ""),
+        "intent_cn": str(meta.get("intent_cn")
+                        or _cn(_INTENT_CN, meta.get("intent"))),
+        "status": status,
+        "latency_ms": int(stats.get("total_ms") or meta.get("latency_ms") or 0),
+        "total_tokens": int(stats.get("total_tokens") or 0),
+        "model_rounds": int(stats.get("model_rounds") or 0),
+        "model_calls": len(detail.get("model_calls") or []),
+        "model_failures": int(stats.get("model_failures") or 0),
+        "tool_calls": int(stats.get("tool_calls") or 0),
+        "tool_failures": int(stats.get("tool_failures") or 0),
+        "slowest_tool_ms": int(stats.get("slowest_tool_ms") or 0),
+        "slowest_tool_name": str(stats.get("slowest_tool_name") or ""),
+        "stages": {str(k): max(0, _safe_int(v, 0))
+                   for k, v in stages_map.items()},
+        "stages_breakdown": detail.get("stages") or [],
+        "tools": tools,
+        "diagnosis": [
+            {"level": str(d.get("level") or ""), "title": str(d.get("title") or ""),
+             "detail": str(d.get("detail") or "")} for d in diagnosis
+        ],
+    }
+
+
+def _compare_traces(base_id: str, candidate_id: str) -> dict | None:
+    """只读对比两条 trace：指标差、阶段差、工具/诊断变化。"""
+    base_detail = _load_trace_detail(base_id)
+    cand_detail = _load_trace_detail(candidate_id)
+    if base_detail is None or cand_detail is None:
+        return None
+    base = _compare_side(base_detail)
+    cand = _compare_side(cand_detail)
+    stage_keys = list(dict.fromkeys(list(base["stages"].keys())
+                                    + list(cand["stages"].keys())))
+    stages = []
+    for key in stage_keys:
+        b = int(base["stages"].get(key) or 0)
+        c = int(cand["stages"].get(key) or 0)
+        stages.append({
+            "stage": key,
+            "name": _cn(_STAGE_CN, key),
+            "base_ms": b, "candidate_ms": c, "delta_ms": c - b,
+        })
+    stages.sort(key=lambda x: (-max(x["base_ms"], x["candidate_ms"]), x["stage"]))
+    base_titles = {d["title"] for d in base["diagnosis"]}
+    cand_titles = {d["title"] for d in cand["diagnosis"]}
+    deltas = {
+        "latency_ms": cand["latency_ms"] - base["latency_ms"],
+        "total_tokens": cand["total_tokens"] - base["total_tokens"],
+        "model_rounds": cand["model_rounds"] - base["model_rounds"],
+        "model_failures": cand["model_failures"] - base["model_failures"],
+        "tool_calls": cand["tool_calls"] - base["tool_calls"],
+        "tool_failures": cand["tool_failures"] - base["tool_failures"],
+        "slowest_tool_ms": cand["slowest_tool_ms"] - base["slowest_tool_ms"],
+        "stages": stages,
+        "tools_added": sorted(set(cand["tools"]) - set(base["tools"])),
+        "tools_removed": sorted(set(base["tools"]) - set(cand["tools"])),
+        "diagnosis_added": sorted(cand_titles - base_titles),
+        "diagnosis_removed": sorted(base_titles - cand_titles),
+    }
+    return {"base": base, "candidate": cand, "deltas": deltas}
 
 
 async def logs_page(_: web.Request) -> web.Response:
@@ -1201,16 +1615,43 @@ async def logs_page(_: web.Request) -> web.Response:
 
 
 async def api_log_traces(request: web.Request) -> web.Response:
-    limit = request.query.get("limit", "80")
-    try:
-        limit = int(limit)
-    except ValueError:
-        limit = 80
-    query = str(request.query.get("q") or "")
-    rows = await asyncio.to_thread(_load_log_traces, limit, query)
-    return web.Response(
-        text=json.dumps({"traces": rows}, ensure_ascii=False),
-        content_type="application/json")
+    q = request.query
+
+    def _qint(name: str, default: int) -> int:
+        try:
+            return int(str(q.get(name, default)))
+        except (TypeError, ValueError):
+            return default
+
+    page = await asyncio.to_thread(
+        _load_log_page,
+        limit=_qint("limit", 80), offset=_qint("offset", 0),
+        query=str(q.get("q") or ""),
+        status=str(q.get("status") or "all"),
+        intent=str(q.get("intent") or ""),
+        tool=str(q.get("tool") or ""),
+        window=str(q.get("window") or "all"),
+        sort=str(q.get("sort") or "newest"))
+    return web.Response(text=json.dumps(page, ensure_ascii=False),
+                        content_type="application/json")
+
+
+async def api_log_compare(request: web.Request) -> web.Response:
+    base = str(request.query.get("base") or "").strip()
+    candidate = str(request.query.get("candidate") or "").strip()
+    if not base or not candidate:
+        return web.Response(
+            text=json.dumps({"error": "missing_params", "base": base,
+                             "candidate": candidate}, ensure_ascii=False),
+            content_type="application/json", status=400)
+    result = await asyncio.to_thread(_compare_traces, base, candidate)
+    if result is None:
+        return web.Response(
+            text=json.dumps({"error": "trace_not_found", "base": base,
+                             "candidate": candidate}, ensure_ascii=False),
+            content_type="application/json", status=404)
+    return web.Response(text=json.dumps(result, ensure_ascii=False),
+                        content_type="application/json")
 
 
 async def api_log_trace(request: web.Request) -> web.Response:
@@ -1375,6 +1816,7 @@ def main() -> None:
     app.router.add_post("/api/feedback", api_feedback)
     app.router.add_get("/api/logs/traces", api_log_traces)
     app.router.add_get("/api/logs/trace/{trace_id}", api_log_trace)
+    app.router.add_get("/api/logs/compare", api_log_compare)
     app.router.add_get("/api/logs/stream", api_log_stream)
     app.router.add_get("/api/self-repair", api_self_repair)
     web.run_app(app, host=args.host, port=args.port, print=None)

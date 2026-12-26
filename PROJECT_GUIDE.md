@@ -614,6 +614,14 @@ SELECT ts, line FROM console_logs ORDER BY id DESC LIMIT 100;                   
 SELECT ts, tool, ok, reason FROM write_audits ORDER BY id DESC LIMIT 100;                -- 写操作审计
 ```
 
+执行日志面板（只读）：`python -X utf8 evals/answer_dashboard.py` 后打开
+`http://127.0.0.1:8765/logs`。深色运维控制台，单文件前端
+`evals/execution_log_panel.html`；服务端筛选/排序/分页与概览来自
+`/api/logs/traces`，详情（概览/工具循环/时间线/原始数据）来自 `/api/logs/trace/{id}`，
+跨 trace 对比来自 `/api/logs/compare`，自修复记录来自 `/api/self-repair`，
+实时推送走 SSE `/api/logs/stream`（断开回退 5 秒轮询）。所有接口只读本地 SQLite
+（`mode=ro`），不提供写操作入口。
+
 ### 双模型与限流
 
 主模型默认 Agnes。配 `OPENROUTER_API_KEY` 后，主模型 429 会在**同一次请求内**自动切 OpenRouter 重试，用户无感知；冷却 `MODEL_COOLDOWN_SECONDS` 后恢复。只配 OpenRouter 不配 Agnes 时它即唯一模型；`FAILOVER_ENABLED=0` 关闭切换。图片/视频走 Agnes 专有端点，不受切换影响。

@@ -705,6 +705,32 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
             `j/k` 切换记录、`/` 搜索、`R` 刷新、`Esc` 清空、骨架屏、复制答复/链接、
             保留展开项与滚动位置、减少动效偏好适配；黄金 `tests/test_diagram_and_trace_panel.py`
             新增 running trace/detail/live revision 用例。
+  已升级（2026-12-26）：执行日志面板 v2（深色控制台 · 视觉/交互/诊断全升级）
+          · 后端只读接口扩展（`evals/answer_dashboard.py`）：
+            `/api/logs/traces` 支持 `q/limit/offset/status/intent/tool/window/sort`，
+            返回 `{traces,total,has_more,summary,facets}`（保留旧 `traces` 字段与
+            `_load_log_traces` 兼容签名）；汇总 total/running/ok/warn/error/slow/tool_fail/
+            success_rate/avg/p95/tool_calls/tool_failures/model_calls/model_failures/tokens；
+            详情新增 `model_calls`（用途/模型/耗时/词元/可选/取消/错误/偏移）与
+            `stages`（阶段耗时占比）；新增只读 `_compare_traces` 与
+            `/api/logs/compare?base=&candidate=`（指标/阶段/工具/诊断差值）；
+            运行中 trace 详情同步补齐 v2 字段；所有查询 `mode=ro`、参数越界回退、缺库不 500；
+          · 前端 `evals/execution_log_panel.html` 单文件重构（零外部资源/零构建）：
+            顶部命令栏（搜索/时间窗/实时状态/暂停/刷新/自修复中心）；左侧状态徽章计数、
+            意图/工具/排序筛选与加载更多；Tab 化详情（概览/工具循环/时间线/原始数据）+
+            吸顶头部（复制链接/答复、导出 JSON/Markdown、设为基准/对比）；
+            概览含 KPI 卡片/阶段耗时占比/模型调用表/诊断/自修复摘要；时间线含瀑布条、
+            事件搜索、类型筛选与异常跳转；原始数据含答复/控制台日志/事件 JSON；
+            对比视图并排展示双侧指标、阶段双条与工具/诊断变化；自修复中心抽屉
+            （`/api/self-repair`，按级别/关键词筛选并跳转 trace）；
+            URL 同步 `trace/tab/view/base`、`AbortController` 丢弃过期请求、`localStorage`
+            记录对比基准，保留 SSE/运行中实时追加/快捷键/展开项与滚动位置；
+            仅深色主题并适配 `prefers-reduced-motion`；
+          · 测试：`tests/test_log_panel_v2.py`（筛选/排序/分页/汇总/facets/详情模型调用/
+            阶段占比/对比/API 冒烟/页面标记与无外部资源）+ 既有
+            `tests/test_diagram_and_trace_panel.py` / `tests/test_self_repair.py` 全绿；
+            设计文档 `docs/superpowers/specs/2026-12-26-log-panel-v2-design.md`，
+            计划 `docs/superpowers/plans/2026-12-26-log-panel-v2.md`。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于
