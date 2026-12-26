@@ -15,11 +15,13 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
 import sqlite3
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -37,6 +39,8 @@ HTML_FILE = HERE / "answer_dashboard.html"
 LOG_PANEL_FILE = HERE / "execution_log_panel.html"
 DB_PATH = state_path("agent_logs.sqlite", "AGENT_LOG_DB")
 FEEDBACK_DB = state_path("answer_feedback.sqlite", "ANSWER_FEEDBACK_DB")
+# 进行中 trace 的可见窗口（秒）：只有 turn.started、尚未写 request_traces 的回合。
+RUNNING_TRACE_MAX_AGE_SEC = int(os.getenv("LOG_PANEL_RUNNING_MAX_AGE_SEC", "900") or 900)
 # 2026-12-23：FEEDBACK_TAGS（人工反馈分类枚举）已无引用——反馈标签目前由前端自由填写，
 # 这里留着只会让人以为有一份受控标签表在生效。
 
@@ -549,18 +553,90 @@ def _event_summary(event: str, data: dict) -> str:
     return ""
 
 
+def _running_trace_items(conn: sqlite3.Connection, limit: int,
+                         now: datetime | None = None) -> list[dict]:
+    """最近仍在执行（有 turn.started、未写 request_traces）的 trace。"""
+    moment = now or datetime.now()
+    try:
+        rows = conn.execute(
+            "select trace_id, ts, payload from journal_events "
+            "where event='turn.started' order by id desc limit 40").fetchall()
+    except sqlite3.Error:
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for r in rows:
+        tid = str(r["trace_id"] or "").strip()
+        if not tid or tid == "-" or tid in seen:
+            continue
+        seen.add(tid)
+        started = _parse_ts(r["ts"])
+        if started is None:
+            continue
+        elapsed_sec = (moment - started).total_seconds()
+        if elapsed_sec < 0 or elapsed_sec > RUNNING_TRACE_MAX_AGE_SEC:
+            continue
+        try:
+            if conn.execute("select 1 from request_traces where trace_id = ? limit 1",
+                            (tid,)).fetchone():
+                continue
+            if conn.execute(
+                    "select 1 from journal_events where trace_id = ? "
+                    "and event='turn.completed' limit 1", (tid,)).fetchone():
+                continue
+        except sqlite3.Error:
+            continue
+        sender = ""
+        question_len = 0
+        try:
+            trig = conn.execute(
+                "select payload from journal_events where trace_id = ? "
+                "and event='trigger.message' order by id desc limit 1",
+                (tid,)).fetchone()
+            tp = _json_obj(trig["payload"]) if trig else {}
+            sender = str(tp.get("actor") or "")
+            ev = tp.get("evidence") if isinstance(tp.get("evidence"), dict) else {}
+            question_len = int(ev.get("question_len") or 0)
+        except Exception:
+            pass
+        try:
+            tp = _json_obj(r["payload"])
+            question_len = question_len or int(tp.get("question_len") or 0)
+        except Exception:
+            pass
+        out.append({
+            "trace_id": tid,
+            "ts": str(r["ts"] or ""),
+            "sender": sender,
+            "intent": "",
+            "latency_ms": max(0, int(elapsed_sec * 1000)),
+            "tools": [],
+            "tool_failures": 0,
+            "error": "",
+            "question": (f"（执行中，问题 {question_len} 字）" if question_len
+                         else "（执行中…）"),
+            "answer_preview": "",
+            "status": "running",
+            "running": True,
+        })
+        if len(out) >= max(1, int(limit)):
+            break
+    return out
+
+
 def _load_log_traces(limit: int = 80, query: str = "") -> list[dict]:
-    """最近 trace 列表（含问题摘要/成功率信号）；按 ts 倒序。"""
+    """最近 trace 列表（含进行中 trace / 问题摘要 / 成功率信号）；按 ts 倒序。"""
     if not DB_PATH.exists():
         return []
     conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        lim = max(1, min(500, int(limit)))
         rows = conn.execute(
             "select trace_id, ts, sender, latency_ms, intent, plan_tools, tools,"
             " tool_failures, write_denied, rate_limited, error "
             "from request_traces order by id desc limit ?",
-            (max(1, min(500, int(limit) * 3)),),
+            (lim * 3,),
         ).fetchall()
         answers: dict[str, dict] = {}
         for r in conn.execute(
@@ -571,6 +647,12 @@ def _load_log_traces(limit: int = 80, query: str = "") -> list[dict]:
                 answers[tid] = _json_obj(r["payload"])
         out: list[dict] = []
         needle = str(query or "").strip().lower()
+        # 进行中的 trace 优先出现（即使 request_traces 还没落库）
+        running = _running_trace_items(conn, 12)
+        for item in running:
+            if needle and needle not in (item["trace_id"] + item["sender"]).lower():
+                continue
+            out.append(item)
         for row in rows:
             tid = str(row["trace_id"] or "")
             ans = answers.get(tid) or {}
@@ -598,10 +680,10 @@ def _load_log_traces(limit: int = 80, query: str = "") -> list[dict]:
                 "question": question[:160],
                 "answer_preview": answer[:160],
                 "status": "error" if row["error"] else ("warn" if warn else "ok"),
+                "running": False,
             })
-            if len(out) >= max(1, min(500, int(limit))):
-                break
-        return out
+        out.sort(key=lambda x: str(x.get("ts") or ""), reverse=True)
+        return out[:lim]
     finally:
         conn.close()
 
@@ -877,6 +959,114 @@ def _diagnose_trace(meta: dict, stats: dict, events: list[dict],
     return notes
 
 
+def _load_running_trace_detail(conn: sqlite3.Connection, trace_id: str) -> dict | None:
+    """进行中 trace 的实时详情：只有 journal_events，request_traces 尚未落库。"""
+    events = _trace_events(conn, trace_id)
+    if not events:
+        return None
+    now = datetime.now()
+    start_ts = str(events[0]["ts"] or "")
+    start_dt = _parse_ts(start_ts)
+    elapsed_ms = (max(0, int((now - start_dt).total_seconds() * 1000))
+                  if start_dt else 0)
+    sender = ""
+    intent = ""
+    tools: list[str] = []
+    for ev in events:
+        payload = ev.get("payload") or {}
+        if ev["event"] == "trigger.message" and not sender:
+            sender = str(payload.get("actor") or "")
+        elif ev["event"] == "intent.decided" and not intent:
+            decision = payload.get("decision") if isinstance(payload.get("decision"), dict) else {}
+            intent = str(decision.get("intent") or payload.get("intent") or "")
+        elif ev["event"] == "tool.called":
+            name = str(ev.get("tool_name") or "")
+            if name:
+                tools.append(name)
+    if start_dt:
+        lo = start_dt.isoformat(timespec="milliseconds")
+        hi = (now + timedelta(seconds=2)).isoformat(timespec="milliseconds")
+    else:
+        lo, hi = start_ts, start_ts[:19] + ".999"
+    try:
+        console_rows = conn.execute(
+            "select ts, line from console_logs where ts >= ? and ts <= ? "
+            "order by id asc limit 400", (lo, hi)).fetchall()
+    except sqlite3.Error:
+        console_rows = []
+    console = [str(r["line"] or "") for r in console_rows]
+    model_events = [e for e in events if e["event"] == "model.called"]
+    tool_starts = [e for e in events if e["event"] == "tool.called"]
+    tool_loops = _enrich_loops_from_console(_build_tool_loops(events), console_rows)
+    tool_latencies = [
+        (e["latency_ms"], e.get("tool_name_cn") or e.get("tool_name") or "")
+        for e in events
+        if e["event"] in ("tool.completed", "tool.failed")
+        and e["latency_ms"] is not None]
+    slowest, slowest_tool = (max(tool_latencies, key=lambda x: x[0])
+                             if tool_latencies else (0, ""))
+    purpose_counts: dict[str, int] = {}
+    for ev in model_events:
+        purpose = _cn(_PURPOSE_CN, (ev.get("payload") or {}).get("purpose"))
+        purpose_counts[purpose] = purpose_counts.get(purpose, 0) + 1
+    tool_failures = sum(1 for e in events if e["event"] == "tool.failed")
+    stats = {
+        "total_ms": elapsed_ms,
+        "model_rounds": len(model_events),
+        "model_purpose_counts": purpose_counts,
+        "tool_calls": len(tool_starts),
+        "tool_loops": len(tool_loops),
+        "tool_failures": tool_failures,
+        "slowest_tool_ms": slowest,
+        "slowest_tool_name": slowest_tool,
+        "events": len(events),
+    }
+    stages: dict[str, int] = {}
+    for ev in events:
+        if ev["event"] != "stage.completed":
+            continue
+        p = ev.get("payload") or {}
+        if p.get("stage"):
+            stages[str(p["stage"])] = int(p.get("latency_ms") or 0)
+    meta = {
+        "trace_id": trace_id,
+        "ts": start_ts,
+        "sender": sender,
+        "intent": intent,
+        "intent_cn": _cn(_INTENT_CN, intent),
+        "latency_ms": elapsed_ms,
+        "tools": tools,
+        "plan_tools": [],
+        "tool_failures": tool_failures,
+        "write_denied": 0,
+        "rate_limited": 0,
+        "error": "",
+        "stages": stages,
+        "question": "",
+        "answer": "",
+        "model_error": "",
+        "tool_loops": tool_loops,
+        "self_repair": {},
+        "running": True,
+    }
+    diagnosis = _diagnose_trace(meta, stats, events, "")
+    diagnosis.insert(0, {
+        "level": "ok",
+        "title": "执行进行中",
+        "detail": f"已运行 {_fmt_dur(elapsed_ms)}，日志事件实时追加中，完成后自动刷新为完整结果",
+    })
+    return {
+        "meta": meta,
+        "stats": stats,
+        "diagnosis": diagnosis,
+        "tool_loops": tool_loops,
+        "events": events,
+        "console": console,
+        "self_repair": {},
+        "running": True,
+    }
+
+
 def _load_trace_detail(trace_id: str) -> dict | None:
     if not DB_PATH.exists() or not str(trace_id or "").strip():
         return None
@@ -889,7 +1079,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "from request_traces where trace_id = ? order by id desc limit 1",
             (trace_id,)).fetchone()
         if row is None:
-            return None
+            return _load_running_trace_detail(conn, trace_id)
         events = _trace_events(conn, trace_id)
         answer_row = conn.execute(
             "select payload from journal_events where trace_id = ? "
@@ -989,6 +1179,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "model_error": str(answer_data.get("model_error") or ""),
             "tool_loops": tool_loops,
             "self_repair": self_repair,
+            "running": False,
         }
         return {
             "meta": meta,
@@ -998,6 +1189,7 @@ def _load_trace_detail(trace_id: str) -> dict | None:
             "events": events,
             "console": console,
             "self_repair": self_repair,
+            "running": False,
         }
     finally:
         conn.close()
@@ -1015,7 +1207,7 @@ async def api_log_traces(request: web.Request) -> web.Response:
     except ValueError:
         limit = 80
     query = str(request.query.get("q") or "")
-    rows = _load_log_traces(limit=limit, query=query)
+    rows = await asyncio.to_thread(_load_log_traces, limit, query)
     return web.Response(
         text=json.dumps({"traces": rows}, ensure_ascii=False),
         content_type="application/json")
@@ -1023,7 +1215,7 @@ async def api_log_traces(request: web.Request) -> web.Response:
 
 async def api_log_trace(request: web.Request) -> web.Response:
     trace_id = str(request.match_info.get("trace_id") or "").strip()
-    detail = _load_trace_detail(trace_id)
+    detail = await asyncio.to_thread(_load_trace_detail, trace_id)
     if detail is None:
         return web.Response(
             text=json.dumps({"error": "trace_not_found", "trace_id": trace_id},
@@ -1031,6 +1223,62 @@ async def api_log_trace(request: web.Request) -> web.Response:
             content_type="application/json", status=404)
     return web.Response(text=json.dumps(detail, ensure_ascii=False),
                         content_type="application/json")
+
+
+def _load_log_revision(trace_id: str = "") -> dict:
+    """日志库轻量版本号：任一表有新行就变化，SSE 用它触发前端增量刷新。"""
+    if not DB_PATH.exists():
+        return {"traces": 0, "journal": 0, "console": 0}
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return {"traces": 0, "journal": 0, "console": 0}
+    try:
+        def _max(table: str) -> int:
+            try:
+                row = conn.execute(
+                    f"select coalesce(max(id), 0) from {table}").fetchone()
+                return int(row[0] or 0) if row else 0
+            except sqlite3.Error:
+                return 0
+        return {"traces": _max("request_traces"),
+                "journal": _max("journal_events"),
+                "console": _max("console_logs")}
+    finally:
+        conn.close()
+
+
+async def api_log_stream(request: web.Request) -> web.StreamResponse:
+    """SSE 实时推送：日志库有新行（trace/事件/控制台）就在 1 秒内唤醒前端刷新。"""
+    trace_id = str(request.query.get("trace") or "").strip()
+    resp = web.StreamResponse(status=200, reason="OK", headers={
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    })
+    await resp.prepare(request)
+    last_key = None
+    last_ping = time.monotonic()
+    try:
+        while True:
+            rev = await asyncio.to_thread(_load_log_revision, trace_id)
+            key = (rev["traces"], rev["journal"], rev["console"])
+            if key != last_key:
+                last_key = key
+                payload = json.dumps(rev, ensure_ascii=False)
+                await resp.write(
+                    f"event: logs-update\ndata: {payload}\n\n".encode("utf-8"))
+            now = time.monotonic()
+            if now - last_ping >= 15:
+                last_ping = now
+                await resp.write(b": ping\n\n")
+            if request.transport is None:
+                break
+            await asyncio.sleep(0.6)
+    except (asyncio.CancelledError, ConnectionResetError, OSError):
+        pass
+    return resp
 
 
 def _repair_item(row: sqlite3.Row) -> dict:
@@ -1127,6 +1375,7 @@ def main() -> None:
     app.router.add_post("/api/feedback", api_feedback)
     app.router.add_get("/api/logs/traces", api_log_traces)
     app.router.add_get("/api/logs/trace/{trace_id}", api_log_trace)
+    app.router.add_get("/api/logs/stream", api_log_stream)
     app.router.add_get("/api/self-repair", api_self_repair)
     web.run_app(app, host=args.host, port=args.port, print=None)
 

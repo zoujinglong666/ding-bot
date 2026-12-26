@@ -672,6 +672,20 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              不并回旧澄清、清该挂起后交意图模型裁决；正常补充仍合并；
            · 黄金 `tests/test_session_smart_end.py` + `run_verified.py::smart_session_end`；
              坑 42 见 `docs/PITFALLS.md`。
+  已升级（2026-12-25）：执行日志面板实时化与交互升级
+          · 实时推送：`evals/answer_dashboard.py` 新增 `/api/logs/stream`（SSE，0.6s 轮询
+            `request_traces`/`journal_events`/`console_logs` 最大 id，有新行立即推送
+            `logs-update`）；前端 EventSource 订阅 + 180ms 防抖刷新，SSE 断开自动回退 5s 轮询
+            （实时连接时 15s 兜底），替代原 20s 定时刷新；`api_log_trace`/`api_log_traces` 走线程池；
+          · 进行中 trace 实时可见：`_running_trace_items` 从最近 `turn.started`（未写
+            request_traces/未 turn.completed，默认 15 分钟内）构造 running 条目；
+            `_load_trace_detail` 对无 request_traces 行的 trace 走 `_load_running_trace_detail`
+            实时拼装事件/工具循环/诊断；完成后自动切回完整记录；`LOG_PANEL_RUNNING_MAX_AGE_SEC` 可调；
+          · 前端交互：实时/轮询/暂停状态灯、上次刷新、刷新旋转、搜索清空、侧栏快捷筛选
+            （全部/运行中/异常/慢>5s/工具失败）、时间线筛选（全部/工具/模型/异常）、
+            `j/k` 切换记录、`/` 搜索、`R` 刷新、`Esc` 清空、骨架屏、复制答复/链接、
+            保留展开项与滚动位置、减少动效偏好适配；黄金 `tests/test_diagram_and_trace_panel.py`
+            新增 running trace/detail/live revision 用例。
   已收紧：向量准入 intent_admission.check：score<0.75 或 margin<0.06 → defer，高置信仍 allow
   已升级：模型给出的 sub_questions ≥2 → intent_layer 升级 multi_task，不再漏答第二问
           （2026-12-17 收紧：仅 sub_questions_source=model 才升级；兜底正则切出的子问题只用于

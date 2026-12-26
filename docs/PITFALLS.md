@@ -2646,6 +2646,31 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 43：执行日志面板 20 秒刷新才出现新日志，进行中回合不可见、交互笨重（2026-12-25）
+
+### 现象
+
+- 面板每 20s 静默轮询一次，排查实时事故时经常「刚发生的事看不到」，要手动点刷新；
+- 正在执行的回合没有 `request_traces` 行，列表完全看不到，只能等结束后才出现；
+- 侧栏只有搜索、没有筛选；详情时间线不能按工具/模型/异常过滤；切记录全页 loading 闪烁；
+- 缺少实时连接状态、键盘操作、复制答复等日常排查交互。
+
+### 修法
+
+- 后端新增 SSE `/api/logs/stream`：每 0.6s 查三表最大 id 变化即推 `logs-update`；
+  `_load_log_revision` 轻量只读；前端 EventSource + 180ms 防抖刷新，断连回退 5s 轮询
+  （SSE 正常时 15s 兜底）；`api_log_trace(s)` 走 `asyncio.to_thread` 不阻塞事件循环。
+- 进行中 trace：`_running_trace_items` 从 `turn.started`（未落 request_traces 且未
+  turn.completed、默认 15 分钟内）生成 running 列表项；`_load_running_trace_detail`
+  实时拼装事件/工具循环/诊断/控制台；完成后自动切换完整详情。
+- 交互升级：实时状态灯（实时更新中/轮询兜底中/已暂停）、侧栏筛选 chips、时间线筛选 chips、
+  骨架屏、搜索清空、快捷键 `/` `J/K` `R` `Esc`、复制答复/链接、保留展开项与滚动位置、
+  自定义滚动条/焦点环/减少动效。
+- 黄金：`tests/test_diagram_and_trace_panel.py`（HTML 新标记 + running trace 列表/详情/
+  `_load_log_revision` 变化）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

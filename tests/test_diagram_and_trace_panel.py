@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -325,9 +326,64 @@ class TestExecutionLogPanel(unittest.TestCase):
     def test_log_panel_html_served_content(self) -> None:
         page = (ROOT / "evals" / "execution_log_panel.html").read_text(encoding="utf-8")
         for marker in ("执行时间线", "慢在哪 / 诊断", "总耗时", "模型轮次", "工具循环调用",
-                       "最慢工具", "/api/logs/traces", "每 20 秒静默刷新",
-                       "fmtDur", "工具循环第", "上次"):
+                       "最慢工具", "/api/logs/traces", "/api/logs/stream",
+                       "实时更新中", "EventSource", "运行中", "timeline-filters",
+                       "复制答复", "执行进行中", "5 秒兜底", "fmtDur", "工具循环第", "上次"):
             self.assertIn(marker, page)
+        self.assertNotIn("每 20 秒静默刷新", page)
+        server = (ROOT / "evals" / "answer_dashboard.py").read_text(encoding="utf-8")
+        self.assertIn("/api/logs/stream", server)
+        self.assertIn("api_log_stream", server)
+
+    def test_running_trace_is_visible_and_detail_is_live(self) -> None:
+        from datetime import datetime
+        from evals import answer_dashboard as d
+
+        now = datetime.now()
+        start_ts = (now - timedelta(seconds=3)).isoformat(timespec="milliseconds")
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            (start_ts, "turn.started", "tlive",
+             json.dumps({"source": "dingtalk_group", "question_len": 16},
+                        ensure_ascii=False)))
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            ((now - timedelta(seconds=2)).isoformat(timespec="milliseconds"),
+             "trigger.message", "tlive",
+             json.dumps({"actor": "张三", "evidence": {"question_len": 16}},
+                        ensure_ascii=False)))
+        conn.execute(
+            "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+            ((now - timedelta(seconds=1)).isoformat(timespec="milliseconds"),
+             "tool.called", "tlive",
+             json.dumps({"tool": "contacts", "args": {"name": "张三"}},
+                        ensure_ascii=False)))
+        conn.commit()
+        conn.close()
+        with patch.object(d, "DB_PATH", self.db):
+            traces = d._load_log_traces(limit=10)
+            rev1 = d._load_log_revision("tlive")
+            detail = d._load_trace_detail("tlive")
+            conn = sqlite3.connect(self.db)
+            conn.execute(
+                "INSERT INTO journal_events(ts,event,trace_id,payload) VALUES(?,?,?,?)",
+                (now.isoformat(timespec="milliseconds"), "tool.completed", "tlive",
+                 json.dumps({"tool": "contacts", "latency_ms": 1000,
+                             "evidence_ok": True}, ensure_ascii=False)))
+            conn.commit()
+            conn.close()
+            rev2 = d._load_log_revision("tlive")
+        live = [t for t in traces if t["trace_id"] == "tlive"]
+        self.assertTrue(live)
+        self.assertEqual(live[0]["status"], "running")
+        self.assertEqual(live[0]["sender"], "张三")
+        assert detail is not None
+        self.assertTrue(detail["running"])
+        self.assertEqual(detail["stats"]["tool_calls"], 1)
+        self.assertIn("执行进行中", " ".join(x["title"] for x in detail["diagnosis"]))
+        self.assertGreater(rev2["journal"], rev1["journal"])
+        self.assertEqual(rev2["traces"], rev1["traces"])
 
 
 class TestToolFailureHandling(unittest.TestCase):
