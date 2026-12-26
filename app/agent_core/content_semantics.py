@@ -140,6 +140,13 @@ def fixed_group_command(text: str) -> str:
     return ""
 
 
+def is_session_end_command(text: str) -> bool:
+    """是否固定命令「结束会话」（整句纯指令；与 fixed_group_command 同一份正则）。"""
+    clean = MENTION_RE.sub(" ", str(text or "")).strip()
+    ask = _ask_text(clean)
+    return bool(_END_SESSION_CMD_RE.match(ask))
+
+
 def _slot_target(intent_decision: dict | None) -> str:
     """角色/目标只信模型 slots（schema 结构化字段），工程侧不再按词表猜角色。"""
     if not isinstance(intent_decision, dict):

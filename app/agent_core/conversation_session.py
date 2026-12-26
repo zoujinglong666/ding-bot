@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
+from dataclasses import dataclass
 from datetime import datetime
 
 from app.agent_core.common.text import clean_sender
@@ -23,6 +24,20 @@ from app.agent_core.journal import emit as journal_emit
 from app.agent_core.turn_state import StateDict
 
 SESSION_IDLE_TTL_SEC = int(os.getenv("CONVERSATION_SESSION_TTL", "600") or 600)
+# 智能结束（模型 session_control=end）：=0 时只保留固定命令/超时，行为可回退。
+SMART_END_ENABLED = os.getenv("SESSION_SMART_END_ENABLED", "1") != "0"
+END_ACTION = "end"
+IGNORE_ACTION = "ignore"
+REJECT_ACTION = "reject"
+NONE_ACTION = "none"
+
+
+@dataclass(frozen=True)
+class EndDecision:
+    """智能结束裁决：模型给语义信号，本模块统一判断能否真正结束会话。"""
+
+    action: str
+    reason: str
 MAX_TURNS = int(os.getenv("CONVERSATION_SESSION_MAX_TURNS", "12") or 12)
 MAX_GROUP_MESSAGES = int(os.getenv("CONVERSATION_SESSION_GROUP_MESSAGES", "12") or 12)
 MAX_CONTEXT_CHARS = int(os.getenv("CONVERSATION_SESSION_CONTEXT_CHARS", "2400") or 2400)
@@ -71,7 +86,9 @@ def _store_delete(key: str) -> None:
         del _STORE[key]
 
 
-def _emit_timeout(rec: dict) -> None:
+def _emit_timeout(rec: dict, now: float | None = None) -> None:
+    moment = time.time() if now is None else float(now)
+    started = float(rec.get("started_at") or moment)
     journal_emit(
         "session.ended",
         chat_id=str(rec.get("chat_id") or ""),
@@ -80,6 +97,8 @@ def _emit_timeout(rec: dict) -> None:
         end="timeout",
         session_end="timeout",
         active=False,
+        turns=len(rec.get("turns") or []),
+        duration_ms=max(0, int((moment - started) * 1000)),
     )
 
 
@@ -194,8 +213,12 @@ def is_active(chat_id: str, sender: str, *, now: float | None = None) -> bool:
     return get_active(chat_id, sender, now=now) is not None
 
 
-def end(chat_id: str, sender: str, sender_id: str = "", *, now: float | None = None) -> bool:
-    """手动结束会话（意图受控槽位 session_control=end 的唯一落点）。"""
+def end(chat_id: str, sender: str, sender_id: str = "", *, now: float | None = None,
+        reason: str = "manual") -> bool:
+    """结束会话的唯一状态落点（固定命令 / 模型语义 / 超时统一走这里）。
+
+    reason 取值：manual（固定命令）、semantic（模型 session_control=end）、timeout。
+    """
     cid = str(chat_id or "").strip()
     actor = _actor(sender)
     if not cid or not actor:
@@ -208,19 +231,95 @@ def end(chat_id: str, sender: str, sender_id: str = "", *, now: float | None = N
             return False
         if not _is_live(rec, moment):
             _store_delete(key)
-            _emit_timeout(rec)
+            _emit_timeout(rec, moment)
             return False
         _store_delete(key)
+    started = float(rec.get("started_at") or moment)
+    end_reason = str(reason or "manual")
     journal_emit(
         "session.ended",
         chat_id=cid,
         sender=actor,
         sender_id=str(sender_id or rec.get("sender_id") or ""),
-        end="manual",
-        session_end="manual",
+        end=end_reason,
+        session_end=end_reason,
         active=False,
+        turns=len(rec.get("turns") or []),
+        duration_ms=max(0, int((moment - started) * 1000)),
     )
     return True
+
+
+def prompt_state(chat_id: str, sender: str, *, now: float | None = None) -> str:
+    """给意图模型的有界会话状态（结构化事实，帮助判断是否在收尾）。"""
+    rec = get_active(chat_id, sender, now=now)
+    if not rec:
+        return "无活跃会话"
+    moment = time.time() if now is None else float(now)
+    turns = len(rec.get("turns") or [])
+    remaining = max(0.0, float(rec.get("expires_at") or 0.0) - moment)
+    minutes = max(1, int((remaining + 59) // 60))
+    return f"活跃（已进行 {turns} 轮，空闲约 {minutes} 分钟后自动结束）"
+
+
+def evaluate_end(chat_id: str, sender: str, sender_id: str, intent: dict | None,
+                 *, now: float | None = None, enabled: bool | None = None) -> EndDecision:
+    """模型收尾信号 → 结束资格裁决（唯一归属）。
+
+    模型只负责判断「用户是不是要收尾」；这里做结构性门禁：
+      - 无活跃会话 / 活跃但尚无问答 → 忽略槽位（正常回答，不能回「没有会话」）；
+      - 还有多任务/工具计划/澄清需求 → 拒绝并剥槽位（用户还有事，不能结束）；
+      - 只有活跃且已有问答、且没有其它任务时才真正结束。
+    """
+    if not is_end_intent(intent):
+        return EndDecision(NONE_ACTION, "not_requested")
+    smart = SMART_END_ENABLED if enabled is None else bool(enabled)
+    if not smart:
+        return EndDecision(IGNORE_ACTION, "smart_end_disabled")
+    rec = get_active(chat_id, sender, now=now)
+    if rec is None:
+        return EndDecision(IGNORE_ACTION, "inactive")
+    if not list(rec.get("turns") or []):
+        return EndDecision(IGNORE_ACTION, "no_turns")
+    data = intent if isinstance(intent, dict) else {}
+    intent_name = str(data.get("intent") or "").strip()
+    slots = data.get("slots") if isinstance(data.get("slots"), dict) else {}
+    if intent_name == "multi_task":
+        return EndDecision(REJECT_ACTION, "multi_task")
+    subtasks = slots.get("subtasks")
+    if isinstance(subtasks, list) and subtasks:
+        return EndDecision(REJECT_ACTION, "has_subtasks")
+    if bool(data.get("need_clarify")):
+        return EndDecision(REJECT_ACTION, "need_clarify")
+    next_action = str(data.get("next_action") or "").strip().lower()
+    if next_action and next_action != "commit":
+        return EndDecision(REJECT_ACTION, f"next_action:{next_action}")
+    plan = data.get("plan")
+    if isinstance(plan, list) and plan:
+        return EndDecision(REJECT_ACTION, "has_plan")
+    if bool(data.get("need_tools")):
+        return EndDecision(REJECT_ACTION, "has_plan")
+    return EndDecision(END_ACTION, "semantic")
+
+
+def strip_end_slot(intent: dict | None) -> bool:
+    """被拒绝/忽略的收尾槽位必须剥掉，避免进入下游处理器被当成别的动作。"""
+    slots = (intent or {}).get("slots") if isinstance(intent, dict) else None
+    if isinstance(slots, dict) and "session_control" in slots:
+        slots.pop("session_control", None)
+        return True
+    return False
+
+
+def looks_like_session_closing(text: str) -> bool:
+    """挂起澄清场景的预门禁：是否像在收尾/放弃（语义示例判定，不是关键词表）。
+
+    只用于决定「这条消息该不该并回旧澄清」；真正是否结束仍由意图模型
+    slots.session_control + evaluate_end 裁决。
+    """
+    from app.agent_core.semantic_labels import classify
+    return classify(str(text or ""), "session_closing",
+                    min_score=0.60, default="no").label == "yes"
 
 
 def record_turn(chat_id: str, sender: str, question: str, answer: str, *,

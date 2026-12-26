@@ -48,7 +48,9 @@ from app.agent_core.code_sandbox import CalculationError, run as run_calculation
 from app.agent_core.clock_reminder import (
     ReminderLedger, due_slots, is_reminder_day, parse_slots, slot_is_morning,
 )
-from app.agent_core.content_semantics import ContentSemantics, analyze_content, fixed_group_command
+from app.agent_core.content_semantics import (
+    ContentSemantics, analyze_content, fixed_group_command, is_session_end_command,
+)
 from app.agent_core.context import compact_history
 from app.agent_core.delivery.coverage import resolve_gaps as resolve_coverage_gaps
 from app.agent_core.delivery.render import (
@@ -3589,6 +3591,18 @@ def _consume_pending_clarify(evt: dict, queue: asyncio.Queue,
     sender_id = str(evt.get("sender_open_dingtalk_id") or "")
     content = evt.get("content") or ""
     key, pend = _clarify_entry_for(cid, sender_id)
+    if pend is not None:
+        # 本人有挂起澄清时，固定命令「结束会话」优先于澄清补充：不并回旧问题，
+        # 交给准入阶段统一结束并清挂起（同一 content_semantics 固定命令口径）。
+        if is_session_end_command(content):
+            return ""
+        # 活跃会话里用户像是在收尾/放弃（语义示例预门禁，不是关键词表）：
+        # 不把「算了不查了」并回旧问题，清掉这次挂起，交给意图模型裁决是否结束。
+        sender_name = str(evt.get("sender") or "")
+        if (conversation_session_mod.is_active(cid, sender_name)
+                and conversation_session_mod.looks_like_session_closing(content)):
+            _take_pending_clarify(cid, sender_id)
+            return ""
     if pend is None:
         other_key, other = _any_pending_clarify(cid)
         if other is None:
@@ -5266,9 +5280,15 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
                               is_admin_user: bool = False) -> dict:
     """每条消息先让大模型理解意图；超时/失败才用规则兜底，不让模型直接编答案"""
     q = (question or "").strip()
+    # 活跃/无会话会改变「是否允许收尾」语义，必须进缓存键，否则同一句「谢谢」
+    # 在无会话时缓存了非结束意图，开启会话后命中缓存会漏掉智能结束。
+    session_state_text = (
+        conversation_session_mod.prompt_state(chat_id, sender)
+        if chat_id and sender else "无活跃会话")
     memo_key = ("intent_memo", chat_id, q.lower(), sender_id or sender,
                 bool(is_admin_user),
-                hashlib.sha256((context or "").encode("utf-8")).hexdigest()[:12])
+                hashlib.sha256(((context or "") + "|" + session_state_text)
+                               .encode("utf-8")).hexdigest()[:12])
     cached = CACHE.get(memo_key)
     if cached:
         _trace_set("intent", str(cached.get("intent") or ""))
@@ -5328,7 +5348,8 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             f"# current_input\n{q}\n\n"
             f"# recent_context\n{context or '（无）'}\n\n"
             + examples_section
-            + f"# 辅助信息\n"
+            + f"# session_state\n{session_state_text}\n\n"
+            f"# 辅助信息\n"
             f"当前日期：{_now_str()}（今年是 {_current_dt().year} 年）\n"
             f"当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
             f"规则初判（仅参考，可推翻）：{hint}\n")
@@ -5338,6 +5359,7 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
             f"# available_actions\n{actions_text}\n\n"
             f"# constraints\n{constraints_text}\n\n"
             f"# current_input\n{q}\n\n"
+            f"# session_state\n{session_state_text}\n\n"
             f"# 辅助信息\n当前日期：{_now_str()}（今年是 {_current_dt().year} 年）\n")
         attempt = 0
         content = None
@@ -7415,18 +7437,23 @@ def _clear_pending_clarify_for(chat_id: str, sender_id: str, sender: str) -> Non
             pending_clarifies.pop(key, None)
 
 
-def _end_conversation_session(chat_id: str, sender: str, sender_id: str) -> bool:
-    """结束会话的唯一落点副作用：清挂起写确认/澄清 + 调用会话状态机 end()。"""
+def _end_conversation_session(chat_id: str, sender: str, sender_id: str, *,
+                              reason: str = "manual") -> bool:
+    """结束会话的唯一落点副作用：清本人挂起写确认/澄清 + 调用会话状态机 end(reason)。"""
     pending_action.clear_for(chat_id, sender_id, sender)
     _clear_pending_clarify_for(chat_id, sender_id, sender)
-    return conversation_session_mod.end(chat_id, sender, sender_id)
+    return conversation_session_mod.end(
+        chat_id, sender, sender_id, reason=reason)
 
 
-def _session_end_answer(sender: str, sender_id: str, ended: bool) -> str:
+def _session_end_answer(sender: str, sender_id: str, ended: bool, *,
+                        reason: str = "manual") -> str:
     name = display_name(sender, sender_id)
-    if ended:
-        return f"{name}，已结束当前会话。需要时再 @ 我开启新会话。"
-    return f"{name}，当前没有进行中的会话。"
+    if not ended:
+        return f"{name}，当前没有进行中的会话。"
+    if str(reason or "") == "semantic":
+        return f"{name}，好的，这次先到这里，有需要随时 @ 我。"
+    return f"{name}，已结束当前会话。需要时再 @ 我开启新会话。"
 
 
 async def maybe_handle_session_end_command(chat_id: str, sender: str, sender_id: str,
@@ -7436,8 +7463,8 @@ async def maybe_handle_session_end_command(chat_id: str, sender: str, sender_id:
     command = semantics.command if semantics else ""
     if command != "session:end":
         return False
-    ended = _end_conversation_session(chat_id, sender, sender_id)
-    answer = _session_end_answer(sender, sender_id, ended)
+    ended = _end_conversation_session(chat_id, sender, sender_id, reason="manual")
+    answer = _session_end_answer(sender, sender_id, ended, reason="manual")
     await compose_turn(
         Turn(chat_id, sender, sender_id, question, answer, "SESSION-END"),
         send=send_reply, record=None, notice=_with_model_error_notice,
@@ -8612,14 +8639,30 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
                   f"score={vr.get('score')} 模型={intent.get('intent')} -> {route_agreement}")
         else:
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 不参与一致性校准")
-    # 会话控制：意图受控槽位 session_control=end 是结束会话的唯一语义入口，
-    # 在弃权/门禁之前处理（结束会话不是要回答的业务问题，但必须给出明确回执）。
+    # 会话控制：意图受控槽位 session_control=end 是结束会话的唯一语义入口。
+    # 能否真正结束由 conversation_session.evaluate_end 统一裁决（无活跃会话/
+    # 还有多任务或计划时忽略或拒绝并剥槽位；活跃且已有问答才真正结束）。
     if conversation_session_mod.is_end_intent(intent):
-        ended = _end_conversation_session(ctx.chat_id, ctx.sender, ctx.sender_id)
-        ctx.evt["_session_end"] = "manual"
-        answer = _session_end_answer(ctx.sender, ctx.sender_id, ended)
-        print(f"[SESSION] 意图结束会话 -> {ctx.sender} ended={ended}")
-        return _reply(answer, "SESSION-END")
+        end_decision = conversation_session_mod.evaluate_end(
+            ctx.chat_id, ctx.sender, ctx.sender_id, intent)
+        if end_decision.action == conversation_session_mod.END_ACTION:
+            reason = end_decision.reason or "semantic"
+            ended = _end_conversation_session(
+                ctx.chat_id, ctx.sender, ctx.sender_id, reason=reason)
+            ctx.evt["_session_end"] = reason
+            answer = _session_end_answer(
+                ctx.sender, ctx.sender_id, ended, reason=reason)
+            print(f"[SESSION] 智能结束会话 -> {ctx.sender} ended={ended} reason={reason}")
+            return _reply(answer, "SESSION-END")
+        if end_decision.action != conversation_session_mod.NONE_ACTION:
+            conversation_session_mod.strip_end_slot(intent)
+            journal_emit("session.end_skipped",
+                         chat_id=ctx.chat_id, sender=ctx.sender,
+                         sender_id=ctx.sender_id,
+                         reason=end_decision.reason,
+                         action=end_decision.action)
+            print(f"[SESSION] 忽略收尾槽位 -> {ctx.sender} "
+                  f"action={end_decision.action} reason={end_decision.reason}")
     # 岗位人数等修复只由 intent_layer 裁决并回写，主链路不再单独打补丁。
     ctx.semantics = analyze_content(
         ctx.question, ctx.evt, ctx.sender, ctx.sender_id, intent_decision=intent)

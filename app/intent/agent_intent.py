@@ -612,6 +612,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 18 写操作 commit 后系统挂起，别自问确认；仅「艾特全群发固定消息」填 action=mention_all，逐人创作填 content_need=creative/transcript。当前群普通发消息/发图片/发链接不是写操作：不要规划 send_group_message，本轮最终回答会自动发到当前群。
 19 需要外部数据或内部工具取证的意图必须在 plan 给工具步骤；公开常识/可检索信息也必须先用工具查证，不得把已知或可查事实反问用户；多步依赖用 $1 引用上一步结果；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 20 capability 填要用的能力名（上方清单里的名字就是能力名）；intent 是同一件事的旧标签，仍照填，两者不一致时以 capability 为准。
+21 会话收尾：仅当 session_state 为「活跃」且用户明确表示本次对话结束/没有别的问题/道谢告别时，才填 slots.session_control="end"；用户问新问题、继续追问、回答澄清、回复确认/取消、单纯问候寒暄都不要填；「谢谢，再帮我查下 X」有新任务不要填；无活跃会话不要填。
 </rules>
 
 <confidence>
@@ -646,6 +647,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 {"intent":"general","goal":"按百家姓第1/第3姓氏各查5人","slots":{},"answer_shape":"list","confidence":0.95,"evidence":[{"quote":"百家姓中的第1个和第3个姓氏","supports":"姓氏与人数是明确约束，姓氏可查、人员可查通讯录；不得把姓氏曲解成性别"}],"plan":[{"step":1,"action":"probe_data","purpose":"按第1个姓氏赵查人并取前5","input":{"tool":"contacts","scope":"search","name":"赵"}},{"step":2,"action":"probe_data","purpose":"按第3个姓氏孙查人并取前5","input":{"tool":"contacts","scope":"search","name":"孙"}}],"next_action":"commit"}
 问：群内有几个机器人 分别是哪几个
 {"intent":"group_members","goal":"统计群内机器人数量与名单","slots":{"member_kind":"bot"},"answer_shape":"list","scope":"group","confidence":0.95,"evidence":[{"quote":"群内有几个机器人 分别是哪几个","supports":"只问机器人子集，数量+名单"}],"next_action":"commit"}
+问：好的，没别的事了，谢谢
+{"intent":"chitchat","goal":"结束会话","slots":{"casual_mode":"social","session_control":"end"},"answer_shape":"text","confidence":0.95,"evidence":[{"quote":"没别的事了，谢谢","supports":"用户明确表示本次对话结束"}],"next_action":"commit"}
 </examples>"""
 INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确定意图所必需的最小动作）：
 - retrieve_context：取更多上下文

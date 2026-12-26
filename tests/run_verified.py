@@ -2135,6 +2135,7 @@ def _intent_prompt_compact_contract() -> str:
         "speaker_stats", "unspoken", "role_members", "chitchat", "multi_task",
         "code_qa", "leave_query", "document_send", "time_of_day", "ask_clarify",
         "evidence", "trigger_build", "search_chat", "sub_questions",
+        "session_control",
     )
     missing = [name for name in required if name not in prompt]
     # <6000 是 2026-12-08 压缩基线；2026-12-16 加 POI 信号规则 15b2 后放宽到 6180，
@@ -2152,7 +2153,8 @@ def _intent_prompt_compact_contract() -> str:
     # 的口径（约 210 字，防止多任务被拆成重复出口），阈值同步放宽到 8000。
     # 2026-12-25 群成员子集语义：规则 4 / 意图说明 / 示例补充 member_kind=bot|human
     # （约 350 字，修正「群内有几个机器人」被答成全体成员），阈值同步放宽到 8350。
-    compact = len(prompt) < 8350
+    # 2026-12-25 智能结束会话：规则 21 + 自然收尾示例（约 350 字），阈值同步放宽到 8750。
+    compact = len(prompt) < 8750
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -5475,6 +5477,47 @@ def _org_chart_not_implementation_probe() -> str:
     return f"org={org} probe={probe} ok={str(ok).lower()}"
 
 
+def _smart_session_end() -> str:
+    """2026-12-25 黄金：智能结束会话的资格裁决唯一归属 conversation_session。"""
+    import time
+    from unittest.mock import patch as _patch
+
+    from app.agent_core import conversation_session as cs
+
+    cs.clear_all()
+    cid = f"cid-smart-end-{time.time_ns()}"
+    base = time.time()
+    end_intent = {"intent": "chitchat", "next_action": "commit", "plan": [],
+                  "slots": {"session_control": "end", "casual_mode": "social"}}
+    try:
+        with _patch.object(cs, "journal_emit"):
+            cs.activate(cid, "张三", "u1", now=base)
+            d0 = cs.evaluate_end(cid, "张三", "u1", end_intent, now=base + 1)
+            cs.record_turn(cid, "张三", "旧问题", "旧回答", now=base + 2)
+            d1 = cs.evaluate_end(cid, "张三", "u1", end_intent, now=base + 3)
+            d2 = cs.evaluate_end(cid, "李四", "u2", end_intent, now=base + 3)
+            plan_intent = {**end_intent,
+                           "plan": [{"step": 1, "action": "probe_data",
+                                     "purpose": "查人", "input": {"tool": "contacts"}}]}
+            d3 = cs.evaluate_end(cid, "张三", "u1", plan_intent, now=base + 4)
+            disabled = cs.evaluate_end(cid, "张三", "u1", end_intent,
+                                       now=base + 5, enabled=False)
+            ended = cs.end(cid, "张三", "u1", now=base + 6, reason="semantic")
+            state = cs.prompt_state(cid, "张三", now=base + 7)
+        ok = (d0.action == "ignore" and d0.reason == "no_turns"
+              and d1.action == "end" and d1.reason == "semantic"
+              and d2.action == "ignore" and d2.reason == "inactive"
+              and d3.action == "reject" and d3.reason == "has_plan"
+              and disabled.action == "ignore" and disabled.reason == "smart_end_disabled"
+              and ended is True and state == "无活跃会话")
+        return (f"no_turns={d0.action}/{d0.reason} end={d1.action}/{d1.reason} "
+                f"inactive={d2.action}/{d2.reason} plan={d3.action}/{d3.reason} "
+                f"disabled={disabled.action}/{disabled.reason} "
+                f"ended={ended} state={state} ok={str(ok).lower()}")
+    finally:
+        cs.clear_all()
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -6047,6 +6090,14 @@ def build_cases() -> list[Case]:
           _self_repair_slice_loop, match="eq",
           repro="失败回合（工具超时/模型异常/质检拦截）只留在日志里："
                 "没有统一的日志切片与安全修复闭环，同类问题反复发生无法沉淀修复经验"),
+        C("smart_session_end",
+          "2026-12-25 黄金：智能结束会话（模型槽位 + 会话状态机资格裁决 + 无会话忽略/有任务拒绝）",
+          "no_turns=ignore/no_turns end=end/semantic inactive=ignore/inactive "
+          "plan=reject/has_plan disabled=ignore/smart_end_disabled "
+          "ended=True state=无活跃会话 ok=true",
+          _smart_session_end, match="eq",
+          repro="自然收尾（好的没别的事了谢谢/先这样吧）不结束会话；"
+                "模型误判 end 时还会在无会话/有新任务/需澄清时错误吞掉任务"),
         C("org_chart_not_implementation_probe",
           "2026-12-25 黄金：公司组织架构/流程图问题不得被隐私边界误判为探查实现而拒答",
           "org=() probe=('implementation_probe',) ok=true",
@@ -6154,7 +6205,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=8312 compact=True sparse_schema=True no_ignored=True "
+          "chars=8696 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

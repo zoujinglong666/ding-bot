@@ -144,6 +144,7 @@ class SessionIntentAndClarifyTest(unittest.TestCase):
 
     def test_session_control_end_replies_and_clears_pending(self) -> None:
         cs.activate(self.cid, "张三", "u1")
+        cs.record_turn(self.cid, "张三", "旧问题", "旧回答")
         evt = {"conversation_id": self.cid, "sender": "张三",
                "sender_open_dingtalk_id": "u1", "content": "结束会话"}
         reply_bot._park_text_clarify(evt, "旧澄清")
@@ -164,10 +165,10 @@ class SessionIntentAndClarifyTest(unittest.TestCase):
             decision = asyncio.run(reply_bot._stage_intent(ctx))
         self.assertEqual(decision.action, "reply")
         self.assertEqual(decision.tag, "SESSION-END")
-        self.assertIn("结束", decision.answer)
+        self.assertIn("先到这里", decision.answer)
         self.assertFalse(cs.is_active(self.cid, "张三"))
         self.assertEqual([c.kwargs.get("end") for c in emit.call_args_list
-                          if c.args and c.args[0] == "session.ended"], ["manual"])
+                          if c.args and c.args[0] == "session.ended"], ["semantic"])
         self.assertNotIn(self.cid, reply_bot.pending_clarifies)
 
     def test_clarify_isolates_two_users_in_same_group(self) -> None:

@@ -2615,6 +2615,37 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 42：会话只能靠固定命令「结束会话」收尾，自然对话收不了（2026-12-25）
+
+### 现象
+
+- 用户说「好的，没别的事了，谢谢」「先这样吧，有需要再找你」后，会话仍活跃 10 分钟，
+  同一人同群免 @ 继续说话还会触发机器人；
+- 只有整句固定命令「结束会话/退出对话」能结束；
+- `slots.session_control=end` 虽在归一化里，但意图 prompt 没有规则/示例，模型基本不会输出；
+- 且模型若误输出 end，会在无活跃会话时回「当前没有进行中的会话」、在还有新任务/计划时吞掉任务。
+
+### 修法（语义归模型、资格归会话状态机、落点唯一）
+
+- `conversation_session.evaluate_end`：唯一资格裁决——
+  无活跃会话/active 但 turns=0 → ignore；`multi_task`/有 subtasks/plan/need_clarify/
+  next_action≠commit → reject；活跃且已问答且无其它任务 → end(reason=semantic)。
+  ignore/reject 一律剥掉 `session_control` 继续正常回答（无会话时「谢谢」正常回社交语）。
+- 意图 prompt 规则 21 + 自然收尾示例；`classify_intent_llm` 注入 `# session_state`
+  （`conversation_session.prompt_state`）并纳入 memo key（活跃/无会话不能共用缓存）。
+- 结束原因/回执：固定命令 manual（清本人挂起、原回执）；模型语义 semantic
+  （回执「好的，这次先到这里，有需要随时 @ 我。」，trace/session.ended 带 turns/duration_ms）；
+  timeout 不变；拒绝/忽略记 `session.end_skipped`。`SESSION_SMART_END_ENABLED=0` 可回退。
+- 挂起澄清：固定命令「结束会话」优先于并回原问题；活跃会话中像收尾的消息用
+  `semantic_labels("session_closing")` 示例预门禁跳过澄清合并并清本次挂起，真正结束仍由模型
+  `session_control` + `evaluate_end` 裁决；正常澄清补充不受影响；「取消」待确认写操作仍归
+  `pending_action`。
+- 黄金：`tests/test_session_smart_end.py` + `run_verified.py::smart_session_end`；
+  真实模型实测：「好的没别的事了谢谢」「先这样吧」→ `session_control=end`，
+  「谢谢再帮我查一下李四」「确认」→ 不结束。
+
+---
+
 # 附：验证命令速查
 
 ```powershell
