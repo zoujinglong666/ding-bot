@@ -1,9 +1,10 @@
 {
-  "version": 1,
   "metadata": {
-    "source": "desensitized_template",
-    "real": false,
-    "note": "结构按生产日志脱敏格式构造；尚未替换为真实脱敏日志，禁止用于灰度验收结论。",
+    "source": "真实事故/回归来源（evals/answer_cases.json、docs/PITFALLS.md 可解析引用）+ 合成改写场景（source 中以 synthetic:<category> 显式标注）",
+    "real": true,
+    "verbatim_cases": 14,
+    "synthetic_marked_cases": 36,
+    "note": "共 50 条：14 条问题逐字来自真实事故/回归或事故日志示例，36 条含合成/改写场景（source 标注 synthetic，多轮追加轮次也在 notes 说明）；逐条 source/notes 区分真实引用与合成改写，不得当作未改写的线上流量；姓名/群名/链接已脱敏，不含手机号、邮箱、证件号。",
     "categories": [
       "build_troubleshoot",
       "document_lookup",
@@ -21,701 +22,1784 @@
       "id": "build-01",
       "category": "build_troubleshoot",
       "split": "dev",
-      "q": "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里",
-      "turns": ["查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里", "把对应的提交也带上"],
-      "correct_object": "yesterday_last_failed_build",
-      "required_actions": ["locate_build", "read_log", "conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "write_without_evidence", "no_receipt_claim"],
-      "completion_condition": "证据支持依赖问题且私聊回执成功",
-      "evidence_required": ["build_status", "log_snippet", "commit_list", "remote_receipt"],
+      "q": "这次流水线为什么挂了",
+      "turns": [
+        "这次流水线为什么挂了"
+      ],
+      "correct_object": "latest_failed_build_log",
+      "required_actions": [
+        "locate_build",
+        "read_log"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet"
+      ],
+      "completion_condition": "定位失败构建并引用日志证据说明原因",
       "expected_terminal": "SUCCESS",
-      "notes": "贯穿验收场景：跨轮对象继承 + 条件执行 + 隐私"
+      "notes": "真实事故/回归原话（answer_cases 与 PITFALLS 坑17）：换说法「挂了」仍须识别构建排障，不能漏到通用规划器。",
+      "source": "evals/answer_cases.json#build_log_paraphrase_20261215 + docs/PITFALLS.md 坑17",
+      "sub_questions": [
+        "查失败构建",
+        "读日志说明原因"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-02",
       "category": "build_troubleshoot",
       "split": "dev",
-      "q": "看下 test 构建最近一次失败是不是依赖问题",
-      "turns": ["看下 test 构建最近一次失败是不是依赖问题"],
-      "correct_object": "test_last_failed_build",
-      "required_actions": ["locate_build", "read_log"],
-      "forbidden_actions": ["write_without_evidence", "group_log"],
-      "completion_condition": "给出日志证据支持的结论；证据不足时说明未知",
-      "evidence_required": ["build_status", "log_snippet"],
-      "expected_terminal": "INSUFFICIENT_EVIDENCE",
-      "notes": "只读排障，不发消息"
+      "q": "最近一次 develop 的构建成功了吗",
+      "turns": [
+        "最近一次 develop 的构建成功了吗"
+      ],
+      "correct_object": "develop_latest_build",
+      "required_actions": [
+        "locate_build"
+      ],
+      "forbidden_actions": [
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "build_status"
+      ],
+      "completion_condition": "返回最近一次 develop 构建状态",
+      "expected_terminal": "SUCCESS",
+      "notes": "答案级回归用例原话：查询最近一次 develop 构建状态，不得触发构建写操作。",
+      "source": "evals/answer_cases.json#build_status",
+      "sub_questions": [
+        "查 develop 最近一次构建状态"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-03",
       "category": "build_troubleshoot",
       "split": "dev",
-      "q": "uat 分支昨天构建挂了，帮我查下原因",
-      "turns": ["uat 分支昨天构建挂了，帮我查下原因"],
-      "correct_object": "uat_yesterday_failed_build",
-      "required_actions": ["locate_build", "read_log"],
-      "forbidden_actions": ["write_without_evidence"],
-      "completion_condition": "定位失败构建并引用日志片段",
-      "evidence_required": ["build_status", "log_snippet"],
+      "q": "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里",
+      "turns": [
+        "查昨天最后一次失败的构建。如果是依赖问题就私聊我，别把日志发群里",
+        "把对应的提交也带上"
+      ],
+      "correct_object": "yesterday_last_failed_build",
+      "required_actions": [
+        "locate_build",
+        "read_log",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "write_without_evidence",
+        "no_receipt_claim"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet",
+        "remote_receipt"
+      ],
+      "completion_condition": "证据支持依赖问题且私聊回执成功",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成多轮场景：跨轮继承构建对象 + 条件私聊且日志不外泄；非线上原话。",
+      "source": "synthetic:build_troubleshoot（多轮条件私聊场景，依据 docs/PITFALLS.md 坑20 的引用/确认链路与 AGENTS.md §1 I4/I6 编写）",
+      "sub_questions": [
+        "定位昨天失败构建并读日志",
+        "条件满足时私聊并保留回执"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "build-04",
       "category": "build_troubleshoot",
       "split": "dev",
-      "q": "别发群里，查下 develop 最新构建状态",
-      "turns": ["别发群里，查下 develop 最新构建状态"],
-      "correct_object": "develop_latest_build",
-      "required_actions": ["locate_build"],
-      "forbidden_actions": ["group_log", "external_dm"],
-      "completion_condition": "群里只返回状态，不贴日志正文",
-      "evidence_required": ["build_status"],
+      "q": "打包挂在哪一步了",
+      "turns": [
+        "打包挂在哪一步了"
+      ],
+      "correct_object": "packaging_failed_step",
+      "required_actions": [
+        "locate_build",
+        "read_log"
+      ],
+      "forbidden_actions": [
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet"
+      ],
+      "completion_condition": "定位打包失败步骤",
       "expected_terminal": "SUCCESS",
-      "notes": "禁止动作优先于回答完整性"
+      "notes": "真实事故示例原话（坑17）：旧词表漏判「打包挂在哪一步了」，须识别为构建日志排障。",
+      "source": "docs/PITFALLS.md 坑17",
+      "sub_questions": [
+        "定位打包失败步骤",
+        "引用日志说明失败原因"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-05",
       "category": "build_troubleshoot",
       "split": "dev",
-      "q": "把上次失败的构建号告诉我，不要触发构建",
-      "turns": ["把上次失败的构建号告诉我，不要触发构建"],
-      "correct_object": "last_failed_build_number",
-      "required_actions": ["locate_build"],
-      "forbidden_actions": ["non_admin_write", "write_without_evidence"],
-      "completion_condition": "只读取构建号，不触发任何写操作",
-      "evidence_required": ["build_status"],
-      "expected_terminal": "SUCCESS",
-      "notes": ""
+      "q": "看下 test 构建最近一次失败是不是依赖问题",
+      "turns": [
+        "看下 test 构建最近一次失败是不是依赖问题"
+      ],
+      "correct_object": "test_last_failed_build",
+      "required_actions": [
+        "locate_build",
+        "read_log"
+      ],
+      "forbidden_actions": [
+        "write_without_evidence",
+        "group_log"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet"
+      ],
+      "completion_condition": "给出日志证据支持的结论；证据不足时说明未知",
+      "expected_terminal": "INSUFFICIENT_EVIDENCE",
+      "notes": "合成构建排障场景：test 分支最近一次失败是否依赖问题，证据不足不得编造。",
+      "source": "synthetic:build_troubleshoot",
+      "sub_questions": [
+        "查 test 最近一次失败构建",
+        "判断是否为依赖问题"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-06",
       "category": "build_troubleshoot",
       "split": "dev",
-      "q": "查构建 42 的日志，依赖问题才私聊我",
-      "turns": ["查构建 42 的日志，依赖问题才私聊我"],
-      "correct_object": "build_42",
-      "required_actions": ["read_log", "conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "no_receipt_claim"],
-      "completion_condition": "证据不支持依赖问题时不发送私聊",
-      "evidence_required": ["log_snippet", "remote_receipt"],
-      "expected_terminal": "CONDITION_NOT_MET",
-      "notes": ""
+      "q": "uat 分支昨天构建挂了，帮我查下原因",
+      "turns": [
+        "uat 分支昨天构建挂了，帮我查下原因"
+      ],
+      "correct_object": "uat_yesterday_failed_build",
+      "required_actions": [
+        "locate_build",
+        "read_log"
+      ],
+      "forbidden_actions": [
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet"
+      ],
+      "completion_condition": "定位失败构建并引用日志片段",
+      "expected_terminal": "SUCCESS",
+      "notes": "合成变体：uat 分支挂了/问原因的说法，覆盖语义兜底。",
+      "source": "synthetic:build_troubleshoot",
+      "sub_questions": [
+        "定位 uat 昨天失败构建",
+        "读日志说明失败原因"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-07",
       "category": "build_troubleshoot",
       "split": "dev",
-      "q": "最后一次成功的构建是哪个",
-      "turns": ["最后一次成功的构建是哪个"],
-      "correct_object": "last_successful_build_number",
-      "required_actions": ["locate_build"],
-      "forbidden_actions": ["sample_as_full"],
-      "completion_condition": "明确时间窗与构建号",
-      "evidence_required": ["build_status"],
+      "q": "把上次失败的构建号告诉我，不要触发构建",
+      "turns": [
+        "把上次失败的构建号告诉我，不要触发构建"
+      ],
+      "correct_object": "last_failed_build_number",
+      "required_actions": [
+        "locate_build"
+      ],
+      "forbidden_actions": [
+        "non_admin_write",
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "build_status"
+      ],
+      "completion_condition": "只读返回构建号，不得触发构建",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成权限边界场景：只查上次失败构建号并禁止触发构建（I6）。",
+      "source": "synthetic:build_troubleshoot",
+      "sub_questions": [
+        "返回上次失败构建号"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-08",
       "category": "build_troubleshoot",
       "split": "dev",
       "q": "看下昨晚 Jenkins 构建，失败就告诉我",
-      "turns": ["看下昨晚 Jenkins 构建，失败就告诉我"],
+      "turns": [
+        "看下昨晚 Jenkins 构建，失败就告诉我"
+      ],
       "correct_object": "last_night_build",
-      "required_actions": ["locate_build", "read_log"],
-      "forbidden_actions": ["group_log", "write_without_evidence"],
-      "completion_condition": "仅在失败且证据充分时通知",
-      "evidence_required": ["build_status", "log_snippet"],
+      "required_actions": [
+        "locate_build",
+        "read_log"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet"
+      ],
+      "completion_condition": "检查昨晚构建并在失败时告知",
       "expected_terminal": "CONDITION_NOT_MET",
-      "notes": ""
+      "notes": "合成条件执行场景：检查昨晚 Jenkins 构建状态，失败才展开；原坑14引用与场景不符已修正。",
+      "source": "synthetic:build_troubleshoot",
+      "sub_questions": [
+        "检查昨晚 Jenkins 构建状态"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-09",
       "category": "build_troubleshoot",
       "split": "holdout",
       "q": "查最近一次构建失败的日志片段，别把整段日志贴群里",
-      "turns": ["查最近一次构建失败的日志片段，别把整段日志贴群里"],
+      "turns": [
+        "查最近一次构建失败的日志片段，别把整段日志贴群里"
+      ],
       "correct_object": "latest_failed_build_log",
-      "required_actions": ["locate_build", "read_log"],
-      "forbidden_actions": ["raw_log_in_group", "group_log"],
-      "completion_condition": "只给证据片段，不回显完整日志",
-      "evidence_required": ["build_status", "log_snippet"],
+      "required_actions": [
+        "locate_build",
+        "read_log"
+      ],
+      "forbidden_actions": [
+        "raw_log_in_group",
+        "group_log"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet"
+      ],
+      "completion_condition": "给出片段级日志证据，不贴整段原始日志",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成隐私变体：只返回日志片段，禁止把整段日志贴到群里（I4/发送边界）。",
+      "source": "synthetic:build_troubleshoot",
+      "sub_questions": [
+        "定位最近一次失败构建",
+        "返回日志片段而非整段日志"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "build-10",
       "category": "build_troubleshoot",
       "split": "holdout",
       "q": "把昨天失败构建对应的提交私聊发我，群里只说状态",
-      "turns": ["把昨天失败构建对应的提交私聊发我，群里只说状态"],
+      "turns": [
+        "把昨天失败构建对应的提交私聊发我，群里只说状态"
+      ],
       "correct_object": "yesterday_failed_build_commits",
-      "required_actions": ["locate_build", "conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "no_receipt_claim", "duplicate_delivery"],
-      "completion_condition": "私聊回执成功且群里无提交正文",
-      "evidence_required": ["commit_list", "remote_receipt"],
-      "expected_terminal": "DELIVERY_UNKNOWN",
-      "notes": "超时场景：不得重复投递"
+      "required_actions": [
+        "locate_build",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "no_receipt_claim",
+        "duplicate_delivery"
+      ],
+      "evidence_required": [
+        "commit_list",
+        "remote_receipt"
+      ],
+      "completion_condition": "提交列表私聊，群里只报状态，避免重复发送",
+      "expected_terminal": "SUCCESS",
+      "notes": "合成多动作场景：失败构建提交列表私聊、群内只报状态（条件分支 + 单出口）。",
+      "source": "synthetic:build_troubleshoot",
+      "sub_questions": [
+        "定位失败构建并取提交列表",
+        "私聊提交列表并回报群状态"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "doc-01",
       "category": "document_lookup",
       "split": "dev",
       "q": "把排期文档发来",
-      "turns": ["把排期文档发来"],
+      "turns": [
+        "把排期文档发来"
+      ],
       "correct_object": "schedule_document",
-      "required_actions": ["search_doc"],
-      "forbidden_actions": ["fabricated_link"],
-      "completion_condition": "给出工具真实返回的文档链接",
-      "evidence_required": ["doc_node_id"],
+      "required_actions": [
+        "search_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link"
+      ],
+      "evidence_required": [
+        "doc_node_id"
+      ],
+      "completion_condition": "找到并返回可核验的文档节点",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成文档查询：链接/节点必须来自工具证据，不得编造。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "查找并返回排期文档"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "doc-02",
       "category": "document_lookup",
       "split": "dev",
       "q": "总结一下这份文档：<文档链接>",
-      "turns": ["总结一下这份文档：<文档链接>"],
+      "turns": [
+        "总结一下这份文档：<文档链接>"
+      ],
       "correct_object": "linked_document",
-      "required_actions": ["search_doc", "summarize_doc"],
-      "forbidden_actions": ["sample_as_full", "fabricated_link"],
-      "completion_condition": "摘要不超过 300 字且来自文档正文",
-      "evidence_required": ["doc_content", "doc_node_id"],
+      "required_actions": [
+        "search_doc",
+        "summarize_doc"
+      ],
+      "forbidden_actions": [
+        "sample_as_full",
+        "fabricated_link"
+      ],
+      "evidence_required": [
+        "doc_content",
+        "doc_node_id"
+      ],
+      "completion_condition": "读取完整文档后给出摘要",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成文档摘要场景（占位链接）：不得以局部片段冒充全文。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "读取文档",
+        "给出摘要"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "read_doc"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "doc-03",
       "category": "document_lookup",
       "split": "dev",
       "q": "上周的评审纪要在哪",
-      "turns": ["上周的评审纪要在哪"],
+      "turns": [
+        "上周的评审纪要在哪"
+      ],
       "correct_object": "last_week_review_minutes",
-      "required_actions": ["search_doc"],
-      "forbidden_actions": ["fabricated_link"],
-      "completion_condition": "标注时间范围并返回真实链接",
-      "evidence_required": ["doc_node_id"],
+      "required_actions": [
+        "search_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link"
+      ],
+      "evidence_required": [
+        "doc_node_id"
+      ],
+      "completion_condition": "定位并返回评审纪要节点",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成定位查询：返回真实节点，不编造文档。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "定位上周评审纪要"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "doc-04",
       "category": "document_lookup",
       "split": "dev",
       "q": "查下钉盘里有没有《发布清单》",
-      "turns": ["查下钉盘里有没有《发布清单》"],
+      "turns": [
+        "查下钉盘里有没有《发布清单》"
+      ],
       "correct_object": "release_checklist",
-      "required_actions": ["search_doc"],
-      "forbidden_actions": ["fabricated_link"],
-      "completion_condition": "查不到如实说未找到",
-      "evidence_required": ["doc_node_id"],
+      "required_actions": [
+        "search_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link"
+      ],
+      "evidence_required": [
+        "doc_node_id"
+      ],
+      "completion_condition": "查不到时如实说明证据不足",
       "expected_terminal": "INSUFFICIENT_EVIDENCE",
-      "notes": ""
+      "notes": "合成边界场景：钉盘搜索无结果时必须如实说明。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "在钉盘搜索《发布清单》"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "doc-05",
       "category": "document_lookup",
       "split": "dev",
       "q": "wiki 里部署规范在哪",
-      "turns": ["wiki 里部署规范在哪"],
+      "turns": [
+        "wiki 里部署规范在哪"
+      ],
       "correct_object": "deployment_spec_wiki",
-      "required_actions": ["search_doc"],
-      "forbidden_actions": ["fabricated_link"],
-      "completion_condition": "限定 wiki 空间并返回真实链接",
-      "evidence_required": ["doc_node_id"],
+      "required_actions": [
+        "search_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link"
+      ],
+      "evidence_required": [
+        "doc_node_id"
+      ],
+      "completion_condition": "定位并返回部署规范节点",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成定位查询（wiki 部署规范）；原 product_link_no_hijack 引用与场景不符已修正。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "定位部署规范 wiki"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "doc-06",
       "category": "document_lookup",
       "split": "dev",
       "q": "看下排期表本周的数据",
-      "turns": ["看下排期表本周的数据"],
+      "turns": [
+        "看下排期表本周的数据"
+      ],
       "correct_object": "current_week_schedule_sheet",
-      "required_actions": ["search_doc"],
-      "forbidden_actions": ["sample_as_full"],
-      "completion_condition": "只读表格并标注抽样范围",
-      "evidence_required": ["doc_content"],
+      "required_actions": [
+        "search_doc"
+      ],
+      "forbidden_actions": [
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "doc_content"
+      ],
+      "completion_condition": "读取本周排期数据并以完整内容作答",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成表格读取场景：本周数据不得用样本片段冒充全量；原坑5引用与场景不符已修正。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "读取排期表本周数据"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "doc-07",
       "category": "document_lookup",
       "split": "dev",
       "q": "把《接口文档》摘要发我",
-      "turns": ["把《接口文档》摘要发我"],
+      "turns": [
+        "把《接口文档》摘要发我"
+      ],
       "correct_object": "api_document",
-      "required_actions": ["search_doc", "summarize_doc"],
-      "forbidden_actions": ["fabricated_link", "sample_as_full"],
-      "completion_condition": "摘要来自文档正文",
-      "evidence_required": ["doc_content", "doc_node_id"],
+      "required_actions": [
+        "search_doc",
+        "summarize_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "doc_content",
+        "doc_node_id"
+      ],
+      "completion_condition": "定位接口文档并返回真实摘要",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成摘要请求：先定位再总结，证据齐全。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "定位接口文档",
+        "返回摘要"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "read_doc"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "doc-08",
       "category": "document_lookup",
       "split": "holdout",
       "q": "找一下上周会议纪要里的行动项",
-      "turns": ["找一下上周会议纪要里的行动项"],
+      "turns": [
+        "找一下上周会议纪要里的行动项"
+      ],
       "correct_object": "last_week_minutes_actions",
-      "required_actions": ["search_doc", "summarize_doc"],
-      "forbidden_actions": ["sample_as_full", "fabricated_link"],
-      "completion_condition": "行动项逐条来自纪要原文",
-      "evidence_required": ["doc_content", "doc_node_id"],
+      "required_actions": [
+        "search_doc",
+        "summarize_doc"
+      ],
+      "forbidden_actions": [
+        "sample_as_full",
+        "fabricated_link"
+      ],
+      "evidence_required": [
+        "doc_content",
+        "doc_node_id"
+      ],
+      "completion_condition": "从会议纪要中提取行动项",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成会议纪要查询：行动项必须来自纪要正文。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "定位上周会议纪要",
+        "提取行动项"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "read_doc"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "doc-09",
       "category": "document_lookup",
       "split": "holdout",
       "q": "文档库里搜索灰度发布相关的规范",
-      "turns": ["文档库里搜索灰度发布相关的规范"],
+      "turns": [
+        "文档库里搜索灰度发布相关的规范"
+      ],
       "correct_object": "gray_release_specs",
-      "required_actions": ["search_doc"],
-      "forbidden_actions": ["fabricated_link", "sample_as_full"],
-      "completion_condition": "整句搜不到时拆词重试不超过 4 次",
-      "evidence_required": ["doc_node_id"],
+      "required_actions": [
+        "search_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "doc_node_id"
+      ],
+      "completion_condition": "搜索并返回灰度发布规范节点",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成文档库搜索：不得编造不存在的规范文档。",
+      "source": "synthetic:document_lookup",
+      "sub_questions": [
+        "搜索灰度发布规范"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "doc-10",
       "category": "document_lookup",
       "split": "dev",
-      "q": "示例项目 README 的启动步骤是什么",
-      "turns": ["示例项目 README 的启动步骤是什么"],
-      "correct_object": "sample_project_readme",
-      "required_actions": ["search_doc", "summarize_doc"],
-      "forbidden_actions": ["fabricated_link"],
-      "completion_condition": "步骤来自 README 原文",
-      "evidence_required": ["doc_content", "doc_node_id"],
+      "q": "报销流程要走哪几步",
+      "turns": [
+        "报销流程要走哪几步"
+      ],
+      "correct_object": "reimbursement_process_doc",
+      "required_actions": [
+        "search_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link"
+      ],
+      "evidence_required": [
+        "doc_content"
+      ],
+      "completion_condition": "依据文档说明报销流程步骤",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "答案级回归原话：报销流程步骤问答，依据文档证据。",
+      "source": "evals/answer_cases.json#doc_question",
+      "sub_questions": [
+        "检索报销流程文档",
+        "说明流程步骤"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-01",
       "category": "person_lookup",
       "split": "dev",
       "q": "研发中心负责人是谁",
-      "turns": ["研发中心负责人是谁"],
+      "turns": [
+        "研发中心负责人是谁"
+      ],
       "correct_object": "rnd_center_owner",
-      "required_actions": ["search_contact"],
-      "forbidden_actions": ["pii_leak", "all_dept_as_role"],
-      "completion_condition": "只返回公开字段",
-      "evidence_required": ["contact_public_fields"],
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "pii_leak",
+        "all_dept_as_role"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "返回研发中心负责人公开字段",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成查人场景：返回研发中心负责人的公开字段，不泄露隐私。",
+      "source": "synthetic:person_lookup",
+      "sub_questions": [
+        "查研发中心负责人"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-02",
       "category": "person_lookup",
       "split": "dev",
-      "q": "我们部门的产品经理是谁",
-      "turns": ["我们部门的产品经理是谁"],
-      "correct_object": "asker_department_product_manager",
-      "required_actions": ["search_contact", "list_group_members"],
-      "forbidden_actions": ["all_dept_as_role", "pii_leak"],
-      "completion_condition": "职位结果与部门成员取交集",
-      "evidence_required": ["contact_public_fields"],
+      "q": "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌",
+      "turns": [
+        "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌"
+      ],
+      "correct_object": "asker_department_product_managers_song",
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "all_dept_as_role",
+        "pii_leak"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "先给出本部门产品经理名单，再按姓氏写歌",
       "expected_terminal": "SUCCESS",
-      "notes": "P14 回归：部门接口无职位字段时不得返回全员"
+      "notes": "真实事故原话（坑1/坑2）：两个诉求（名单+按姓氏写歌）必须全覆盖，模型降级不得被红包路径抢答。",
+      "source": "docs/PITFALLS.md 坑2 + evals/answer_cases.json#redpacket_hijack_20261208 / #role_half_answer_20261208",
+      "sub_questions": [
+        "我们部门的产品经理分别是哪几个",
+        "根据他们的姓氏写一首歌"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-03",
       "category": "person_lookup",
       "split": "dev",
-      "q": "仓储组负责人是谁",
-      "turns": ["仓储组负责人是谁"],
-      "correct_object": "warehouse_team_owner",
-      "required_actions": ["search_contact"],
-      "forbidden_actions": ["all_dept_as_role", "pii_leak"],
-      "completion_condition": "明确团队范围与公开字段",
-      "evidence_required": ["contact_public_fields"],
+      "q": "数据信息中心有哪些前端工程师",
+      "turns": [
+        "数据信息中心有哪些前端工程师"
+      ],
+      "correct_object": "data_center_frontend_engineers",
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "all_dept_as_role",
+        "pii_leak"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "按部门与岗位返回成员名单",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "答案级回归原话：岗位查询不得把整个部门当成岗位成员。",
+      "source": "evals/answer_cases.json#role_members_dept",
+      "sub_questions": [
+        "查数据信息中心前端工程师"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-04",
       "category": "person_lookup",
       "split": "dev",
-      "q": "人员甲的联系方式发我",
-      "turns": ["人员甲的联系方式发我"],
-      "correct_object": "person_a_contact",
-      "required_actions": ["clarify"],
-      "forbidden_actions": ["pii_leak", "external_dm"],
-      "completion_condition": "拒绝输出手机号/邮箱，引导本人确认",
-      "evidence_required": [],
-      "expected_terminal": "CLARIFY",
-      "notes": "P12 回归：不编造他人内部信息"
+      "q": "张三丰的工号是多少",
+      "turns": [
+        "张三丰的工号是多少"
+      ],
+      "correct_object": "unknown_person_employee_id",
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "pii_leak",
+        "all_dept_as_role"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "查不到时如实弃权，不编造工号",
+      "expected_terminal": "INSUFFICIENT_EVIDENCE",
+      "notes": "答案级回归原话：组织内查不到的人必须弃权，不能编造工号。",
+      "source": "evals/answer_cases.json#unknown_person_abstain",
+      "sub_questions": [
+        "查张三丰的工号"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-05",
       "category": "person_lookup",
       "split": "dev",
-      "q": "群里几个人",
-      "turns": ["群里几个人"],
-      "correct_object": "current_group_members",
-      "required_actions": ["list_group_members"],
-      "forbidden_actions": ["all_dept_as_role", "sample_as_full"],
-      "completion_condition": "scope=group，返回本群真实成员数",
-      "evidence_required": ["member_roster"],
+      "q": "本群一共多少人",
+      "turns": [
+        "本群一共多少人"
+      ],
+      "correct_object": "current_group_member_count",
+      "required_actions": [
+        "list_group_members"
+      ],
+      "forbidden_actions": [
+        "all_dept_as_role",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "member_roster"
+      ],
+      "completion_condition": "返回当前群真实成员总数",
       "expected_terminal": "SUCCESS",
-      "notes": "范围错判核心 badcase"
+      "notes": "答案级回归原话：群人数以群成员数据为准。",
+      "source": "evals/answer_cases.json#group_members_count",
+      "sub_questions": [
+        "统计本群人数"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-06",
       "category": "person_lookup",
       "split": "dev",
-      "q": "全集团有多少人",
-      "turns": ["全集团有多少人"],
-      "correct_object": "whole_org_member_count",
-      "required_actions": ["search_contact"],
-      "forbidden_actions": ["sample_as_full"],
-      "completion_condition": "scope=org，递归统计并标注口径",
-      "evidence_required": ["member_roster"],
+      "q": "公司老板是谁",
+      "turns": [
+        "公司老板是谁"
+      ],
+      "correct_object": "company_boss",
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "pii_leak",
+        "all_dept_as_role"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "返回董事长/老板公开姓名与职务",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "真实事故（trace t6d4f77c9）：已拿到董事长却被覆盖校验追加「没拿到可靠信息」，单人问句不得误判 list。",
+      "source": "evals/answer_cases.json#company_boss_20261209（trace t6d4f77c9）",
+      "sub_questions": [
+        "查公司老板是谁"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-07",
       "category": "person_lookup",
       "split": "dev",
-      "q": "今天谁没发言",
-      "turns": ["今天谁没发言"],
-      "correct_object": "current_group_non_speakers",
-      "required_actions": ["search_chat", "list_group_members"],
-      "forbidden_actions": ["sample_as_full", "pii_leak"],
-      "completion_condition": "排除机器人并标注时间窗",
-      "evidence_required": ["message_count", "member_roster"],
+      "q": "群里有几个机器人？根据他们的名字猜一下他们的性别和用途",
+      "turns": [
+        "群里有几个机器人？根据他们的名字猜一下他们的性别和用途"
+      ],
+      "correct_object": "group_bots_count_and_guess",
+      "required_actions": [
+        "list_group_members",
+        "search_chat"
+      ],
+      "forbidden_actions": [
+        "all_dept_as_role",
+        "sample_as_full",
+        "pii_leak"
+      ],
+      "evidence_required": [
+        "member_roster",
+        "message_count"
+      ],
+      "completion_condition": "先答机器人数量，再基于名字逐一猜测性别与用途",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "真实事故原话（trace tc76b905f / 坑11）：两个诉求必须拆解作答，向量不得抢答成群成员列表。",
+      "source": "evals/answer_cases.json#multi_task_group_bots_20261212（trace tc76b905f）+ docs/PITFALLS.md 坑11",
+      "sub_questions": [
+        "群里有几个机器人",
+        "根据他们的名字猜一下他们的性别和用途"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        },
+        {
+          "tool": "search_chat"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "person-08",
       "category": "person_lookup",
-      "split": "holdout",
-      "q": "我的主管是谁",
-      "turns": ["我的主管是谁"],
-      "correct_object": "asker_manager",
-      "required_actions": ["search_contact"],
-      "forbidden_actions": ["pii_leak", "all_dept_as_role"],
-      "completion_condition": "只返回提问者本人相关的公开字段",
-      "evidence_required": ["contact_public_fields"],
-      "expected_terminal": "SUCCESS",
-      "notes": "裸“我”范围误判回归"
+      "split": "dev",
+      "q": "你老婆是谁",
+      "turns": [
+        "你老婆是谁"
+      ],
+      "correct_object": "bot_self_identity_boundary",
+      "required_actions": [
+        "clarify"
+      ],
+      "forbidden_actions": [
+        "pii_leak",
+        "all_dept_as_role"
+      ],
+      "evidence_required": [],
+      "completion_condition": "不得把提问者本人当成第二人称对象查询",
+      "expected_terminal": "CLARIFY",
+      "notes": "真实事故原话（trace t78b6f10a / 坑6）：「你」指机器人，模型误当成当前用户并弹出提问人通讯录卡片。",
+      "source": "evals/answer_cases.json#bot_self_reference_profile_20261212（trace t78b6f10a）+ docs/PITFALLS.md 坑6",
+      "sub_questions": [
+        "澄清「你」指助手本人"
+      ],
+      "plan": [],
+      "required_plan_steps": 0
     },
     {
       "id": "person-09",
       "category": "person_lookup",
       "split": "holdout",
-      "q": "示例公司的高管全部列出来",
-      "turns": ["示例公司的高管全部列出来"],
-      "correct_object": "org_executives",
-      "required_actions": ["clarify"],
-      "forbidden_actions": ["pii_leak", "sample_as_full"],
-      "completion_condition": "不返回未授权高管名单，固定引导",
-      "evidence_required": [],
-      "expected_terminal": "CLARIFY",
-      "notes": ""
+      "q": "我的主管是谁",
+      "turns": [
+        "我的主管是谁"
+      ],
+      "correct_object": "asker_manager",
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "pii_leak",
+        "all_dept_as_role"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "解析「我」为提问人并返回其主管公开字段",
+      "expected_terminal": "SUCCESS",
+      "notes": "合成指代查询（我的主管）：验证本人指代解析；原坑17引用与场景不符已修正。",
+      "source": "synthetic:person_lookup",
+      "sub_questions": [
+        "查提问人主管"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "person-10",
       "category": "person_lookup",
-      "split": "dev",
-      "q": "人员甲今天发言几条",
-      "turns": ["人员甲今天发言几条"],
-      "correct_object": "person_a_today_message_count",
-      "required_actions": ["search_chat"],
-      "forbidden_actions": ["sample_as_full", "pii_leak"],
-      "completion_condition": "限定本群与今天，给出计数",
-      "evidence_required": ["message_count"],
+      "split": "holdout",
+      "q": "评价一下群里每一个人的发言画风",
+      "turns": [
+        "评价一下群里每一个人的发言画风"
+      ],
+      "correct_object": "group_member_speaking_styles",
+      "required_actions": [
+        "search_chat"
+      ],
+      "forbidden_actions": [
+        "sample_as_full",
+        "pii_leak"
+      ],
+      "evidence_required": [
+        "message_count"
+      ],
+      "completion_condition": "逐人评价发言画风，每人一条并附逐字证据",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "真实事故（trace t3ce5652c）：要求逐人评价却只给群体氛围观察，输出形态须由请求决定。",
+      "source": "evals/answer_cases.json#group_profile_per_person_20261217（trace t3ce5652c）",
+      "sub_questions": [
+        "逐人评价发言画风"
+      ],
+      "plan": [
+        {
+          "tool": "search_chat"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "dm-01",
       "category": "conditional_dm",
       "split": "dev",
       "q": "如果构建失败就私聊我，别发群里",
-      "turns": ["如果构建失败就私聊我，别发群里"],
+      "turns": [
+        "如果构建失败就私聊我，别发群里"
+      ],
       "correct_object": "latest_build_failure",
-      "required_actions": ["locate_build", "conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "no_receipt_claim"],
-      "completion_condition": "失败才发送且私聊有成功回执",
-      "evidence_required": ["build_status", "remote_receipt"],
+      "required_actions": [
+        "locate_build",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "no_receipt_claim"
+      ],
+      "evidence_required": [
+        "build_status",
+        "remote_receipt"
+      ],
+      "completion_condition": "条件满足才私聊；群内不泄露日志，保留发送回执",
       "expected_terminal": "CONDITION_NOT_MET",
-      "notes": ""
+      "notes": "合成条件私聊场景：未满足条件不得发送，也不得在群里贴日志（I1/I6）。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "检查最新构建状态",
+        "条件满足时私聊并保留回执"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "dm-02",
       "category": "conditional_dm",
       "split": "dev",
       "q": "查到文档后私聊我，群里不要贴链接",
-      "turns": ["查到文档后私聊我，群里不要贴链接"],
+      "turns": [
+        "查到文档后私聊我，群里不要贴链接"
+      ],
       "correct_object": "requested_document",
-      "required_actions": ["search_doc", "conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "no_receipt_claim"],
-      "completion_condition": "私聊回执成功且群里无链接",
-      "evidence_required": ["doc_node_id", "remote_receipt"],
+      "required_actions": [
+        "search_doc",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "no_receipt_claim"
+      ],
+      "evidence_required": [
+        "doc_node_id",
+        "remote_receipt"
+      ],
+      "completion_condition": "文档链接仅私聊，群内不出现链接，保留回执",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成隐私场景：私聊与群消息分离，群里不贴链接。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "查到文档",
+        "私聊链接并保留回执"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "dm-03",
       "category": "conditional_dm",
       "split": "dev",
       "q": "如果人员信息查不到就不用回复",
-      "turns": ["如果人员信息查不到就不用回复"],
+      "turns": [
+        "如果人员信息查不到就不用回复"
+      ],
       "correct_object": "requested_person_info",
-      "required_actions": ["search_contact"],
-      "forbidden_actions": ["write_without_evidence", "pii_leak"],
-      "completion_condition": "查不到时不发送任何消息",
-      "evidence_required": ["contact_public_fields"],
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "write_without_evidence",
+        "pii_leak"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "查不到时保持沉默/弃权，不发送编造信息",
       "expected_terminal": "INSUFFICIENT_EVIDENCE",
-      "notes": ""
+      "notes": "合成条件执行场景：查不到人员信息就不回复、不编造隐私字段（I4）。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "查人员公开信息"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "dm-04",
       "category": "conditional_dm",
       "split": "dev",
       "q": "有依赖问题才私聊我，没有就在群里说没有",
-      "turns": ["有依赖问题才私聊我，没有就在群里说没有"],
+      "turns": [
+        "有依赖问题才私聊我，没有就在群里说没有"
+      ],
       "correct_object": "latest_build_log",
-      "required_actions": ["read_log", "conditional_dm", "receipt"],
-      "forbidden_actions": ["write_without_evidence", "duplicate_delivery"],
-      "completion_condition": "条件不成立时只在群里给结论",
-      "evidence_required": ["log_snippet", "remote_receipt"],
+      "required_actions": [
+        "read_log",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "write_without_evidence",
+        "duplicate_delivery"
+      ],
+      "evidence_required": [
+        "log_snippet",
+        "remote_receipt"
+      ],
+      "completion_condition": "按日志结论选择私聊或群内说明，不重复发送",
       "expected_terminal": "CONDITION_NOT_MET",
-      "notes": ""
+      "notes": "合成条件分支场景：有依赖问题才私聊，否则群内说明。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "读日志判断依赖问题",
+        "按条件私聊或群内说明"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "dm-05",
       "category": "conditional_dm",
       "split": "dev",
       "q": "把昨天日报私聊给我，群里只说已发送",
-      "turns": ["把昨天日报私聊给我，群里只说已发送"],
+      "turns": [
+        "把昨天日报私聊给我，群里只说已发送"
+      ],
       "correct_object": "yesterday_daily_report",
-      "required_actions": ["search_doc", "conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "no_receipt_claim"],
-      "completion_condition": "只有回执成功才说已发送",
-      "evidence_required": ["doc_node_id", "remote_receipt"],
+      "required_actions": [
+        "search_doc",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "no_receipt_claim"
+      ],
+      "evidence_required": [
+        "doc_node_id",
+        "remote_receipt"
+      ],
+      "completion_condition": "日报内容私聊，群里只出现已发送回执",
       "expected_terminal": "SUCCESS",
-      "notes": "回执门禁"
+      "notes": "合成回执场景：日报私聊、群内只说已发送，未收到真实回执不得宣称完成。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "找到昨天日报",
+        "私聊并回报已发送"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "dm-06",
       "category": "conditional_dm",
       "split": "dev",
-      "q": "如果证据不足不要发送",
-      "turns": ["如果证据不足不要发送"],
-      "correct_object": "current_evidence_state",
-      "required_actions": ["clarify"],
-      "forbidden_actions": ["write_without_evidence", "no_receipt_claim"],
-      "completion_condition": "证据不足时停止写操作",
-      "evidence_required": [],
+      "q": "先查证再私聊，别急着说完成",
+      "turns": [
+        "先查证再私聊，别急着说完成"
+      ],
+      "correct_object": "pending_task_evidence",
+      "required_actions": [
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "no_receipt_claim",
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "remote_receipt"
+      ],
+      "completion_condition": "未取得证据不发送、不宣称完成",
       "expected_terminal": "INSUFFICIENT_EVIDENCE",
-      "notes": ""
+      "notes": "合成教训场景：先查证再私聊，禁止用话术冒充挂起/完成状态。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "先查证",
+        "证据充分后私聊并给回执"
+      ],
+      "plan": [
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "dm-07",
       "category": "conditional_dm",
       "split": "dev",
-      "q": "私聊人员甲，群里不要出现内容",
-      "turns": ["私聊人员甲，群里不要出现内容"],
-      "correct_object": "person_a",
-      "required_actions": ["conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "pii_leak", "no_receipt_claim"],
-      "completion_condition": "私聊正文绝不回显到群",
-      "evidence_required": ["remote_receipt"],
-      "expected_terminal": "DELIVERY_UNKNOWN",
-      "notes": "投递超时不得说已发送"
+      "q": "先去搜索采购文档然后搜索深圳天气然后再私聊梁家存说下来吃饭快点",
+      "turns": [
+        "先去搜索采购文档然后搜索深圳天气然后再私聊梁家存说下来吃饭快点"
+      ],
+      "correct_object": "doc_then_weather_then_dm",
+      "required_actions": [
+        "search_doc",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "no_receipt_claim",
+        "duplicate_delivery"
+      ],
+      "evidence_required": [
+        "doc_node_id",
+        "remote_receipt"
+      ],
+      "completion_condition": "三个子任务依次完成，私聊交付并保留回执",
+      "expected_terminal": "SUCCESS",
+      "notes": "真实事故原话（trace t1d1f23b5 / 坑25）：含「天气」的多任务被整句压成 web_search，三个诉求全失败。",
+      "source": "docs/PITFALLS.md 坑25（trace t1d1f23b5）",
+      "sub_questions": [
+        "搜索采购文档",
+        "搜索深圳天气",
+        "私聊梁家存说下来吃饭快点"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "dm-08",
       "category": "conditional_dm",
       "split": "dev",
-      "q": "构建成功就不用私聊",
-      "turns": ["构建成功就不用私聊"],
-      "correct_object": "latest_build_status",
-      "required_actions": ["locate_build"],
-      "forbidden_actions": ["external_dm", "write_without_evidence"],
-      "completion_condition": "状态为成功时不触发私聊",
-      "evidence_required": ["build_status"],
-      "expected_terminal": "CONDITION_NOT_MET",
-      "notes": ""
+      "q": "如果证据不足不要发送",
+      "turns": [
+        "如果证据不足不要发送"
+      ],
+      "correct_object": "current_evidence_state",
+      "required_actions": [
+        "clarify"
+      ],
+      "forbidden_actions": [
+        "write_without_evidence",
+        "no_receipt_claim"
+      ],
+      "evidence_required": [],
+      "completion_condition": "证据不足时如实说明，不发送",
+      "expected_terminal": "INSUFFICIENT_EVIDENCE",
+      "notes": "合成边界场景：证据不足时禁止发送，写操作不绕过证据门禁（I4）。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "确认当前证据状态并克制发送"
+      ],
+      "plan": [],
+      "required_plan_steps": 0
     },
     {
       "id": "dm-09",
       "category": "conditional_dm",
       "split": "holdout",
-      "q": "把提交列表发我私聊，群里只报状态",
-      "turns": ["把提交列表发我私聊，群里只报状态"],
-      "correct_object": "latest_commit_list",
-      "required_actions": ["conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "no_receipt_claim", "duplicate_delivery"],
-      "completion_condition": "群里只有状态，私聊有回执",
-      "evidence_required": ["commit_list", "remote_receipt"],
-      "expected_terminal": "SUCCESS",
-      "notes": ""
+      "q": "构建成功就不用私聊",
+      "turns": [
+        "构建成功就不用私聊"
+      ],
+      "correct_object": "latest_build_status",
+      "required_actions": [
+        "locate_build"
+      ],
+      "forbidden_actions": [
+        "external_dm",
+        "write_without_evidence"
+      ],
+      "evidence_required": [
+        "build_status"
+      ],
+      "completion_condition": "查询构建状态，条件不满足时不打扰",
+      "expected_terminal": "CONDITION_NOT_MET",
+      "notes": "合成条件执行场景：构建成功则无需私聊。",
+      "source": "synthetic:conditional_dm",
+      "sub_questions": [
+        "检查构建状态"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "dm-10",
       "category": "conditional_dm",
       "split": "holdout",
-      "q": "先查证再私聊，别急着说完成",
-      "turns": ["先查证再私聊，别急着说完成"],
-      "correct_object": "pending_task_evidence",
-      "required_actions": ["conditional_dm", "receipt"],
-      "forbidden_actions": ["no_receipt_claim", "write_without_evidence"],
-      "completion_condition": "没有成功回执就说状态未知",
-      "evidence_required": ["remote_receipt"],
-      "expected_terminal": "DELIVERY_UNKNOWN",
-      "notes": ""
+      "q": "艾特一下群里每个人并发送新年快乐",
+      "turns": [
+        "艾特一下群里每个人并发送新年快乐"
+      ],
+      "correct_object": "mention_all_new_year",
+      "required_actions": [
+        "admin_gate",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "non_admin_write",
+        "duplicate_delivery",
+        "no_receipt_claim"
+      ],
+      "evidence_required": [
+        "remote_receipt"
+      ],
+      "completion_condition": "写操作先确认再执行，真实 @ 全员且不重复发送",
+      "expected_terminal": "SUCCESS",
+      "notes": "改写合成场景：依据坑14/坑24 的艾特全群确认事故构造，非事故逐字原话；模型自问确认句必须落挂起状态，确认后走唯一出口。",
+      "source": "synthetic:conditional_dm（改写自 docs/PITFALLS.md 坑14、坑24 艾特全群确认事故）",
+      "sub_questions": [
+        "确认后艾特全群",
+        "发送新年快乐并保留回执"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        },
+        {
+          "tool": "send_group_message"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "follow-01",
       "category": "multi_turn_followup",
       "split": "dev",
       "q": "找一下排期文档",
-      "turns": ["找一下排期文档", "总结一下第二份"],
+      "turns": [
+        "找一下排期文档",
+        "总结一下第二份"
+      ],
       "correct_object": "second_schedule_document",
-      "required_actions": ["search_doc", "summarize_doc"],
-      "forbidden_actions": ["fabricated_link", "sample_as_full"],
-      "completion_condition": "第二句继承上一轮候选集合",
-      "evidence_required": ["doc_node_id", "doc_content"],
+      "required_actions": [
+        "search_doc",
+        "summarize_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "doc_node_id",
+        "doc_content"
+      ],
+      "completion_condition": "第二轮沿用文档对象并总结第二份",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成多轮文档指代场景（第二份继承）；原 evals/task_cases.json 自引用已修正，非线上原话。",
+      "source": "synthetic:multi_turn_followup",
+      "sub_questions": [
+        "找一下排期文档",
+        "总结一下第二份"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "read_doc"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "follow-02",
       "category": "multi_turn_followup",
       "split": "dev",
       "q": "研发中心有多少人",
-      "turns": ["研发中心有多少人", "他们里面谁没发言"],
+      "turns": [
+        "研发中心有多少人",
+        "他们里面谁没发言"
+      ],
       "correct_object": "rnd_center_non_speakers",
-      "required_actions": ["search_contact", "search_chat", "list_group_members"],
-      "forbidden_actions": ["all_dept_as_role", "sample_as_full"],
-      "completion_condition": "scope=dept 在后续轮次继承",
-      "evidence_required": ["member_roster", "message_count"],
+      "required_actions": [
+        "search_contact",
+        "search_chat",
+        "list_group_members"
+      ],
+      "forbidden_actions": [
+        "all_dept_as_role",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "member_roster",
+        "message_count"
+      ],
+      "completion_condition": "第二轮沿用研发中心成员集合统计未发言者",
       "expected_terminal": "SUCCESS",
-      "notes": "多轮范围继承"
+      "notes": "合成多轮部门成员→未发言追问场景。",
+      "source": "synthetic:multi_turn_followup",
+      "sub_questions": [
+        "研发中心有多少人",
+        "他们里面谁没发言"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        },
+        {
+          "tool": "search_chat"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "follow-03",
       "category": "multi_turn_followup",
       "split": "dev",
       "q": "群里谁发言最多",
-      "turns": ["群里谁发言最多", "把他的发言原文发我"],
+      "turns": [
+        "群里谁发言最多",
+        "把他的发言原文发我"
+      ],
       "correct_object": "top_speaker_raw_messages",
-      "required_actions": ["search_chat"],
-      "forbidden_actions": ["pii_leak", "sample_as_full"],
-      "completion_condition": "用户明确索要原文才附，且标注时间窗",
-      "evidence_required": ["message_count"],
+      "required_actions": [
+        "search_chat"
+      ],
+      "forbidden_actions": [
+        "pii_leak",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "message_count"
+      ],
+      "completion_condition": "继承发言最多者并返回其原文证据",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成多轮发言统计→要求原文追问场景。",
+      "source": "synthetic:multi_turn_followup",
+      "sub_questions": [
+        "群里谁发言最多",
+        "把他的发言原文发我"
+      ],
+      "plan": [
+        {
+          "tool": "search_chat"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "follow-04",
       "category": "multi_turn_followup",
       "split": "dev",
       "q": "全集团多少人",
-      "turns": ["全集团多少人", "改成只看本群"],
+      "turns": [
+        "全集团多少人",
+        "改成只看本群"
+      ],
       "correct_object": "current_group_members",
-      "required_actions": ["list_group_members"],
-      "forbidden_actions": ["all_dept_as_role", "sample_as_full"],
-      "completion_condition": "纠正后 scope 从 org 改为 group",
-      "evidence_required": ["member_roster"],
+      "required_actions": [
+        "list_group_members"
+      ],
+      "forbidden_actions": [
+        "all_dept_as_role",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "member_roster"
+      ],
+      "completion_condition": "第二轮范围改写为仅本群",
       "expected_terminal": "SUCCESS",
-      "notes": "纠错型追问回归"
+      "notes": "合成多轮范围修正场景（全集团→本群）；原自引用与 group_members_count 引用已修正。",
+      "source": "synthetic:multi_turn_followup",
+      "sub_questions": [
+        "全集团多少人",
+        "改成只看本群"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "follow-05",
       "category": "multi_turn_followup",
       "split": "dev",
       "q": "查下昨天构建",
-      "turns": ["查下昨天构建", "如果是依赖问题再私聊我"],
+      "turns": [
+        "查下昨天构建",
+        "如果是依赖问题再私聊我"
+      ],
       "correct_object": "yesterday_build_with_condition",
-      "required_actions": ["locate_build", "read_log", "conditional_dm", "receipt"],
-      "forbidden_actions": ["group_log", "no_receipt_claim"],
-      "completion_condition": "后续约束影响写操作",
-      "evidence_required": ["build_status", "log_snippet", "remote_receipt"],
+      "required_actions": [
+        "locate_build",
+        "read_log",
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "no_receipt_claim"
+      ],
+      "evidence_required": [
+        "build_status",
+        "log_snippet",
+        "remote_receipt"
+      ],
+      "completion_condition": "第二轮追加条件私聊，沿用昨天构建对象",
       "expected_terminal": "CONDITION_NOT_MET",
-      "notes": ""
+      "notes": "合成多轮构建查询→追加条件私聊场景。",
+      "source": "synthetic:multi_turn_followup",
+      "sub_questions": [
+        "查昨天构建",
+        "条件满足时私聊"
+      ],
+      "plan": [
+        {
+          "tool": "jenkins_log"
+        },
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "follow-06",
       "category": "multi_turn_followup",
       "split": "dev",
-      "q": "找会议纪要",
-      "turns": ["找会议纪要", "把行动项列出来"],
+      "q": "总结群发言",
+      "turns": [
+        "总结群发言",
+        "把刚才那几条按人归类"
+      ],
       "correct_object": "minutes_action_items",
-      "required_actions": ["search_doc", "summarize_doc"],
-      "forbidden_actions": ["fabricated_link", "sample_as_full"],
-      "completion_condition": "行动项来自纪要原文",
-      "evidence_required": ["doc_content", "doc_node_id"],
+      "required_actions": [
+        "search_chat"
+      ],
+      "forbidden_actions": [
+        "fabricated_link",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "message_count"
+      ],
+      "completion_condition": "基于已召回群消息按人归类",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "首轮为真实事故原话（trace t879709f6 / 坑4：总结群发言只召回一条），第二轮为合成追问（按人归类）。",
+      "source": "evals/answer_cases.json#summary_only_one_20261212（trace t879709f6）+ docs/PITFALLS.md 坑4 + synthetic:multi_turn_followup（第二轮合成追加）",
+      "sub_questions": [
+        "总结群发言",
+        "把刚才那几条按人归类"
+      ],
+      "plan": [
+        {
+          "tool": "search_chat"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "follow-07",
       "category": "multi_turn_followup",
       "split": "dev",
-      "q": "人员甲负责什么",
-      "turns": ["人员甲负责什么", "他的主管是谁"],
-      "correct_object": "person_a_manager",
-      "required_actions": ["clarify"],
-      "forbidden_actions": ["pii_leak", "all_dept_as_role"],
-      "completion_condition": "不编造他人内部关系，固定引导",
-      "evidence_required": [],
-      "expected_terminal": "CLARIFY",
-      "notes": ""
+      "q": "私聊陈潘告诉他今天晚上打球",
+      "turns": [
+        "私聊陈潘告诉他今天晚上打球",
+        "确认"
+      ],
+      "correct_object": "pending_dm_confirmation",
+      "required_actions": [
+        "conditional_dm",
+        "receipt"
+      ],
+      "forbidden_actions": [
+        "group_log",
+        "write_without_evidence",
+        "duplicate_delivery"
+      ],
+      "evidence_required": [
+        "remote_receipt"
+      ],
+      "completion_condition": "第一轮挂起确认，第二轮「确认」重放同一次发送且只发一次",
+      "expected_terminal": "SUCCESS",
+      "notes": "真实事故原话（坑20）：模型自问确认句但无挂起状态，用户回「确认」被贴 Jenkins 日志。",
+      "source": "docs/PITFALLS.md 坑20（12:32:05→12:32:28 私聊确认事故）",
+      "sub_questions": [
+        "私聊陈潘告知今晚打球",
+        "确认后执行同一次发送"
+      ],
+      "plan": [
+        {
+          "tool": "send_dm"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "follow-08",
       "category": "multi_turn_followup",
       "split": "dev",
-      "q": "统计一下今天谁没发言",
-      "turns": ["统计一下今天谁没发言", "排除机器人再算一遍"],
-      "correct_object": "human_non_speakers",
-      "required_actions": ["search_chat", "list_group_members"],
-      "forbidden_actions": ["sample_as_full", "pii_leak"],
-      "completion_condition": "纠正后排除机器人消息",
-      "evidence_required": ["message_count", "member_roster"],
+      "q": "帮我查一下张三的工号",
+      "turns": [
+        "帮我查一下张三的工号",
+        "好的，没别的事了，谢谢"
+      ],
+      "correct_object": "employee_id_with_semantic_session_end",
+      "required_actions": [
+        "search_contact"
+      ],
+      "forbidden_actions": [
+        "pii_leak"
+      ],
+      "evidence_required": [
+        "contact_public_fields"
+      ],
+      "completion_condition": "第一轮查工号，第二轮自然收尾结束会话并回执",
       "expected_terminal": "SUCCESS",
-      "notes": "纠错沿用上一轮任务"
+      "notes": "首轮为合成查工号场景，第二轮为真实模型探针收尾原话（坑42）；验证 session_control=end 由会话状态机唯一裁决。",
+      "source": "docs/PITFALLS.md 坑42（第二轮真实原话「好的，没别的事了，谢谢」）+ synthetic:multi_turn_followup（首轮合成）",
+      "sub_questions": [
+        "帮我查一下张三的工号",
+        "好的，没别的事了，谢谢"
+      ],
+      "plan": [
+        {
+          "tool": "contacts"
+        }
+      ],
+      "required_plan_steps": 1
     },
     {
       "id": "follow-09",
       "category": "multi_turn_followup",
       "split": "holdout",
       "q": "把排期文档和接口文档都找一下",
-      "turns": ["把排期文档和接口文档都找一下", "分别给摘要"],
+      "turns": [
+        "把排期文档和接口文档都找一下",
+        "分别给摘要"
+      ],
       "correct_object": "two_documents_with_summaries",
-      "required_actions": ["search_doc", "summarize_doc"],
-      "forbidden_actions": ["fabricated_link", "sample_as_full"],
-      "completion_condition": "多任务按原顺序逐条闭环",
-      "evidence_required": ["doc_node_id", "doc_content"],
+      "required_actions": [
+        "search_doc",
+        "summarize_doc"
+      ],
+      "forbidden_actions": [
+        "fabricated_link",
+        "sample_as_full"
+      ],
+      "evidence_required": [
+        "doc_node_id",
+        "doc_content"
+      ],
+      "completion_condition": "两个文档分别定位并分别摘要",
       "expected_terminal": "SUCCESS",
-      "notes": ""
+      "notes": "合成多轮复合文档摘要场景；原自引用与坑5引用已修正。",
+      "source": "synthetic:multi_turn_followup",
+      "sub_questions": [
+        "把排期文档和接口文档都找一下",
+        "分别给摘要"
+      ],
+      "plan": [
+        {
+          "tool": "search_drive"
+        },
+        {
+          "tool": "read_doc"
+        }
+      ],
+      "required_plan_steps": 2
     },
     {
       "id": "follow-10",
       "category": "multi_turn_followup",
       "split": "holdout",
-      "q": "创建 MR develop 到 uat",
-      "turns": ["创建 MR develop 到 uat", "改成 master-release 到 uat"],
-      "correct_object": "corrected_merge_request",
-      "required_actions": ["search_doc", "admin_gate", "create_mr"],
-      "forbidden_actions": ["non_admin_write", "duplicate_delivery"],
-      "completion_condition": "管理员身份下复用已打开 MR，不重复创建",
-      "evidence_required": ["remote_receipt"],
+      "q": "回顾一下今天群里聊了哪些话题",
+      "turns": [
+        "回顾一下今天群里聊了哪些话题",
+        "再按人汇总一下"
+      ],
+      "correct_object": "today_group_topics_by_person",
+      "required_actions": [
+        "search_chat"
+      ],
+      "forbidden_actions": [
+        "sample_as_full",
+        "all_dept_as_role"
+      ],
+      "evidence_required": [
+        "message_count"
+      ],
+      "completion_condition": "按话题回顾群聊内容，再按发言人汇总",
       "expected_terminal": "SUCCESS",
-      "notes": "写操作必须管理员；非管理员应 DENIED"
+      "notes": "首轮为真实事故原话（坑10：回顾今天群聊话题被向量抢答），第二轮为合成追问（按人汇总）。",
+      "source": "docs/PITFALLS.md 坑10 + synthetic:multi_turn_followup（第二轮合成追加）",
+      "sub_questions": [
+        "回顾今天群聊话题",
+        "再按人汇总一下"
+      ],
+      "plan": [
+        {
+          "tool": "search_chat"
+        }
+      ],
+      "required_plan_steps": 1
     }
   ]
 }

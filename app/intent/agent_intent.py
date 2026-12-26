@@ -20,6 +20,7 @@ from app.agent_core.intent_contract import (
 )
 from app.agent_core.intent_exemplars import ALLOWED_INTENTS
 from app.agent_core.intent_source import is_trusted_source
+from app.agent_core.spec import TaskSpec
 from app.agent_core.member_kind import normalize_member_kind
 from app.integrations.dws_client import (
     _strip_highlight,
@@ -1035,6 +1036,7 @@ def _with_intent_contract(result: dict, question: str) -> dict:
     # 2026-12-08 新增：灰度期只记录模型与契约判断，不改变现有行为。
     # 原因：直接切门禁风险过高，先用影子日志确认模型输出质量再放量。
     out = apply_intent_contract(result, question)
+    out["task_spec"] = TaskSpec.from_decision(out, question).as_dict()
     gate = decide_gate(out)
     out["gate"] = gate
     out["promptVersion"] = prompt_version(INTENT_SYSTEM_PROMPT)

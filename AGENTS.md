@@ -58,7 +58,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 1. **先复现**：用真实事故构造黄金用例写进 `tests/run_verified.py`，跑出失败基线。没有失败用例不动代码。
 2. **定位归属层**：这个 bug 属于哪个阶段（入站 / 意图 / 执行 / 覆盖 / 发送）？只能改那一层。
 3. **上移判断**：把分散的同类判断合并到该层的唯一实现点，并删除旧位置。
-4. **跑全量**：`python -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 234 例；pytest 969 例）。
+4. **跑全量**：`EMBEDDING_BACKEND=none python3 -X utf8 tests/run_verified.py --kinds unit` 必须全绿（当前基线 271 个 unit 用例 / 全量 284 个；clean HEAD 为 264 / 277；离线无向量后端/无真实模型时存在与 clean HEAD 相同的既有 FAIL/NOT_RUN，不得当作本次回归；pytest 基线 1291 passed + 28 个与 clean HEAD 相同的既有失败）。
 5. **观测补字段**：若这次故障靠日志才能查出来，顺手在 `journal_events` 补上对应字段（`sub_questions` / `covered` / `stage` / `model_error`）。
 6. **重启验证**：重启 `python -m app.runtime.reply_bot`，确认真实链路生效。
 
@@ -718,6 +718,46 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
           （B 站视频答成播放量，见 PITFALLS 坑 27）
   已修：工具参数契约 registry.validate_params 剔除未声明参数 + aliases 元数据（required 认别名）
   已迁移：写操作待确认状态机 → app/agent_core/pending_action.py（StateDict("pending_write")）；
+  已落地（2026-12-26）：P0 任务标注集 + 统一任务级评分入口与全指标门禁
+          · `evals/task_cases.json`：50 条（5 类×10，dev8/holdout2）= 14 条逐字真实事故/回归
+            来源 + 36 条显式标注 `synthetic:<category>` 的合成/改写场景；source 可解析到
+            answer_cases id / PITFALLS 坑号（禁止自引用），notes 逐条区分真实与合成；
+            `task_dataset.validate_dataset` 校验 source 可解析/坑号存在/sub_questions/plan/
+            required_plan_steps 形状/元数据计数/全字段 PII；
+          · `evals/task_eval.py`：evaluate/check_task 覆盖 pass/forbidden/evidence/decomposition
+            coverage+precision/plan_valid/tool_arg_success/recovery/terminal/p95_latency/avg_tokens；
+            缺字段/坏类型/空用例集 fail-closed，recovery 以 tool_calls 反推失败/恢复一致性，
+            passed 纳入 extra_subs/tool_args_ok/恢复；gate_report 使用 thresholds.get、
+            不做舍入、record_missing/telemetry_missing 参与门禁；selftest 逐指标负例；
+          · `evals/run_answer_evals.py` 新增 `task-selftest` / `task-score --records --out`
+            （门禁失败退出 2，报告写入 gate 字段）；夹具
+            `evals/fixtures/answers_20261208.jsonl`、`evals/fixtures/task_records_synthetic.jsonl`
+            （后者 README 明确为合成参考夹具，非生产采集）；
+          · 黄金 `run_verified.py::task_eval_selftest / task_eval_fixture_gate`；
+            `tests/test_task_eval.py`、`tests/test_task_dataset.py`。
+  已落地（2026-12-26）：P1 统一拆解契约 TaskSpec + 计划执行局部隔离/多步修复 + 意图工具参数派生
+          · `app/agent_core/spec.py::TaskSpec` 唯一任务契约：保留旧字段兼容，新增
+            sub_questions/subtasks/plan/expected_terminal/source/goal；`from_decision` 统一归一化
+            （截断后去重、复用 intent_contract.invents_filter/quotes_only 过滤编造子问题，
+            无原文时只做结构归一；plan 兼容 tool+args 与 action+input.tool，保留原始 1-based
+            步骤号、丢弃空 action/重复步骤且不重排）；接入 agent_intent（写 task_spec）、
+            intent_layer（multi_task 升级后 apply_to 回写 task_spec）、
+            reply_bot.maybe_answer_multi_task（task_spec 空 subtasks 回落 slots 归一）；
+          · `app/agent_core/planning/plan.py::from_intent`：单步非法只局部隔离并记 `Plan.rejected`
+            （to_dict 输出 rejected_steps），重复步骤也拒绝，依赖被拒步骤的下游一并剪除，
+            独立步骤保留；全部非法/有环仍返回 None（保持旧黄金期望）；
+          · `reply_bot._run_plan`：消费 rejected_steps 为 skipped 观察 + plan.step_rejected 事件；
+            artifacts 按主计划步骤号 dict 归属（`$N` 不再因失败/修复错位）；route_step 无结构化
+            结果按失败阻断下游；失败步骤只阻断 depends_on 它的下游（skipped=True + 未执行）；
+            repair 兼容单步 dict 或多步列表，多步任一失败即整步失败（清 structured/记 failure）；
+            `_repair_step` 透传多步；
+          · `reply_bot._intent_static_head` 从 TOOL_REGISTRY 派生完整工具说明与参数元数据
+            （类型/别名/槽位/枚举/参数说明，不再截断 80 字；不传 tools 用管理员只读目录，
+            写工具永不入目录，动态身份行后置使预热前缀与真实请求逐字一致），
+            属性测试解析格式同步更新；
+          · 黄金 `run_verified.py::task_spec_contract / plan_partial_isolation /
+            plan_failure_isolation / plan_repair_multi / intent_prompt_params`；
+            `tests/test_task_spec.py`、`tests/test_plan_isolation.py`。
           待迁移：leave_flow 草稿确认 / zentao_flow 两步确认收敛到同一 pending 语义
 ```
 
@@ -762,11 +802,11 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 ## 7. 验证与交付
 
 ```powershell
-# 单元用例（基线：234 例全 PASS）
-python -X utf8 tests/run_verified.py --kinds unit
+# 单元用例（当前基线：271 个 unit；clean HEAD 264；离线既有 FAIL/NOT_RUN 与 clean HEAD 相同）
+EMBEDDING_BACKEND=none python3 -X utf8 tests/run_verified.py --kinds unit
 
-# pytest 全量（基线：969 passed）
-python -X utf8 -m pytest tests --ignore=tests/properties -q
+# pytest 全量（基线：1291 passed + 28 个 clean HEAD 同款既有失败）
+EMBEDDING_BACKEND=none python3 -X utf8 -m pytest tests --ignore=tests/properties -q
 
 # 回合回放 / 差分 / 历史审计（详见 docs/REPLAY.md）
 python -X utf8 -m app.agent_core.replay audit --since 2026-12-15      # 不录音也能查 I1/I6 违规

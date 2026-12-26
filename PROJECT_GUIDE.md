@@ -467,6 +467,7 @@ python -X utf8 evals/task_dataset.py --check          # 50 条任务集结构
 python -X utf8 evals/prompt_baseline.py --check       # 提示词 hash 漂移
 python -X utf8 evals/check_exemplars.py               # 意图示例覆盖 + 区分说明完整性
 python -X utf8 evals/run_answer_evals.py selftest     # 答案级判分器自检（无网络）
+python -X utf8 evals/run_answer_evals.py task-selftest  # 任务级判分器自检（无网络）
 python -X utf8 tests/run_verified.py --quiet          # 证据化测试
 python -X utf8 evals/run_evals.py --layer vector --min-precision 0.9  # 黄金集评测（报告含混淆矩阵）
 ```
@@ -485,6 +486,21 @@ python -X utf8 evals/run_answer_evals.py score \
 为保证「真实答复」不是半截，`_recording_send_reply` 会把一轮内所有 `send_reply`
 内容累计进 `TURN_ANSWER`，`turn.answered` 才落库；`EVAL_CAPTURE_CHARS` 默认 4000。
 事故答复回填为用例，禁止项违规率必须为 0，其它指标观察不降。
+
+**任务级评测**（动作/证据/拆解/计划/工具参数/恢复/终态/延迟/token 全指标门禁）：
+
+```bash
+python -X utf8 evals/task_dataset.py --check
+python -X utf8 evals/run_answer_evals.py task-selftest
+python -X utf8 evals/run_answer_evals.py task-score \
+  --records evals/fixtures/task_records_synthetic.jsonl \
+  --out evals/task_baseline_report.json
+```
+
+`evals/task_cases.json` 共 50 条（5 类×10，dev8/holdout2）：14 条问题逐字来自真实事故/回归，
+36 条为显式标注 `synthetic:<category>` 的合成/改写场景（source/notes 逐条区分）。
+`evals/fixtures/task_records_synthetic.jsonl` 是按契约人工构造的**合成参考记录**，
+只用于验证评分与门禁链路，不代表生产在线效果；门禁失败退出码为 2。
 
 ### 7.3 badcase 回归文化
 

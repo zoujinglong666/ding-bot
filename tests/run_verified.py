@@ -2852,6 +2852,142 @@ def _answer_eval_selftest() -> str:
     return selftest()
 
 
+def _task_eval_selftest() -> str:
+    """P1 黄金：任务级判分器自检（抓出漏动作/漏证据/坏计划并给出全指标门禁）。"""
+    from evals.task_eval import selftest
+    return selftest()
+
+
+def _task_eval_fixture_gate() -> str:
+    """P1 黄金：任务标注集 + 合成参考记录通过全指标门禁。"""
+    from evals import task_eval
+
+    cases = task_eval.load_cases()
+    records = task_eval.load_records(
+        os.path.join(ROOT, "evals", "fixtures", "task_records_synthetic.jsonl"))
+    report = task_eval.evaluate(cases, records)
+    gate = task_eval.gate_report(report)
+    return (f"cases={len(cases)} pass_rate={report.get('pass_rate')} "
+            f"gate={gate.get('ok')} forbidden={report.get('forbidden_rate')}")
+
+
+def _golden_task_spec_contract() -> str:
+    """P1 黄金：TaskSpec 是唯一任务契约，归一化/去重/过滤编造子问题并保留计划。"""
+    from app.agent_core.spec import TaskSpec
+
+    question = "我们部门的产品经理分别是哪几个 根据他们的姓氏写一首歌"
+    decision = {
+        "intent": "multi_task", "goal": "查产品经理并写歌", "source": "llm",
+        "sub_questions": [
+            {"text": "我们部门的产品经理分别是哪几个", "answer_type": "list"},
+            {"text": "根据他们的姓氏写一首歌", "answer_type": "text"},
+            {"text": "我们部门的产品经理分别是哪几个"},
+            {"text": "我们部门有哪些女产品经理", "answer_type": "list"},
+        ],
+        "slots": {"subtasks": ["查产品经理", " ", "写歌", "查产品经理"]},
+        "plan": [
+            {"action": "probe_data", "input": {"tool": "contacts", "role": "产品经理"}},
+            {"action": ""},
+        ],
+        "expected_terminal": "SUCCESS",
+    }
+    data = TaskSpec.from_decision(decision, question).as_dict()
+    return (f"intent={data['intent']} subs={len(data['sub_questions'])} "
+            f"tasks={data['subtasks']} plan={len(data['plan'])} "
+            f"tool={data['plan'][0]['input'].get('tool')} "
+            f"terminal={data['expected_terminal']} source={data['source']}")
+
+
+def _golden_plan_partial_isolation() -> str:
+    """P1 黄金：计划单步非法只局部隔离，依赖被拒者的下游剪除，独立步骤保留。"""
+    from app.agent_core.planning import plan as planmod
+
+    decision = {"goal": "g", "plan": [
+        {"tool": "search_chat", "args": {"days": 1}},
+        {"tool": "no_such_tool", "args": {}},
+        {"tool": "contacts", "args": {"dept": "$2.部门", "role": "产品经理"}},
+    ]}
+    plan = planmod.from_intent(
+        decision, validator=lambda tool, args: (True, "", args),
+        is_registered=lambda name: name in {"search_chat", "contacts"})
+    if plan is None:
+        return "None"
+    data = planmod.to_dict(plan)
+    return (f"steps={[s.tool for s in plan.steps]} "
+            f"rejected={[r['index'] for r in plan.rejected]} "
+            f"waves={len(plan.waves())} "
+            f"rejected_steps={len(data['rejected_steps'])}")
+
+
+def _golden_plan_failure_isolation() -> str:
+    """P1 黄金：步骤失败只阻断依赖它的下游，无依赖批次继续执行并留痕未执行。"""
+    plan = {"need_tools": True, "goal": "g", "steps": [
+        {"index": 1, "tool": "contacts", "args": {"name": "bad"}, "depends_on": []},
+        {"index": 2, "tool": "contacts", "args": {"name": "good"}, "depends_on": []},
+        {"index": 3, "tool": "search_chat", "args": {"keyword": "$1.部门"},
+         "depends_on": [1]},
+        {"index": 4, "tool": "search_chat", "args": {"days": 1}, "depends_on": [2]},
+        {"index": 5, "tool": "search_chat", "args": {"days": 7}, "depends_on": []},
+    ]}
+    calls: list[str] = []
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        calls.append(tool)
+        if args.get("name") == "bad":
+            return ("工具超时", None)
+        return ("ok", {"ok": True, "fields": {"部门": "前端组"}})
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        obs = _run(reply_bot._run_plan(
+            plan, "cid", "张三", "oid", time.monotonic() + 30, "问题",
+            max_replans=0))
+    executed = [o for o in obs if o.get("structured")]
+    skipped = [o for o in obs if o.get("skipped")]
+    return (f"executed={len(executed)} skipped={len(skipped)} "
+            f"skipped_step={skipped[0]['step'] if skipped else 0} "
+            f"independent={'search_chat' in calls and len(calls) == 4}")
+
+
+def _golden_plan_repair_multi() -> str:
+    """P1 黄金：repair 返回多步列表时按序执行并各自留下结构化观察。"""
+    plan = {"need_tools": True, "goal": "g", "steps": [
+        {"index": 1, "tool": "contacts", "args": {"q": "bad"}},
+    ]}
+    calls: list[str] = []
+
+    async def fake_run(tool, args, ctx, timeout=None):
+        calls.append(tool)
+        if tool == "contacts":
+            return ("失败", None)
+        if tool == "search_drive":
+            return ("找到文档", {"ok": True, "fields": {"nodeId": "n1"}})
+        return ("读完正文", {"ok": True, "fields": {"text": "正文"}})
+
+    async def fake_repair(step, obs, deadline):
+        return [
+            {"tool": "search_drive", "args": {"query": "排期"}},
+            {"tool": "read_doc", "args": {"node": "n1"}},
+        ]
+
+    with patch.object(reply_bot, "run_tool_structured", fake_run):
+        obs = _run(reply_bot._run_plan(
+            plan, "cid", "张三", "oid", time.monotonic() + 30, "问题",
+            repair=fake_repair, max_replans=1))
+    return (f"calls={','.join(calls)} "
+            f"structured={sum(1 for o in obs if o.get('structured'))}")
+
+
+def _golden_intent_prompt_params() -> str:
+    """P1 黄金：意图 prompt 的工具参数说明必须由 TOOL_REGISTRY 派生且按白名单裁剪。"""
+    actions, _ = reply_bot._intent_static_head(
+        {"contacts", "search_chat", "search_calendar"})
+    ok = all(token in actions for token in
+             ("contacts(", "scope", "names", "search_chat(", "days",
+              "search_calendar("))
+    hidden = "send_dm(" not in actions
+    return f"ok={ok} hidden={hidden}"
+
+
 def _golden_turn_answer_accumulates() -> str:
     """P0 黄金：一轮多次 send_reply 必须全量留存取证，不能只留最后一句总结。"""
     async def fake_raw(*args, **kwargs):
@@ -6348,6 +6484,26 @@ def build_cases() -> list[Case]:
           _intent_warm_prefix, match="eq"),
         C("answer_eval_selftest", "P0 黄金：答案级判分器能抓跑题/漏答/编造且不误判",
           "ok=True problems=[]", _answer_eval_selftest, match="eq"),
+        C("task_eval_selftest", "P1 黄金：任务级判分器自检（动作/证据/计划/工具参数/门禁）",
+          "ok=True problems=[]", _task_eval_selftest, match="eq"),
+        C("task_eval_fixture_gate", "P1 黄金：任务标注集与合成参考记录通过全指标门禁",
+          "cases=50 pass_rate=1.0 gate=True forbidden=0.0",
+          _task_eval_fixture_gate, match="eq"),
+        C("task_spec_contract", "P1 黄金：TaskSpec 统一拆解契约去重/过滤编造/保留计划",
+          "intent=multi_task subs=2 tasks=['查产品经理', '写歌'] plan=1 "
+          "tool=contacts terminal=SUCCESS source=llm",
+          _golden_task_spec_contract, match="eq"),
+        C("plan_partial_isolation", "P1 黄金：计划单步非法局部隔离，依赖下游剪除",
+          "steps=['search_chat'] rejected=[2, 3] waves=1 rejected_steps=2",
+          _golden_plan_partial_isolation, match="eq"),
+        C("plan_failure_isolation", "P1 黄金：步骤失败只阻断下游，独立批次继续执行",
+          "executed=3 skipped=1 skipped_step=3 independent=True",
+          _golden_plan_failure_isolation, match="eq"),
+        C("plan_repair_multi", "P1 黄金：多步局部修复按序执行并保留结构化证据",
+          "calls=contacts,search_drive,read_doc structured=2",
+          _golden_plan_repair_multi, match="eq"),
+        C("intent_prompt_params", "P1 黄金：意图 prompt 工具参数由注册表派生并按白名单裁剪",
+          "ok=True hidden=True", _golden_intent_prompt_params, match="eq"),
         C("capture_match", "P0 黄金：真实答复按问题匹配用例并取最新",
           "ok=True ids=['a', 'b']", _capture_match_matrix, match="eq"),
         C("golden_multi_task_split", "P0 黄金：编号多问必须拆分，单问不得被拆",

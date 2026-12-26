@@ -283,6 +283,7 @@ from app.agent_core.planning.plan import (
     _is_self_dept_hint, artifact_from, from_intent as _plan_from_intent_spec,
     needs_self_resolution, to_dict as _plan_to_dict, waves_of as _plan_waves,
 )
+from app.agent_core.spec import TaskSpec
 from app.tools.chat_analytics_tools import (
     CORRECTION_RE as CHAT_CORRECTION_RE, QUESTION_RE as MENTION_QUESTION_RE,
     extract_correction_hint, render_outsider_ranking,
@@ -2196,10 +2197,11 @@ TOOL_REGISTRY = ToolRegistry({
     },
     "search_chat": {
         "desc": "群消息统一入口：不传 keyword 取最近 50 条；传 message_id 精确读单条消息及引用/回复链",
-        "params": {"keyword": {"required": False, "type": "str"},
-                   "days": {"required": False, "type": "int"},
-                   "message_id": {"required": False, "type": "str"},
-                   "limit": {"required": False, "type": "int"}},
+        "params": {"keyword": {"required": False, "type": "str", "desc": "按关键词筛消息"},
+                   "days": {"required": False, "type": "int", "desc": "最近 N 天"},
+                   "message_id": {"required": False, "type": "str",
+                                  "desc": "精确读单条消息及其引用/回复链"},
+                   "limit": {"required": False, "type": "int", "desc": "默认 50 条"}},
         "run": _tool_search_chat_any,
         # 输出依赖 question（是否问自己）与 intent_decision（是否走全量统计），
         # 不纳入 key 会让「今天谁发言最多」与「最近群里聊了什么」串答。
@@ -2219,17 +2221,23 @@ TOOL_REGISTRY = ToolRegistry({
                 "（member_kind=all|human|bot 只看真人或机器人子集，默认 all）；"
                 "scope=dept_tree 查部门层级树（dept 可选，include_members=1 含直属成员，depth 默认 3），"
                 "返回带负责人/人数的 JSON，可交给 render_diagram 画组织架构图",
-        "params": {"scope": {"required": False, "type": "str"},
-                   "name": {"required": False, "type": "str"},
-                   "names": {"required": False, "type": "list"},
-                   "dept": {"required": False, "type": "str"},
-                   "role": {"required": False, "type": "str"},
-                   "gender": {"required": False, "type": "str"},
-                   "member_kind": {"required": False, "type": "str"},
-                   "user_id": {"required": False, "type": "str"},
-                   "include_members": {"required": False, "type": "int"},
-                   "depth": {"required": False, "type": "int"},
-                   "limit": {"required": False, "type": "int"}},
+        "params": {"scope": {"required": False, "type": "str",
+                             "enum": ("search", "profile", "group", "dept_tree"),
+                             "desc": "查询范围，默认 search"},
+                   "name": {"required": False, "type": "str", "desc": "按姓名查人/查档案"},
+                   "names": {"required": False, "type": "list",
+                             "desc": "多个姓名或姓氏一次批量查（按词分组返回）"},
+                   "dept": {"required": False, "type": "str", "desc": "部门名/部门范围"},
+                   "role": {"required": False, "type": "str", "desc": "岗位/角色"},
+                   "gender": {"required": False, "type": "str", "desc": "性别筛选（男/女）"},
+                   "member_kind": {"required": False, "type": "str",
+                                   "enum": ("all", "human", "bot"),
+                                   "desc": "群成员子集，默认 all"},
+                   "user_id": {"required": False, "type": "str", "desc": "用户 ID（查档案）"},
+                   "include_members": {"required": False, "type": "int",
+                                       "desc": "dept_tree 时 1=含直属成员"},
+                   "depth": {"required": False, "type": "int", "desc": "dept_tree 层级，默认 3"},
+                   "limit": {"required": False, "type": "int", "desc": "返回条数上限，默认 8"}},
         "run": _tool_contacts,
         "cache": None,  # 含个人信息，不缓存（PRD §5.9）
         "requires_confirmation": False,
@@ -2240,9 +2248,11 @@ TOOL_REGISTRY = ToolRegistry({
         "desc": "查询日程；date=起始日（today/tomorrow/本周/YYYY-MM-DD），"
                 "days=天数（从 date 起算，1-14），"
                 "time=用户的时间说法（今天/明天/最近/本周/未来3天…）；不传=今天",
-        "params": {"date": {"required": False, "type": "str"},
-                   "days": {"required": False, "type": "int"},
-                   "time": {"required": False, "type": "str", "slot": "time"}},
+        "params": {"date": {"required": False, "type": "str",
+                             "desc": "起始日（today/tomorrow/本周/YYYY-MM-DD）"},
+                   "days": {"required": False, "type": "int", "desc": "从 date 起算天数 1-14"},
+                   "time": {"required": False, "type": "str", "slot": "time",
+                            "desc": "用户时间说法（今天/明天/最近/本周/未来3天…），不传=今天"}},
         "run": _tool_search_calendar,
         "cache": lambda a, c: (("cal", a.get("date", "today"), a.get("days", 1),
                                 a.get("time", "")), 300),
@@ -2403,7 +2413,9 @@ TOOL_REGISTRY = ToolRegistry({
     },
     "list_approvals": {
         "desc": "查审批（默认我的待办；可选 submitted/executed/cc，仅管理员）",
-        "params": {"scope": {"required": False, "type": "str"},
+        "params": {"scope": {"required": False, "type": "str",
+                             "enum": ("pending", "submitted", "executed", "cc"),
+                             "desc": "审批范围，默认我的待办"},
                    "keyword": {"required": False, "type": "str"},
                    "days": {"required": False, "type": "int"},
                    "limit": {"required": False, "type": "int"}},
@@ -2503,9 +2515,12 @@ TOOL_REGISTRY = ToolRegistry({
                 "kind=tree 树形图/组织架构图（data 为嵌套 JSON 或缩进大纲）、"
                 "kind=flow 流程图（步骤列表/每行一步）、kind=bar 柱状图（{标签:数值}）；"
                 "title 为图片标题。需要先查到的真实数据时先调对应查询工具再绘图",
-        "params": {"kind": {"required": False, "type": "str"},
-                   "title": {"required": False, "type": "str"},
-                   "data": {"required": True, "type": "str"}},
+        "params": {"kind": {"required": False, "type": "str",
+                            "enum": ("tree", "flow", "bar"),
+                            "desc": "图类型：tree=树/组织架构，flow=流程，bar=柱状"},
+                   "title": {"required": False, "type": "str", "desc": "图片标题"},
+                   "data": {"required": True, "type": "str",
+                            "desc": "结构化数据（嵌套 JSON/大纲/步骤/标签:数值）"}},
         "run": tool_render_diagram,
         "cache": None,
         "requires_confirmation": False,
@@ -4305,8 +4320,9 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
       没有对应 handler 才退到通用工具调用。
     - `resolve_self`：async (ctx, budget) -> 本人真实部门。自指只在执行前解析一次，
       不再散落到 role/profile/search_contact 各自处理。
-    - `repair`：async (step, observation, deadline) -> 修正后的单步；最多 `max_replans`
-      次（默认 1），对标 Claude/OpenAI tool_use 把工具报错回灌后定向改参数。
+    - `repair`：async (step, observation, deadline) -> 修正后的单步 dict 或步骤列表；
+      最多 `max_replans` 次（默认 1），对标 Claude/OpenAI tool_use 把工具报错回灌后
+      定向改参数（多步局部修复按序执行）。
     """
     if not plan or not plan.get("need_tools"):
         return []
@@ -4316,8 +4332,47 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
         print("[PLAN] 依赖存在环或悬空引用，整体放弃")
         return []
     observations: list[dict] = []
-    artifacts: list[dict] = []
+    # 产物按主计划步骤号归属（不是按成功顺序 append）：失败过的步骤不占位，
+    # `$N` 永远指向主计划第 N 步；修复产出的字段合并回被修复的原步骤号。
+    artifacts: dict[int, dict] = {}
+    failed_steps: set[int] = set()
     replans = 0
+    rejected = plan.get("rejected_steps") or []
+    traced_rejected: list[dict] = []
+    for rej in rejected if isinstance(rejected, list) else []:
+        if not isinstance(rej, dict):
+            continue
+        try:
+            ridx = int(rej.get("index"))
+        except (TypeError, ValueError):
+            continue
+        reason = str(rej.get("reason") or "计划校验未通过")
+        tool = str(rej.get("tool") or "")
+        failed_steps.add(ridx)
+        observations.append({
+            "step": ridx, "tool": tool, "args": {},
+            "purpose": "计划步骤校验未通过（未执行）",
+            "result": f"（该计划步骤未执行：{reason}；这一项数据尚未查证）",
+            "structured": None, "skipped": True, "skipped_reason": reason,
+            "rejected": True,
+        })
+        traced_rejected.append({"step": ridx, "tool": tool, "reason": reason})
+        journal_emit("plan.step_rejected", step=ridx, tool=tool, reason=reason)
+        print(f"[PLAN] 步骤{ridx} {tool} 计划校验未通过（{reason}），不执行")
+    if traced_rejected:
+        _trace_set("plan_rejected", traced_rejected)
+
+    def _record_skipped(step_no: int, st: dict, args: dict, reason: str) -> None:
+        failed_steps.add(step_no)
+        observations.append({
+            "step": step_no, "tool": st.get("tool"), "args": args,
+            "purpose": st.get("purpose", ""),
+            "result": f"（该步骤未执行：{reason}；这一项数据尚未查证）",
+            "structured": None,
+            "skipped": True,
+            "skipped_reason": reason,
+        })
+
     for batch in batches:
         if _remaining(deadline) <= 8:
             break
@@ -4327,10 +4382,24 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
         for st in batch:
             step_no = int(st.get("index") or len(observations) + 1)
             tool = st.get("tool")
+            raw_args = st.get("args") or {}
+            deps: set[int] = set()
+            for value in (st.get("depends_on") or []):
+                if isinstance(value, bool):
+                    continue
+                try:
+                    deps.add(int(value))
+                except (TypeError, ValueError):
+                    continue
+            blocked = sorted(deps & failed_steps)
+            if blocked:
+                print(f"[PLAN] 步骤{step_no} {tool} 依赖失败步骤 {blocked}，跳过")
+                _record_skipped(step_no, st, raw_args, f"依赖的步骤 {blocked} 失败")
+                continue
             if tool in WRITE_TOOLS:
                 print(f"[PLAN] 跳过写操作 {tool}：由 ReAct 确认后经写网关提交")
                 continue
-            args = _resolve_args(st.get("args") or {}, artifacts)
+            args = _resolve_args(raw_args, artifacts)
             # 先路由再规划：自指岗位查询走 role_members（内部解析本人部门 + 向上找），
             # 不把「我们部门」直接塞给 search_contact。
             if route_step is not None and needs_self_resolution(args):
@@ -4343,12 +4412,24 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
                     routed.setdefault("step", step_no)
                     routed.setdefault("args", args)
                     routed.setdefault("purpose", st.get("purpose", ""))
+                    routed.setdefault("tool", st.get("tool"))
                     observations.append(routed)
                     if routed.get("structured"):
-                        artifacts.append(artifact_from(
+                        artifacts[step_no] = artifact_from(
                             step_no, routed.get("result") or "",
-                            routed["structured"]).fields)
-                    print(f"[PLAN] 步骤{step_no} 路由到确定性 handler: {routed.get('tool')}")
+                            routed["structured"]).fields
+                        print(f"[PLAN] 步骤{step_no} 路由到确定性 handler: {routed.get('tool')}")
+                        continue
+                    # 路由命中却无结构化结果 = 该步骤失败：必须阻断依赖它的下游，
+                    # 不能静默 continue 让下游带着缺失的 $N 继续跑。
+                    info = classify_tool_failure(str(routed.get("result") or ""))
+                    routed["failure"] = info
+                    if "失败原因" not in str(routed.get("result") or ""):
+                        routed["result"] = (
+                            f"{routed.get('result') or ''}\n（失败原因：{info.get('reason')}；"
+                            f"处理建议：{info.get('suggestion')}）")
+                    failed_steps.add(step_no)
+                    print(f"[PLAN] 步骤{step_no} 确定性路由失败，阻断其下游")
                     continue
             if needs_self_resolution(args) and resolve_self is not None:
                 try:
@@ -4364,13 +4445,8 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
                 # 未执行步骤必须留痕，由回答阶段如实说明。
                 refs = _unresolved_refs(args)
                 print(f"[PLAN] 步骤{step_no} {tool} 缺前序结果 {refs}，标记为未执行")
-                observations.append({
-                    "step": step_no, "tool": tool, "args": args,
-                    "purpose": st.get("purpose", ""),
-                    "result": ("（该步骤未执行：上一步结果里没有可引用的 "
-                               + "、".join(refs) + "；这一项数据尚未查证）"),
-                    "structured": None,
-                })
+                _record_skipped(step_no, st, args,
+                                "上一步结果里没有可引用的 " + "、".join(refs))
                 continue
             prepared.append((step_no, st, tool, args))
         if not prepared:
@@ -4383,7 +4459,6 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
                 timeout=max(5.0, min(float(TOOL_TIMEOUT), _remaining(deadline))))
 
         results = await asyncio.gather(*(_run_one(p) for p in prepared))
-        failures = 0
         for (step_no, st, tool, args), (obs, struct) in zip(prepared, results, strict=True):
             record = {"step": step_no, "tool": tool, "args": args,
                       "purpose": st.get("purpose", ""), "result": obs,
@@ -4396,12 +4471,13 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
             observations.append(record)
             print(f"[PLAN] 执行 {step_no}/{len(steps)} {tool} -> {str(obs)[:80]}")
             if struct:
-                artifacts.append(artifact_from(step_no, obs, struct).fields)
+                artifacts[step_no] = artifact_from(step_no, obs, struct).fields
                 continue
-            failures += 1
-            obs_try, struct_try = obs, struct
-            # 多轮重规划：每轮把失败结果回灌给 repair，按 max_replans 硬限次
-            while struct_try is None and repair is not None and replans < max_replans:
+            step_succeeded = False
+            repair_fields: dict = {}
+            # 多轮重规划：每轮把失败结果回灌给 repair，按 max_replans 硬限次；
+            # repair 可返回单步 dict 或步骤列表（多步局部修复按序执行）。
+            while not step_succeeded and repair is not None and replans < max_replans:
                 replans += 1
                 print(f"[PLAN] 工具失败回灌重规划 {replans}/{max_replans}")
                 try:
@@ -4409,33 +4485,93 @@ async def _run_plan(plan: dict | None, chat_id: str, sender: str, sender_id: str
                 except Exception as e:
                     print(f"[PLAN] 修复调用异常: {type(e).__name__}: {e}")
                     break
-                if not isinstance(fixed, dict):
+                if isinstance(fixed, dict):
+                    repair_steps = [fixed]
+                elif isinstance(fixed, list):
+                    repair_steps = [x for x in fixed if isinstance(x, dict)]
+                else:
+                    repair_steps = []
+                if not repair_steps:
                     break
-                fixed_tool = str(fixed.get("tool") or tool).strip()
-                if fixed_tool in WRITE_TOOLS or fixed_tool not in TOOL_REGISTRY:
-                    print(f"[PLAN] 修复步骤被拒（非只读/未注册）: {fixed_tool}")
+                all_repair_ok = True
+                last_failed_obs = ""
+                for rep_index, item in enumerate(repair_steps):
+                    fixed_tool = str(item.get("tool") or tool).strip()
+                    if fixed_tool in WRITE_TOOLS or fixed_tool not in TOOL_REGISTRY:
+                        print(f"[PLAN] 修复步骤被拒（非只读/未注册）: {fixed_tool}")
+                        last_failed_obs = f"修复步骤被拒（非只读/未注册）: {fixed_tool}"
+                        all_repair_ok = False
+                        break
+                    fixed_args = _resolve_args(item.get("args") or {}, artifacts)
+                    if needs_self_resolution(fixed_args) and resolve_self is not None:
+                        real = await resolve_self(ctx, max(1.0, _remaining(deadline)))
+                        if real:
+                            fixed_args = {k: (real if _is_self_dept_hint(v) else v)
+                                          for k, v in fixed_args.items()}
+                    if _has_unresolved(fixed_args):
+                        last_failed_obs = "修复步骤参数仍引用未解析的前序结果"
+                        all_repair_ok = False
+                        break
+                    obs_try, struct_try = await run_tool_structured(
+                        fixed_tool, fixed_args, ctx,
+                        timeout=max(5.0, min(float(TOOL_TIMEOUT), _remaining(deadline))))
+                    if not struct_try:
+                        last_failed_obs = str(obs_try or "")
+                        all_repair_ok = False
+                    if rep_index == 0:
+                        record.update({"tool": fixed_tool, "args": fixed_args,
+                                       "result": obs_try, "structured": struct_try,
+                                       "purpose": f"{st.get('purpose', '')}（修复重试）",
+                                       "replans": replans})
+                        if struct_try:
+                            record.pop("failure", None)
+                        else:
+                            info = classify_tool_failure(obs_try)
+                            record["failure"] = info
+                            record["result"] = (
+                                f"{obs_try}\n（失败原因：{info.get('reason')}；"
+                                f"处理建议：{info.get('suggestion')}）")
+                    else:
+                        rep_obs = {
+                            "step": step_no, "tool": fixed_tool, "args": fixed_args,
+                            "purpose": f"{st.get('purpose', '')}（修复续步）",
+                            "result": obs_try, "structured": struct_try,
+                            "repaired": True, "replans": replans,
+                        }
+                        if not struct_try:
+                            info = classify_tool_failure(obs_try)
+                            rep_obs["failure"] = info
+                            rep_obs["result"] = (
+                                f"{obs_try}\n（失败原因：{info.get('reason')}；"
+                                f"处理建议：{info.get('suggestion')}）")
+                        observations.append(rep_obs)
+                    if not struct_try:
+                        # 多步修复任一步失败：整个原步骤视为失败（不得保留 rep0
+                        # 的 structured 让下游误以为成功）。
+                        break
+                    repair_fields.update(
+                        artifact_from(step_no, obs_try, struct_try).fields)
+                if all_repair_ok:
+                    step_succeeded = True
+                    record.pop("failure", None)
+                    if repair_fields:
+                        artifacts[step_no] = repair_fields
                     break
-                fixed_args = _resolve_args(fixed.get("args") or {}, artifacts)
-                if needs_self_resolution(fixed_args) and resolve_self is not None:
-                    real = await resolve_self(ctx, max(1.0, _remaining(deadline)))
-                    if real:
-                        fixed_args = {k: (real if _is_self_dept_hint(v) else v)
-                                      for k, v in fixed_args.items()}
-                if _has_unresolved(fixed_args):
-                    break
-                obs_try, struct_try = await run_tool_structured(
-                    fixed_tool, fixed_args, ctx,
-                    timeout=max(5.0, min(float(TOOL_TIMEOUT), _remaining(deadline))))
-                record.update({"tool": fixed_tool, "args": fixed_args,
-                               "result": obs_try, "structured": struct_try,
-                               "purpose": f"{st.get('purpose', '')}（修复重试）",
-                               "replans": replans})
-                if struct_try:
-                    artifacts.append(artifact_from(step_no, obs_try, struct_try).fields)
-                    failures -= 1
-        if failures:
-            print("[PLAN] 步骤失败且未修复成功，停止后续批次")
-            break
+                # 修复尝试失败：清掉主步骤的结构化成功标记并记录原因
+                record["structured"] = None
+                if not record.get("failure"):
+                    record["failure"] = classify_tool_failure(last_failed_obs)
+                if "失败原因" not in str(record.get("result") or ""):
+                    info = record["failure"]
+                    record["result"] = (
+                        f"{record.get('result') or ''}\n（修复未成功：{info.get('reason')}；"
+                        f"处理建议：{info.get('suggestion')}）")
+            if not step_succeeded:
+                if record.get("structured"):
+                    # 理论上不会走到；防守：任何未确认成功的步骤都不能带结构化标记
+                    record["structured"] = None
+                failed_steps.add(step_no)
+                print(f"[PLAN] 步骤{step_no} {tool} 失败，仅阻断其下游步骤")
     return observations
 
 
@@ -4444,7 +4580,7 @@ def _plan_from_intent(intent_decision: dict | None,
     """把意图阶段自主计划交给统一归一化层。
 
     工具名、写操作、白名单、参数契约、依赖环都在 `app.agent_core.planning.plan` 一处裁决；
-    任一步非法就整体放弃，交回规划器，不让坏参数进入执行阶段。
+    单步非法只局部隔离（剪除依赖它的下游），仍有合法步骤就继续执行。
     """
     def validator(tool: str, args: dict):
         return ToolRegistry(TOOL_REGISTRY).validate_params(tool, args)
@@ -4573,7 +4709,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
                                "fields": {"answer": answer}},
                 "routed": tag or "ROLE"}
 
-    async def _repair_step(step: dict, record: dict, dl: float) -> dict | None:
+    async def _repair_step(step: dict, record: dict,
+                           dl: float) -> dict | list[dict] | None:
         """工具报错回灌：让规划器只改失败的那一步，整轮最多一次（由 _run_plan 保证）。"""
         brief = str(record.get("result") or "")[:200]
         hint = (f"上一步 {step.get('tool')}({step.get('args')}) 失败：{brief}。"
@@ -4587,12 +4724,14 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
         except Exception as e:
             print(f"[PLAN] 修复规划异常: {type(e).__name__}: {e}")
             return None
-        steps = (fixed or {}).get("steps") or []
+        steps = [s for s in ((fixed or {}).get("steps") or [])
+                 if isinstance(s, dict) and s.get("tool")]
         if not steps:
             return None
-        first = steps[0]
-        return {"tool": first.get("tool"), "args": first.get("args") or {},
-                "purpose": str(first.get("purpose") or "")[:80]}
+        repaired = [{"tool": s.get("tool"), "args": s.get("args") or {},
+                     "purpose": str(s.get("purpose") or "")[:80]}
+                    for s in steps]
+        return repaired[0] if len(repaired) == 1 else repaired
 
     observations = await _run_plan(
         plan, chat_id, sender, sender_id, deadline, question,
@@ -5145,11 +5284,15 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
     """Plan-and-Solve：把多条独立问题拆开，按顺序逐个求解后汇总。"""
     if not isinstance(intent, dict) or intent.get("intent") != "multi_task":
         return False
-    slots = intent.get("slots") if isinstance(intent.get("slots"), dict) else {}
-    raw = slots.get("subtasks")
-    if not isinstance(raw, list):
-        return False
-    tasks = [str(t).strip()[:240] for t in raw if isinstance(t, str) and t.strip()][:6]
+    spec = intent.get("task_spec") if isinstance(intent.get("task_spec"), dict) else None
+    raw = spec.get("subtasks") if spec is not None else None
+    tasks = ([str(t).strip()[:240] for t in raw
+              if isinstance(t, str) and t.strip()][:6]
+             if isinstance(raw, list) else [])
+    if len(tasks) < 2:
+        # task_spec 可能来自升级前的旧快照（空 subtasks）；统一回落到
+        # TaskSpec.from_decision(intent)，它读的是回写后的 slots.subtasks。
+        tasks = TaskSpec.from_decision(intent, question).subtasks[:6]
     if len(tasks) < 2:
         return False
     # I1 单出口：子问题只收集结果，全部处理完后拼成一条统一发送，
@@ -5267,10 +5410,41 @@ def _intent_static_head(tools: set[str] | None = None) -> tuple[str, str]:
     2) 保证静态内容永远排在动态内容（原文/上下文/示例）之前——顺序错了命中率就废。
     tools 传入时只暴露该领域工具（降本），不传仍给全量以保持预热前缀一致。
     """
-    names = sorted(tools if tools is not None else TOOL_REGISTRY)
+    # 不传 tools 时使用管理员只读目录（最大真实请求目录）：预热前缀必须与真实请求
+    # 前缀逐字一致，且写操作永远不进入任何工具目录。
+    catalog = (tools if tools is not None
+               else _open_semantics_tools(True) & set(TOOL_REGISTRY))
+    names = sorted(catalog)
+    tool_lines: list[str] = []
+    for name in names:
+        spec = TOOL_REGISTRY.get(name) or {}
+        params = spec.get("params") if isinstance(spec, dict) else {}
+        parts: list[str] = []
+        for key, rule in (params or {}).items():
+            if isinstance(rule, dict):
+                typ = str(rule.get("type") or "").strip()
+                opt = "?" if not rule.get("required") else ""
+                piece = f"{key}{opt}: {typ}" if typ else f"{key}{opt}"
+                aliases = [str(a) for a in (rule.get("aliases") or []) if str(a)]
+                if aliases:
+                    piece += f"[别名:{'/'.join(aliases)}]"
+                if rule.get("slot"):
+                    piece += f"[槽位:{rule['slot']}]"
+                enum_vals = [str(v) for v in (rule.get("enum") or []) if str(v)]
+                if enum_vals:
+                    piece += "{" + "|".join(enum_vals) + "}"
+                pdesc = " ".join(str(rule.get("desc") or "").split())
+                if pdesc:
+                    piece += f"={pdesc}"
+                parts.append(piece)
+            else:
+                parts.append(str(key))
+        sig = f"{name}({', '.join(parts)})" if parts else f"{name}()"
+        desc = " ".join(str((spec or {}).get("desc") or "").split())
+        tool_lines.append(f"- {sig}：{desc}" if desc else f"- {sig}")
     actions_text = (INTENT_ACTION_PRIMITIVES
                     + "\n可用工具（probe_data / commit 时写进 plan[].input.tool）：\n"
-                    + "、".join(names))
+                    + "\n".join(tool_lines))
     constraints_text = (
         "- 写操作（发消息、创建、删除、触发构建）必须先确认对象再 commit\n"
         "- 不得编造 current_input 中不存在的实体")
@@ -5329,8 +5503,10 @@ async def classify_intent_llm(question: str, sender: str = "", sender_id: str = 
         actions_text, constraints_text = (("", "") if COMPACT_INTENT_PROMPT
                                           else _intent_static_head(prior_tools))
         # 用户身份是动态信息，放在静态段之后，避免污染供应商前缀缓存。
-        constraints_text = (f"- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）\n"
-                            + constraints_text)
+        # 动态身份行追加在静态约束之后：预热请求没有这条动态行，若插在前面
+        # 会让供应商缓存前缀在 `# constraints` 处断开（静态段必须逐字一致）。
+        constraints_text = (constraints_text
+                            + f"\n- 当前用户：{sender or '未知'}（sender_id={sender_id or '未知'}）")
         # 动态注入相似标注示例：用「问法 → intent」帮模型覆盖长尾说法，
         # 而不是继续往规则层堆正则（借鉴 semantic-router 的 utterance 思路）。
         exemplar_text = "" if COMPACT_INTENT_PROMPT else format_exemplars(ask, k=6)

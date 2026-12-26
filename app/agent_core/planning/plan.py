@@ -8,7 +8,8 @@
 
 本模块把计划本身当成一等公民：
 - `from_intent`：把模型给的单步列表归一化成带依赖、子目标、指代标记的计划；
-  参数先用工具注册表校验，非法计划整体放弃（交回规划器），不让坏参数进入执行。
+  参数先用工具注册表校验，单步非法只局部隔离（记录 rejected 并剪除依赖它的下游），
+  仍有合法步骤就继续执行；全部非法/有环才整体放弃交回规划器。
 - `waves_of`：按 `depends_on` / `$N` 引用拓扑分批，独立步骤同批并行。
 - `needs_self_resolution` / `is_self_dept_hint`：唯一一处定义「我们部门」这类
   自指；执行前由 reply_bot 的统一解析器替换为本人真实部门。
@@ -100,6 +101,7 @@ class Plan:
     goal: str
     steps: tuple[PlanStep, ...]
     need_tools: bool = True
+    rejected: tuple[dict, ...] = ()
 
     def waves(self) -> list[list[PlanStep]]:
         """按依赖分批：同批步骤互不依赖，可安全并行。存在环则返回空。"""
@@ -109,16 +111,21 @@ class Plan:
 Validator = Callable[[str, dict], tuple[bool, str, dict]]
 
 
-def _step_tool(raw: dict) -> str:
-    """兼容模型的旧格式 input.tool 与新格式 tool。"""
+def step_tool(raw: dict) -> str:
+    """兼容模型的旧格式 input.tool 与新格式 tool（唯一解析口径）。"""
     inp = raw.get("input") if isinstance(raw.get("input"), dict) else {}
     return str(raw.get("tool") or inp.get("tool") or "").strip()
 
 
-def _step_args(raw: dict) -> dict:
+def step_args(raw: dict) -> dict:
     inp = raw.get("input") if isinstance(raw.get("input"), dict) else {}
     base = inp if "tool" in inp else (raw.get("args") if isinstance(raw.get("args"), dict) else {})
     return {k: v for k, v in base.items() if k != "tool"}
+
+
+# 兼容旧内部名（同实现，避免调用方分叉）。
+_step_tool = step_tool
+_step_args = step_args
 
 
 def _normalize_deps(raw: dict, args: dict) -> tuple[int, ...]:
@@ -143,36 +150,89 @@ def from_intent(
     is_registered: Callable[[str], bool] | None = None,
     write_tools: set[str] | None = None,
 ) -> Plan | None:
-    """把意图阶段的 plan 转成受控计划；任一步非法就整体放弃。"""
+    """把意图阶段的 plan 转成受控计划；单步非法局部隔离，不整体放弃。"""
     if not isinstance(decision, dict):
         return None
     raw_steps = decision.get("plan") or []
     if not isinstance(raw_steps, list) or not raw_steps:
         return None
     subs = decision.get("sub_questions") or []
-    out: list[PlanStep] = []
+    rejected: dict[int, dict] = {}
+    candidates: list[tuple[int, dict, str, dict, str, tuple[int, ...]]] = []
+    all_indices = set(range(1, len(raw_steps) + 1))
+    seen_steps: set[tuple[str, str]] = set()
+
+    def _reject(index: int, tool: str, reason: str) -> None:
+        rejected[index] = {
+            "index": index,
+            "tool": tool,
+            "reason": str(reason or "")[:160],
+        }
+
     for index, raw in enumerate(raw_steps, 1):
         if not isinstance(raw, dict):
-            return None
+            _reject(index, "", "not_object")
+            continue
         tool = _step_tool(raw)
         if not tool:
-            return None
+            _reject(index, tool, "missing_tool")
+            continue
         if is_registered is not None and not is_registered(tool):
-            return None
+            _reject(index, tool, "unregistered_tool")
+            continue
         if write_tools is not None and tool in write_tools:
-            return None
+            _reject(index, tool, "write_tool")
+            continue
         if allowed_tools is not None and tool not in allowed_tools:
-            return None
+            _reject(index, tool, "not_allowed")
+            continue
         args = _step_args(raw)
+        # 同一工具 + 完全相同的参数只执行一次：重复步骤保留首个原始序号，
+        # 后续重复标为 rejected，避免下游把重复结果当成不同证据。
+        try:
+            import json as _json
+            _dedupe_key = (tool, _json.dumps(args, ensure_ascii=False,
+                                             sort_keys=True, default=str))
+        except (TypeError, ValueError):
+            _dedupe_key = (tool, str(args))
+        if _dedupe_key in seen_steps:
+            _reject(index, tool, "duplicate_step")
+            continue
+        seen_steps.add(_dedupe_key)
         # 含 $N 的参数要等前序结果出来才能校验，留到执行阶段
         if validator is not None and not _REF_RE.search(str(args)):
-            ok, _msg, normalized = validator(tool, args)
+            ok, msg, normalized = validator(tool, args)
             if not ok:
-                return None
+                _reject(index, tool, f"invalid_args: {msg}")
+                continue
             args = normalized
         sub_id = str(raw.get("sub_id") or "").strip()
         if not sub_id and 1 <= index <= len(subs) and isinstance(subs[index - 1], dict):
             sub_id = str(subs[index - 1].get("text") or "")[:80]
+        deps = _normalize_deps(raw, args)
+        unknown_deps = [d for d in deps if d not in all_indices]
+        if unknown_deps:
+            _reject(index, tool, f"unknown_dependency: {unknown_deps}")
+            continue
+        candidates.append((index, raw, tool, args, sub_id, deps))
+
+    # 依赖被拒步骤的下游一并剪除（避免悬空依赖）；独立步骤保留。
+    kept = candidates
+    changed = True
+    while changed:
+        changed = False
+        remaining = []
+        for index, raw, tool, args, sub_id, deps in kept:
+            bad = [d for d in deps if d in rejected]
+            if bad:
+                _reject(index, tool, f"dependency_rejected: {bad}")
+                changed = True
+                continue
+            remaining.append((index, raw, tool, args, sub_id, deps))
+        kept = remaining
+
+    out: list[PlanStep] = []
+    for index, raw, tool, args, sub_id, deps in kept:
         out.append(PlanStep(
             index=index,
             tool=tool,
@@ -180,11 +240,17 @@ def from_intent(
             purpose=str(raw.get("purpose") or "")[:80],
             sub_id=sub_id,
             expect=str(raw.get("expect") or "")[:80],
-            depends_on=_normalize_deps(raw, args),
+            depends_on=deps,
             resolve_self=needs_self_resolution(args),
         ))
-    plan = Plan(goal=str(decision.get("goal") or "")[:120], steps=tuple(out))
-    if not plan.waves():  # 有环或悬空依赖，宁可交回规划器
+    if not out:
+        return None
+    plan = Plan(
+        goal=str(decision.get("goal") or "")[:120],
+        steps=tuple(out),
+        rejected=tuple(rejected[i] for i in sorted(rejected)),
+    )
+    if not plan.waves():  # 有环，宁可交回规划器
         return None
     return plan
 
@@ -207,6 +273,7 @@ def to_dict(plan: Plan | None) -> dict | None:
         "need_tools": bool(plan.need_tools),
         "goal": plan.goal,
         "steps": [step_to_dict(s) for s in plan.steps],
+        "rejected_steps": [dict(r) for r in plan.rejected],
     }
 
 

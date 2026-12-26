@@ -438,16 +438,22 @@ def _extract_artifacts(text: str, structured: dict | None = None) -> dict:
 _REF_RE = re.compile(r"\$(\d+)(?:\[(\d+)\])?(?:\.(\w+))?")
 
 
-def _resolve_value(v, artifacts: list[dict]):
+def _resolve_value(v, artifacts: dict[int, dict] | list[dict]):
     if not isinstance(v, str):
         return v
     m = _REF_RE.fullmatch(v.strip())
     if not m:
         return v
-    idx = int(m.group(1)) - 1
-    if idx < 0 or idx >= len(artifacts):
-        return v
-    art = artifacts[idx]
+    step = int(m.group(1))
+    if isinstance(artifacts, dict):
+        art = artifacts.get(step)
+        if art is None:
+            return v
+    else:
+        idx = step - 1
+        if idx < 0 or idx >= len(artifacts):
+            return v
+        art = artifacts[idx]
     arr_idx, key = m.group(2), m.group(3)
     if arr_idx is not None:
         rows = art if isinstance(art, list) else art.get("items") or art.get("rows") or []
@@ -465,7 +471,7 @@ def _resolve_value(v, artifacts: list[dict]):
     return v
 
 
-def _resolve_args(obj, artifacts: list[dict]):
+def _resolve_args(obj, artifacts: dict[int, dict] | list[dict]):
     if isinstance(obj, dict):
         return {k: _resolve_args(v, artifacts) for k, v in obj.items()}
     if isinstance(obj, list):

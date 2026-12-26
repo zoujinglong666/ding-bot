@@ -159,7 +159,12 @@ class TestPromptTrimProperties(unittest.TestCase):
                 is_admin_user=admin))
         marker = "可用工具（probe_data / commit 时写进 plan[].input.tool）：\n"
         section = seen["user"].split(marker, 1)[1].split("\n\n# constraints", 1)[0]
-        listed = set(section.strip().split("、"))
+        # 工具行格式：`- name(param?, ...)：说明`（参数说明从 TOOL_REGISTRY 派生）
+        listed = {
+            line.strip()[2:].split("(", 1)[0].strip()
+            for line in section.splitlines()
+            if line.strip().startswith("- ")
+        }
         expect = rb._intent_prompt_tools(None, question, is_admin_user=admin)
         self.assertEqual(listed, expect)
         self.assertEqual(

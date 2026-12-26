@@ -1,0 +1,4 @@
+{"id": "redpacket_hijack_20261208", "answer": "本群今天（2026-12-08）没有检测到红包消息。说明：我是按群消息记录逐条核对的。", "source": "真实事故 trace t355a2b0a"}
+{"id": "role_half_answer_20261208", "answer": "「数据信息中心」有 4 位产品经理：\n- Burce（黄尚勇）\n- Flora（付家华）", "source": "真实事故 trace t0e7ee4df"}
+{"id": "speaker_stats_basic", "answer": "今天发言最多的是陈潘，共 42 条消息。", "source": "回归样本"}
+{"id": "unknown_person_abstain", "answer": "组织里没查到张三丰这个人。", "source": "弃权回归样本"}

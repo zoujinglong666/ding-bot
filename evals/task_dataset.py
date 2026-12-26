@@ -6,8 +6,10 @@
     python -X utf8 evals/task_dataset.py --split holdout
     python -X utf8 evals/task_dataset.py --split dev --json
 
-注意：当前数据集是脱敏结构模板（metadata.real=false），
-不能用于灰度验收结论；替换为生产脱敏日志后把 real 置 true。
+数据集由真实事故/回归来源（evals/answer_cases.json、docs/PITFALLS.md，逐条可解析引用）
+与显式标注 `synthetic:<category>` 的合成改写场景组成；metadata.real=true 表示经过真实来源
+核对与脱敏，不表示每条都是未改写的线上原话。每条用例带 source 与 notes，校验层会拒绝
+自引用、不存在的引用 id/坑号、坏形状与未脱敏个人信息。
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ EXPECTED_PER_CATEGORY = 10
 EXPECTED_PER_SPLIT = {"dev": 8, "holdout": 2}
 
 STRING_FIELDS = ("id", "category", "split", "q", "correct_object",
-                 "completion_condition", "expected_terminal")
+                 "completion_condition", "expected_terminal", "source", "notes")
 LIST_FIELDS = ("turns", "required_actions", "forbidden_actions", "evidence_required")
 
 ACTION_VOCAB = frozenset({
@@ -62,6 +64,33 @@ _PII_PATTERNS = (
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"),
     re.compile(r"\d{17}[\dXx]"),
 )
+
+_ANSWER_CASES_PATH = Path(__file__).resolve().with_name("answer_cases.json")
+_PITFALLS_PATH = ROOT / "docs" / "PITFALLS.md"
+_REF_CACHE: dict[str, set] = {}
+
+
+def _load_reference_ids() -> tuple[set[str], set[int]]:
+    """可解析的真实来源登记表（answer_cases id 与 PITFALLS 坑号）。"""
+    if "answer" not in _REF_CACHE or "pitfalls" not in _REF_CACHE:
+        answer_ids: set[str] = set()
+        try:
+            raw = json.loads(_ANSWER_CASES_PATH.read_text(encoding="utf-8"))
+            for item in raw.get("cases") or []:
+                cid = str((item or {}).get("id") or "").strip()
+                if cid:
+                    answer_ids.add(cid)
+        except (OSError, ValueError):
+            answer_ids = set()
+        pit_ids: set[int] = set()
+        try:
+            text = _PITFALLS_PATH.read_text(encoding="utf-8")
+            pit_ids = {int(n) for n in re.findall(r"^## 坑\s*(\d+)", text, re.M)}
+        except OSError:
+            pit_ids = set()
+        _REF_CACHE["answer"] = answer_ids
+        _REF_CACHE["pitfalls"] = pit_ids
+    return _REF_CACHE["answer"], _REF_CACHE["pitfalls"]
 
 
 def load_raw(path: Path = DATASET_PATH) -> dict:
@@ -93,6 +122,8 @@ def validate_dataset(data: dict) -> tuple[list[str], list[str]]:
         metadata = {}
     if metadata.get("real") is not True:
         warnings.append("当前为非真实脱敏案例（metadata.real!=true），禁止用于灰度验收结论")
+    if not str(metadata.get("source") or "").strip():
+        problems.append("metadata.source 为空：真实数据集必须标注来源")
     if not str(metadata.get("note") or "").strip():
         warnings.append("metadata.note 为空：应说明数据来源与替换要求")
 
@@ -164,10 +195,61 @@ def validate_dataset(data: dict) -> tuple[list[str], list[str]]:
         if terminal and terminal not in TERMINALS:
             problems.append(f"{label} 未知识别终态={terminal}")
 
+        sub_questions = case.get("sub_questions")
+        if (not isinstance(sub_questions, list) or not sub_questions
+                or not all(isinstance(s, str) and s.strip() for s in sub_questions)):
+            problems.append(f"{label} sub_questions 必须是非空字符串数组")
+            sub_questions = []
+        plan = case.get("plan")
+        if not isinstance(plan, list):
+            problems.append(f"{label} plan 必须是数组")
+            plan = []
+        else:
+            for p_i, step in enumerate(plan, 1):
+                if not isinstance(step, dict):
+                    problems.append(f"{label} plan[{p_i}] 必须是对象")
+                    continue
+                if not isinstance(step.get("tool"), str) or not step["tool"].strip():
+                    problems.append(f"{label} plan[{p_i}] 缺少 tool 字符串")
+                if "args" in step and not isinstance(step["args"], dict):
+                    problems.append(f"{label} plan[{p_i}].args 必须是对象")
+                if "input" in step and not isinstance(step["input"], dict):
+                    problems.append(f"{label} plan[{p_i}].input 必须是对象")
+        required_plan = case.get("required_plan_steps")
+        if isinstance(required_plan, bool) or not isinstance(required_plan, int):
+            problems.append(f"{label} required_plan_steps 必须是整数")
+        elif required_plan < 0 or required_plan > len(plan):
+            problems.append(
+                f"{label} required_plan_steps={required_plan} 超出 plan 步数 {len(plan)}")
+
+        source = str(case.get("source") or "")
+        if "evals/task_cases.json" in source or "task_cases.json#" in source:
+            problems.append(f"{label} source 自引用任务集文件：{source}")
+        answer_ids, pit_ids = _load_reference_ids()
+        origin_found = False
+        if "synthetic:" in source:
+            origin_found = True
+            for cat in re.findall(r"synthetic:([A-Za-z_]+)", source):
+                if cat not in CATEGORIES:
+                    problems.append(f"{label} source 中 synthetic 类别未知：{cat}")
+        for aid in re.findall(r"answer_cases\.json#([A-Za-z0-9_]+)", source):
+            origin_found = True
+            if aid not in answer_ids:
+                problems.append(f"{label} source 引用了不存在的答案用例：{aid}")
+        for num in re.findall(r"坑\s*(\d+)", source):
+            origin_found = True
+            if int(num) not in pit_ids:
+                problems.append(f"{label} source 引用了不存在的坑号：{num}")
+        if source and not origin_found:
+            problems.append(f"{label} source 无法解析为真实来源或合成标注：{source}")
+
         blob = " ".join(
             [question, str(case.get("correct_object") or ""),
              str(case.get("completion_condition") or ""),
-             " ".join(str(n) for n in (case.get("notes") or ""))])
+             " ".join(str(n) for n in (case.get("notes") or "")),
+             " ".join(str(t) for t in (turns if isinstance(turns, list) else [])),
+             " ".join(str(q) for q in sub_questions),
+             source])
         for pattern in _PII_PATTERNS:
             if pattern.search(blob):
                 problems.append(f"{label} 疑似含未脱敏个人信息")
@@ -175,6 +257,22 @@ def validate_dataset(data: dict) -> tuple[list[str], list[str]]:
         if category and split:
             key = (category, split)
             counts[key] = counts.get(key, 0) + 1
+
+    synth_marked = sum(
+        1 for c in cases if isinstance(c, dict)
+        and "synthetic:" in str(c.get("source") or ""))
+    if "synthetic_marked_cases" in metadata:
+        declared = metadata.get("synthetic_marked_cases")
+        if isinstance(declared, bool) or not isinstance(declared, int) \
+                or declared != synth_marked:
+            problems.append(
+                f"metadata.synthetic_marked_cases={declared!r} 与逐条 source 标注数 {synth_marked} 不一致")
+    if "verbatim_cases" in metadata:
+        declared = metadata.get("verbatim_cases")
+        if isinstance(declared, bool) or not isinstance(declared, int) \
+                or declared != len(cases) - synth_marked:
+            problems.append(
+                f"metadata.verbatim_cases={declared!r} 与逐条 source 标注数 {len(cases) - synth_marked} 不一致")
 
     for category in CATEGORIES:
         total = sum(counts.get((category, s), 0) for s in EXPECTED_PER_SPLIT)

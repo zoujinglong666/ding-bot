@@ -5,10 +5,14 @@
     python -X utf8 evals/run_answer_evals.py selftest
     python -X utf8 evals/run_answer_evals.py score --answers evals/fixtures/answers_20261208.jsonl
     python -X utf8 evals/run_answer_evals.py score --answers out.jsonl --out evals/baseline_report.json
+    python -X utf8 evals/run_answer_evals.py task-selftest
+    python -X utf8 evals/run_answer_evals.py task-score --records evals/fixtures/task_records_synthetic.jsonl
 
 说明：
 - `selftest` 只验证判分器本身（无网络），作为 CI 门禁；
 - `score` 对给定答复批量判分并输出五个指标；答案文件每行 {"id": ..., "answer": ...}；
+- `task-selftest` / `task-score` 是任务级评测（动作/证据/拆解/计划/工具参数/恢复/延迟/token 全指标门禁），
+  记录文件每行一条任务执行记录，报告写入 gate 字段；
 - 采集真实答复的入口在 compose 单出口落地后接入（reply_bot 加 EVAL_DRY_RUN=1 直接产出 answers.jsonl），
   现阶段用 fixtures 里的真实事故答复建立基线。
 """
@@ -23,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from evals.answer_eval import (  # noqa: E402
     evaluate, format_report, load_answers, load_cases, normalize, selftest)
+from evals import task_eval  # noqa: E402
 
 DB_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "agent_logs.sqlite")
@@ -111,6 +116,28 @@ def _cmd_score(args: argparse.Namespace) -> int:
     return 0 if gate == 0 else 2
 
 
+def _cmd_task_selftest(_: argparse.Namespace) -> int:
+    result = task_eval.selftest()
+    print(result)
+    return 0 if "ok=True" in result else 1
+
+
+def _cmd_task_score(args: argparse.Namespace) -> int:
+    cases = task_eval.load_cases(args.cases)
+    records = task_eval.load_records(args.records)
+    report = task_eval.evaluate(cases, records)
+    gate = task_eval.gate_report(report)
+    report["gate"] = gate
+    title = f"任务级评测 · {os.path.basename(args.records)}"
+    print(task_eval.format_report(report, title))
+    print(f"\n[GATE] ok={gate['ok']} violations={gate['violations']}")
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, ensure_ascii=False, indent=2)
+        print(f"[OUT] {args.out}")
+    return 0 if gate["ok"] else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="答案级评测（第 0 步）")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -129,6 +156,15 @@ def main(argv: list[str] | None = None) -> int:
     p_cap.add_argument("--since", default=None, help="只取该时间之后的记录，如 2026-12-08")
     p_cap.add_argument("--cases", default=None)
     p_cap.set_defaults(func=_cmd_capture)
+
+    p_ts = sub.add_parser("task-selftest", help="验证任务级判分器本身")
+    p_ts.set_defaults(func=_cmd_task_selftest)
+
+    p_tscore = sub.add_parser("task-score", help="对任务执行记录批量判分并过全指标门禁")
+    p_tscore.add_argument("--records", required=True, help="任务记录 JSONL 路径")
+    p_tscore.add_argument("--cases", default=None, help="任务用例文件（默认 evals/task_cases.json）")
+    p_tscore.add_argument("--out", default=None, help="报告输出路径")
+    p_tscore.set_defaults(func=_cmd_task_score)
 
     args = parser.parse_args(argv)
     return args.func(args)

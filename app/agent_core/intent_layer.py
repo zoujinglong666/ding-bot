@@ -12,6 +12,7 @@ from app.agent_core.capabilities import (
     fast_answer_capabilities, tools_by_capability,
 )
 from app.agent_core.planning.plan import self_dept_span
+from app.agent_core.spec import TaskSpec
 
 SCOPES = {"self", "group", "dept", "org", "external", "unknown"}
 
@@ -90,6 +91,7 @@ class IntentDecision:
     clarify_question: str
     repaired_slots: dict = field(default_factory=dict)
     sub_intents: tuple[dict, ...] = ()
+    question: str = ""
 
     def apply_to(self, intent: dict) -> dict:
         """把裁决结果写回旧 intent dict（唯一的回写点）。"""
@@ -103,10 +105,19 @@ class IntentDecision:
         if self.repaired_slots:
             slots = dict(updated.get("slots") or {})
             for key, value in self.repaired_slots.items():
-                slots.setdefault(key, value)
+                # 升级/修复出的槽位必须真正落进 intent：原值为空时直接覆盖，
+                # 否则空列表会让后续多任务执行器看不到子任务（2026-12-26 审查发现）。
+                if not slots.get(key):
+                    slots[key] = value
+                else:
+                    slots.setdefault(key, value)
             updated["slots"] = slots
         if self.sub_intents:
             updated["sub_intents"] = [dict(s) for s in self.sub_intents]
+        # 统一任务契约必须与回写后的意图保持同步：multi_task 升级会改写 intent
+        # 与 slots.subtasks，若仍保留旧 task_spec，下游拿到的是升级前的空 subtasks。
+        q = str(updated.get("question") or self.question or "")
+        updated["task_spec"] = TaskSpec.from_decision(updated, q).as_dict()
         return updated
 
     def as_log_dict(self) -> dict:
@@ -242,10 +253,11 @@ def resolve_intent_decision(
     # （2026-12-17 image_gen 被硬拆 multi_task，同一条消息发出两段重复拒绝），
     # 因此只能用于覆盖校验，不得据此改写模型意图；
     # 来源由 agent_intent._normalize_intent_result 落 sub_questions_source。
+    task_spec = TaskSpec.from_decision(raw, question)
     subs_from_model = [
         str(sq.get("text") or "").strip()
-        for sq in (raw.get("sub_questions") or [])
-        if isinstance(sq, dict) and str(sq.get("text") or "").strip()
+        for sq in task_spec.sub_questions
+        if str(sq.get("text") or "").strip()
     ]
     if (not need_clarify and final_intent != "multi_task"
             and raw.get("sub_questions_source") == "model"
@@ -286,6 +298,7 @@ def resolve_intent_decision(
             clarify_question=clarify_question,
             repaired_slots=repaired_slots,
             sub_intents=handoff_subs,
+            question=question,
         )
 
     rationale = (
@@ -309,4 +322,5 @@ def resolve_intent_decision(
         clarify_question=clarify_question,
         repaired_slots=repaired_slots,
         sub_intents=handoff_subs,
+        question=question,
     )
