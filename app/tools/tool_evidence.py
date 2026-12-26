@@ -175,9 +175,29 @@ def classify_tool_failure(obs: str) -> dict:
                     "reason": f"图表渲染或图片上传失败：{short}",
                     "suggestion": suggestion}
         if kind == "code_error":
-            return {"kind": kind,
-                    "reason": f"计算代码无法执行：{short}",
-                    "suggestion": suggestion}
+            detail = short
+            for prefix in ("计算失败：", "计算失败:"):
+                if detail.startswith(prefix):
+                    detail = detail[len(prefix):].strip()
+                    break
+            reason_text = f"计算代码无法执行：{detail or short}"
+            guide = suggestion
+            if "不允许导入" in detail or "没有输出" in detail:
+                guide = ("只允许导入纯计算模块（itertools/math/collections/functools/"
+                         "statistics/decimal/fractions/datetime/string）；日期计算用 datetime，"
+                         "不要 import time/random/os/sys 等；用 print(...) 或 result 变量输出结果")
+            elif "语法错误" in detail:
+                guide = ("检查代码语法与参数引用（如 $N 引用需作为完整参数值且前序步骤成功），"
+                         "简化代码后重试")
+            elif "超时" in detail or "步数超过" in detail:
+                guide = "计算超时/步数超限：缩小枚举范围或减少循环嵌套，拆成几步分别计算"
+            elif "NameError" in detail:
+                guide = "变量未定义：先 import，或把上一步工具结果直接写进代码（沙箱不能访问外部变量/globals）"
+            elif "ZeroDivisionError" in detail:
+                guide = "除数为 0：检查分母是否可能为空或 0，先加判断再计算"
+            elif "TypeError" in detail or "ValueError" in detail or "AttributeError" in detail:
+                guide = "检查数据类型、取值范围与对象属性/模块导入，简化代码后重试"
+            return {"kind": kind, "reason": reason_text, "suggestion": guide}
         return {"kind": kind,
                 "reason": f"上游接口或工具执行异常：{short}",
                 "suggestion": suggestion}

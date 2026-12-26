@@ -419,6 +419,36 @@ class CalculationSandboxTest(unittest.TestCase):
             code_sandbox.run("print(globals())")
         self.assertIn("不能访问外部变量", str(ctx.exception))
 
+    def test_datetime_strftime_internal_time_import_not_blocked(self):
+        # datetime.date.strftime 内部 PyImport_ImportModule("time") 会借用沙箱
+        # 调用帧的 builtins.__import__；用户只 import datetime 时不能被误拒。
+        out = code_sandbox.run(
+            "import datetime\n"
+            "print(datetime.date(2027, 1, 1).strftime('%Y-%m-%d'))")
+        self.assertEqual(out, "2027-01-01")
+
+    def test_datetime_strptime_internal_strptime_import_not_blocked(self):
+        out = code_sandbox.run(
+            "from datetime import datetime\n"
+            "print(datetime.strptime('2027-01-01', '%Y-%m-%d').strftime('%Y-%m-%d'))")
+        self.assertEqual(out, "2027-01-01")
+
+    def test_user_import_whitelist_still_enforced(self):
+        for code, forbidden in (
+            ("import time\nprint(1)", "不允许导入 time"),
+            ("from os import path\nprint(1)", "不允许导入 os"),
+        ):
+            with self.assertRaises(code_sandbox.CalculationError) as ctx:
+                code_sandbox.run(code)
+            self.assertIn(forbidden, str(ctx.exception))
+
+    def test_code_error_suggestion_mentions_allowed_modules(self):
+        from app.tools.tool_evidence import classify_tool_failure
+        info = classify_tool_failure("计算失败：不允许导入模块 time")
+        self.assertEqual(info["kind"], "code_error")
+        self.assertIn("datetime", info["suggestion"])
+        self.assertIn("不要 import time", info["suggestion"])
+
 
 class CliTest(unittest.TestCase):
     def test_cli_prints_web_url(self):

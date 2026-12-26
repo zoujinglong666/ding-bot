@@ -2489,7 +2489,9 @@ TOOL_REGISTRY = ToolRegistry({
         "requires_confirmation": False,
     },
     "run_calculation": {
-        "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）",
+        "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）；"
+                "仅允许导入 itertools/math/collections/functools/statistics/decimal/fractions/datetime/string，"
+                "不要 import time/random/os/sys；用 print(...) 或 result 输出结果",
         "params": {"code": {"required": True, "type": "str"}},
         "run": TOOL_HANDLERS.inject("run_calculation"),
         "cache": None,

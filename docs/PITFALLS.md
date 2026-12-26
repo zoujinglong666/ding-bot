@@ -2671,6 +2671,34 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 44：`import datetime` 后被报「不允许导入模块 time」（2026-12-26 t12062027）
+
+### 现象
+
+`run_calculation` 执行 `import datetime; print(datetime.date(2027,1,1).strftime('%Y-%m-%d %A'))`
+失败：`计算失败：不允许导入模块 time`。用户代码只 import 了白名单里的 `datetime`。
+
+### 根因
+
+- `datetime.date.strftime` / `datetime.strptime` 在 C 实现里惰性 `PyImport_ImportModule("time")`
+  / `PyImport_ImportModule("_strptime")`，该 API 借用当前调用帧的 `builtins.__import__`，
+  而沙箱调用帧的 `__import__` 是 `code_sandbox._safe_import`（运行时导入门禁）；
+- 门禁只认 `ALLOWED_MODULES`，把标准库内部依赖也拒了；用户代码的 import 白名单本来已由
+  AST 校验 `_validate` 在 exec 前拦截。
+
+### 修法
+
+- `code_sandbox._safe_import` 放行白名单模块的 stdlib 内部惰性依赖
+  `_INTERNAL_IMPORT_ALLOW = {"time", "_strptime"}`；用户代码 `import time/os` 仍被
+  `_validate` 拒绝（单测覆盖二者边界）；
+- 启动期预加载白名单模块，避免模块级依赖算到用户导入上；
+- 失败原因去掉重复的「计算失败：」前缀，`classify_tool_failure` 按 `code_error` 子类给出
+  可执行建议（允许的模块/日期用 datetime/不要 import time 等）；planner 与工具契约补充允许模块清单；
+- 黄金：`tests/test_regression_expanded.py::CalculationSandboxTest`（strftime、strptime、
+  越权导入仍拒、建议文案）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

@@ -15,6 +15,8 @@ PLANNER_SYSTEM = (
     "禁止用少量样本下结论；可枚举/可验证/精确计算（排列组合、真假约束、排名推理、计数、数值运算、"
     "日期间隔）→必须调用 run_calculation 写代码穷举求解，禁止心算或凭直觉给数字；"
     "run_calculation 的代码不能引用外部变量或 globals，上一步结果要原样写进 code；"
+    "代码只能 import 纯计算模块（itertools/math/collections/functools/statistics/decimal/fractions/datetime/string），"
+    "日期计算用 datetime，禁止 import time/random/os/sys；"
     "发言统计/谁最多/谁没发言走 search_chat 且不传 keyword，工具会直接返回全量计数；"
     "观点建议→need_tools=false；操作指令→先确认对象再执行。\n"
     "4) 涉及具体人名、数字、时间、链接、记录，一律要有工具证据；查不到就在 goal 里写明如实说明缺什么。\n"
@@ -182,7 +184,9 @@ PLANNER_TOOL_HINTS = {
                     '字段不全就只传已知的，工具会追问并把已说过的记进草稿；'
                     '用户补充「明天」「病假」这类短语时，原样作为参数调用即可，不要重复问类型/时间',
     "set_reminder": '定时提醒；参数 interval_minutes、times、text',
-    "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）',
+    "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）；'
+                        '仅可 import itertools/math/collections/functools/statistics/decimal/fractions/datetime/string，'
+                        '日期计算用 datetime，禁止 import time/random/os/sys，禁止访问 globals/外部变量',
 }
 
 

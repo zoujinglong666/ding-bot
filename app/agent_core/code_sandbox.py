@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib
 import queue
 import re
 import sys
@@ -24,6 +25,29 @@ ALLOWED_MODULES = frozenset({
     "itertools", "math", "collections", "functools",
     "statistics", "decimal", "fractions", "datetime", "string",
 })
+
+# 白名单模块在运行时内部会惰性 import 的 stdlib 依赖（由 C/Python 标准库自身发起，
+# 不是用户代码写的 import）。用户代码的 `import time` 等仍被 `_validate` 的 AST 白名单
+# 拒绝（t12062027：datetime.date.strftime 内部 PyImport_ImportModule("time")、
+# datetime.strptime 内部 PyImport_ImportModule("_strptime")，它们会借用当前调用帧的
+# builtins.__import__，从而撞上沙箱导入门禁）。
+_INTERNAL_IMPORT_ALLOW = frozenset({"time", "_strptime"})
+
+
+def _preload_allowed_modules() -> None:
+    """启动时用宿主真实 builtins 预加载白名单模块。
+
+    避免白名单模块首次在沙箱线程内加载时，其模块级依赖（如 re 的 enum）
+    被误算到用户代码的导入门禁上。
+    """
+    for name in sorted(ALLOWED_MODULES):
+        try:
+            importlib.import_module(name)
+        except Exception:
+            pass
+
+
+_preload_allowed_modules()
 
 SAFE_BUILTINS: dict[str, Any] = {
     "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool,
@@ -113,8 +137,9 @@ def _validate(tree: ast.AST) -> None:
 
 def _safe_import(name: str, globals=None, locals=None, fromlist=(), level=0):
     root = (name or "").split(".")[0]
-    if root not in ALLOWED_MODULES:
-        raise CalculationError(f"不允许导入模块 {name}")
+    if root not in ALLOWED_MODULES and root not in _INTERNAL_IMPORT_ALLOW:
+        raise CalculationError(
+            f"不允许导入模块 {name}；仅允许：{', '.join(sorted(ALLOWED_MODULES))}")
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
