@@ -2699,6 +2699,44 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 45：活跃会话里用户跟群友闲聊，机器人也免 @ 接话且会话结束不掉（2026-12-26）
+
+### 现象
+
+- 用户在活跃会话中发「拉了」「酸辣丝」「还是你会玩」本来是跟群友接话，机器人却当成追问作答；
+- 网关 `session_followup` 只要发现活跃会话就续期 TTL，群友闲聊越多，会话越不过期；
+- 最后只能等 10 分钟超时才结束（缩短 TTL 或加关键词拦截都是补丁，没有解决语义问题）。
+
+### 根因
+
+- 免 @ 追问判定只有「该用户在该群有活跃会话」，没有「这条消息在对谁说、要不要结束会话」；
+- 归属与收尾语义是模型能判断、规则层判断不了的事；网关阶段更拿不到语义；
+- 网关回调顺手续期，且没有「静默结束」这条状态出口（只有回执结束 / 超时）。
+
+### 修法
+
+- 不新增关键词/正则补丁，也不靠缩短超时：把「静默结束」上移到会话语义控制唯一入口：
+  · `slots.session_control` 受控枚举扩为 `end`（明确收尾→回执）与 `silent_end`
+    （转去跟群友说话/不再问机器人→静默结束），`normalize_session_control` 唯一归一；
+  · `conversation_session.evaluate_end` 仍是唯一资格裁决：无会话/无问答 ignore，
+    有任务/计划/澄清 reject，活跃且已问答才落 `END_ACTION` / `SILENT_END_ACTION`；
+  · `_stage_intent` 对 `silent_end` 调 `_end_conversation_session(reason="silent")`：
+    清本人挂起写操作/澄清、删除会话、写 `session.ended(end=silent)`、
+    `evt["_session_end"]="silent"`，然后返回 `STOP`（不回复、不续期、不再接后续群聊）；
+- 网关 `_session_followup_cb` 改为 `probe_followup`（只预检活跃、不续期、不记事件）；
+  只有模型裁决未结束的 bot 追问才 `followup()` 续期并写 `session.active(trigger=followup)`；
+- 活跃会话追问在 `intent_admission.check(..., session_followup=True)` 一律 defer 给意图模型
+  （向量只给意图名，给不出收尾/静默结束语义）；prompt 规则 22 说明结合群聊上下文判断：
+  接群友话茬/调侃/闲聊且未向机器人提问或让机器人做事 → `silent_end`；拿不准且没有明确
+  向机器人提问/让机器人做事时优先 `silent_end`；规则 21 补充「好的，知道了/算了/不用查了」
+  等确认收尾或放弃任务可填 `end`；
+- 真实模型探针（含群友聊天气氛）：拉了/酸辣丝/还是你会玩 → silent_end；
+  那黄焖鸡怎么样 → 继续追问；好的谢谢/算了不查了 → end；谢谢再帮我查下张三 → 新任务不结束；
+- 黄金：`tests/test_session_smart_end.py`、`tests/test_session_trigger_feature.py`、
+  `run_verified.py::session_silent_end`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

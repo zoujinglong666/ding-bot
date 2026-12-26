@@ -510,10 +510,11 @@ def _session_activate_cb(evt: dict):
 def _session_followup_cb(evt: dict) -> bool:
     if not SESSION_TRIGGER_ENABLED:
         return False
-    return conversation_session_mod.followup(
+    # 网关只做免 @ 预检，不续期；等意图阶段确认是「对机器人说的追问」再续期，
+    # 避免用户跟群友闲聊时被免 @ 放行且把会话 TTL 一直续着。
+    return conversation_session_mod.probe_followup(
         str(evt.get("conversation_id") or ""),
-        str(evt.get("sender") or ""),
-        str(evt.get("sender_open_dingtalk_id") or ""))
+        str(evt.get("sender") or ""))
 
 
 def _inbound_gateway() -> InboundGateway:
@@ -8610,9 +8611,11 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
     # 阶段 B：向量路由层先行，命中就跳过意图大模型（省 token 与延迟）
     # route() 是同步的（首次调用要加载 embedding 模型、约 16s），必须放线程池，
     # 否则会阻塞整个事件循环，连心跳与其它群的消息一起卡住。
+    is_session_followup = str(ctx.evt.get("_session_trigger") or "") == "followup"
     vr = await asyncio.to_thread(semantic_route, ctx.question)
     route_agreement = None
-    vec_verdict = intent_admission.check(ctx.question, vr)
+    vec_verdict = intent_admission.check(
+        ctx.question, vr, session_followup=is_session_followup)
     _trace_set("route_validation", {"action": vec_verdict.action,
                                     "reason": vec_verdict.reason,
                                     "evidence": vec_verdict.evidence})
@@ -8641,9 +8644,9 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
                   f"score={vr.get('score')} 模型={intent.get('intent')} -> {route_agreement}")
         else:
             print(f"[ROUTE] 向量层弃权({vr.get('reason')}) 不参与一致性校准")
-    # 会话控制：意图受控槽位 session_control=end 是结束会话的唯一语义入口。
-    # 能否真正结束由 conversation_session.evaluate_end 统一裁决（无活跃会话/
-    # 还有多任务或计划时忽略或拒绝并剥槽位；活跃且已有问答才真正结束）。
+    # 会话控制：意图受控槽位 session_control=end|silent_end 是结束会话的唯一语义入口。
+    # 能否真正结束、是回执结束还是静默结束由 conversation_session.evaluate_end 统一裁决
+    # （无活跃会话/还有多任务或计划时忽略或拒绝并剥槽位；活跃且已有问答才真正结束）。
     if conversation_session_mod.is_end_intent(intent):
         end_decision = conversation_session_mod.evaluate_end(
             ctx.chat_id, ctx.sender, ctx.sender_id, intent)
@@ -8656,6 +8659,15 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
                 ctx.sender, ctx.sender_id, ended, reason=reason)
             print(f"[SESSION] 智能结束会话 -> {ctx.sender} ended={ended} reason={reason}")
             return _reply(answer, "SESSION-END")
+        if end_decision.action == conversation_session_mod.SILENT_END_ACTION:
+            # 用户转去跟群友说话/不再继续问机器人：智能静默结束会话——
+            # 清本人挂起、落 session.ended(end=silent)、不回复、不续期、不再接后续群聊。
+            conversation_session_mod.strip_end_slot(intent)
+            ended = _end_conversation_session(
+                ctx.chat_id, ctx.sender, ctx.sender_id, reason="silent")
+            ctx.evt["_session_end"] = "silent"
+            print(f"[SESSION] 静默结束会话 -> {ctx.sender} ended={ended} reason=silent")
+            return _stop("session_silent_end")
         if end_decision.action != conversation_session_mod.NONE_ACTION:
             conversation_session_mod.strip_end_slot(intent)
             journal_emit("session.end_skipped",
@@ -8665,6 +8677,10 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
                          action=end_decision.action)
             print(f"[SESSION] 忽略收尾槽位 -> {ctx.sender} "
                   f"action={end_decision.action} reason={end_decision.reason}")
+    # 免 @ 追问只有经模型裁决不是收尾/静默结束后，才确认是对机器人的追问并续期。
+    if is_session_followup:
+        conversation_session_mod.followup(
+            ctx.chat_id, ctx.sender, ctx.sender_id)
     # 岗位人数等修复只由 intent_layer 裁决并回写，主链路不再单独打补丁。
     ctx.semantics = analyze_content(
         ctx.question, ctx.evt, ctx.sender, ctx.sender_id, intent_decision=intent)

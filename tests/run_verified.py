@@ -2154,7 +2154,9 @@ def _intent_prompt_compact_contract() -> str:
     # 2026-12-25 群成员子集语义：规则 4 / 意图说明 / 示例补充 member_kind=bot|human
     # （约 350 字，修正「群内有几个机器人」被答成全体成员），阈值同步放宽到 8350。
     # 2026-12-25 智能结束会话：规则 21 + 自然收尾示例（约 350 字），阈值同步放宽到 8750。
-    compact = len(prompt) < 8750
+    # 2026-12-26 智能静默结束会话：规则 21 补收尾口径 + 规则 22 + 群友闲聊/静默示例
+    # （约 970 字，修正活跃会话里跟群友闲聊被当追问接话），阈值同步放宽到 9750。
+    compact = len(prompt) < 9750
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -5518,6 +5520,96 @@ def _smart_session_end() -> str:
         cs.clear_all()
 
 
+def _session_silent_end() -> str:
+    """2026-12-26 黄金：活跃会话免 @ 追问由模型语义裁决；跟群友说话静默结束会话。"""
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock, Mock, patch as _patch
+
+    from app.agent_core import conversation_session as cs
+    from app.agent_core import intent_admission
+    from app.agent_core.pipeline import decision as pdec
+    from app.runtime import reply_bot
+
+    cs.clear_all()
+    cid = f"cid-silent-end-{time.time_ns()}"
+    base = time.time()
+
+    def _vr():
+        return {"accepted": False, "intent": "", "score": 0.0, "margin": 0.0,
+                "reason": "below_threshold", "backend": "local", "candidates": []}
+
+    def _ctx(text: str):
+        evt = {"conversation_id": cid, "sender": "张三",
+               "sender_open_dingtalk_id": "u1", "content": text,
+               "_session_trigger": "followup"}
+        ctx = reply_bot._TurnState(
+            evt=evt, question=text, chat_id=cid, is_dm=False,
+            sender="张三", sender_id="u1", admin=False, media_only=False,
+            raw_text=text, deadline=time.monotonic() + 60)
+        return evt, ctx
+
+    try:
+        with _patch.object(cs, "journal_emit"):
+            cs.activate(cid, "张三", "u1", now=base)
+            probed = cs.probe_followup(cid, "张三", now=base + 10)
+            rec = cs.get_active(cid, "张三", now=base + 10)
+            probe_same = abs(rec["expires_at"]
+                             - (base + cs.SESSION_IDLE_TTL_SEC)) < 1e-6
+            cs.record_turn(cid, "张三", "旧问题", "旧回答", now=base + 11)
+        accepted_vr = {"accepted": True, "intent": "chitchat", "score": 0.99,
+                       "margin": 0.5, "reason": "ok", "matched_example": "谢谢"}
+        verdict = intent_admission.check("哈哈哈", accepted_vr, session_followup=True)
+        deferred = f"{verdict.action}/{verdict.reason}"
+        silent_intent = {"intent": "chitchat", "goal": "接群友话",
+                         "confidence": 0.9, "source": "llm",
+                         "slots": {"session_control": "silent_end"},
+                         "sub_questions": [], "evidence": [],
+                         "competing_intents": [], "plan": [],
+                         "next_action": "commit"}
+        evt1, ctx1 = _ctx("哈哈哈你俩太逗了")
+        with _patch.object(reply_bot, "semantic_route", return_value=_vr()), \
+                _patch.object(reply_bot, "classify_intent_llm",
+                              AsyncMock(return_value=silent_intent)), \
+                _patch.object(reply_bot, "maybe_answer_casual_chat",
+                              AsyncMock(side_effect=AssertionError("不应作答"))), \
+                _patch.object(cs, "journal_emit"), \
+                _patch.object(cs, "followup") as renew_group:
+            d1 = asyncio.run(reply_bot._stage_intent(ctx1))
+        group_ended = (not cs.is_active(cid, "张三")
+                       and evt1.get("_session_end") == "silent")
+        with _patch.object(cs, "journal_emit"):
+            cs.activate(cid, "张三", "u1", now=base + 20)
+            cs.record_turn(cid, "张三", "旧问题2", "旧回答2", now=base + 21)
+        bot_intent = {"intent": "general", "goal": "追问",
+                      "confidence": 0.9, "source": "llm",
+                      "slots": {},
+                      "sub_questions": [], "evidence": [],
+                      "competing_intents": [], "plan": [],
+                      "next_action": "commit"}
+        _evt2, ctx2 = _ctx("那失败原因呢")
+        renew_bot = Mock(return_value=True)
+        with _patch.object(reply_bot, "semantic_route", return_value=_vr()), \
+                _patch.object(reply_bot, "classify_intent_llm",
+                              AsyncMock(return_value=bot_intent)), \
+                _patch.object(cs, "followup", renew_bot):
+            d2 = asyncio.run(reply_bot._stage_intent(ctx2))
+        bot_renewed = renew_bot.call_count == 1
+        still_active = cs.is_active(cid, "张三", now=base + 22)
+        ok = (probed and probe_same and not renew_group.called
+              and d1.action == pdec.STOP and d1.reason == "session_silent_end"
+              and group_ended
+              and d2.action == pdec.CONTINUE and bot_renewed and still_active
+              and deferred == (f"{intent_admission.DEFER}/"
+                               f"{intent_admission.SESSION_FOLLOWUP_REASON}"))
+        return (f"probe={probed}/same={probe_same} deferred={deferred} "
+                f"silent={d1.action}/{d1.reason} ended={group_ended} "
+                f"bot={d2.action} renewed={bot_renewed} active={still_active} "
+                f"ok={str(ok).lower()}")
+    finally:
+        cs.clear_all()
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -6098,6 +6190,14 @@ def build_cases() -> list[Case]:
           _smart_session_end, match="eq",
           repro="自然收尾（好的没别的事了谢谢/先这样吧）不结束会话；"
                 "模型误判 end 时还会在无会话/有新任务/需澄清时错误吞掉任务"),
+        C("session_silent_end",
+          "2026-12-26 黄金：智能静默结束会话（模型语义判定转去跟群友说 → 会话结束且不回复）",
+          "probe=True/same=True deferred=defer/session_followup_requires_model "
+          "silent=stop/session_silent_end ended=True "
+          "bot=continue renewed=True active=True ok=true",
+          _session_silent_end, match="eq",
+          repro="活跃会话内用户跟群友聊午饭（拉了/酸辣丝/还是你会玩）被当追问接话；"
+                "要由模型语义判成 silent_end 并静默结束，而不是靠关键词打补丁"),
         C("org_chart_not_implementation_probe",
           "2026-12-25 黄金：公司组织架构/流程图问题不得被隐私边界误判为探查实现而拒答",
           "org=() probe=('implementation_probe',) ok=true",
@@ -6205,7 +6305,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=8696 compact=True sparse_schema=True no_ignored=True "
+          "chars=9718 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",

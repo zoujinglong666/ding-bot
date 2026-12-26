@@ -25,6 +25,7 @@ CLARIFY = "clarify"
 CONTENT_EVIDENCE_REASON = "content_evidence_required"
 LOW_CONFIDENCE_REASON = "vector_low_confidence"
 MODEL_SEMANTICS_REASON = "model_semantics_required"
+SESSION_FOLLOWUP_REASON = "session_followup_requires_model"
 
 # 向量层只召回候选、不裁决意图：低于此分数或 top1/top2 几乎并列时，
 # 相似度不足以支撑「跳过意图大模型」。高置信命中仍保留快路径的延迟收益，
@@ -100,11 +101,14 @@ def agreement_eligible_after_admission(vr: dict, admission: AdmissionVerdict) ->
     return semantic_router.agreement_eligible(vr)
 
 
-def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionVerdict:
+def check(question: str, vr: dict, calibrated: dict | None = None,
+          *, session_followup: bool = False) -> AdmissionVerdict:
     """向量 accepted 结果的唯一准入裁决。
 
     低分或歧义命中不跳过意图大模型：向量只负责召回，不负责裁决。
     分数/MARGIN 足够高时才保留快路径（I5：收紧门禁，不拆除确定性快路径）。
+    活跃会话追问必须交回模型：向量只能给意图名，给不出
+    session_control（继续追问 / 收尾回执 / 转去跟群友说话时静默结束会话）。
     """
     if not vr or not vr.get("accepted"):
         return AdmissionVerdict(DEFER, "vector_not_accepted")
@@ -116,6 +120,9 @@ def check(question: str, vr: dict, calibrated: dict | None = None) -> AdmissionV
     evidence: dict = {"intent": vr.get("intent"), "capability": cap,
                       "score": vr.get("score"), "margin": vr.get("margin"),
                       "matched_example": vr.get("matched_example")}
+    if session_followup:
+        evidence["session_trigger"] = "followup"
+        return AdmissionVerdict(DEFER, SESSION_FOLLOWUP_REASON, evidence)
 
     # 不能只靠向量相似度：内容型问题（总结/画像/按发言创作/查原话）需要模型
     # 理解真实诉求，向量命中 speaker_stats 也不跳过 classify_intent_llm。

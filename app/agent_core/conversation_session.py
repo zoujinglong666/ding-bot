@@ -8,7 +8,9 @@
 这里用 `StateDict("conversation_session")` 落 sqlite：
 - 首次 @ 机器人开启/续期；活跃会话内同一用户在同一群的追问免 @ 并续期；
 - 默认空闲 10 分钟自动结束，机器人回复成功（记录历史）也顺延 TTL；
-- 手动结束走意图受控槽位 `slots.session_control=end`，统一调用 `end()`；
+- 语义结束统一走受控槽位 `slots.session_control`（唯一枚举 `end` / `silent_end`）：
+  `end` 明确收尾并回执；`silent_end` 是用户转去跟群友说话/不再继续问机器人，
+  静默结束会话（不回复、清挂起、不再接后续群聊），统一调用 `end(reason=...)`；
 - 上下文只包含本会话内本人↔机器人的多轮问答 + 会话期间群里他人的消息。
 """
 from __future__ import annotations
@@ -24,12 +26,16 @@ from app.agent_core.journal import emit as journal_emit
 from app.agent_core.turn_state import StateDict
 
 SESSION_IDLE_TTL_SEC = int(os.getenv("CONVERSATION_SESSION_TTL", "600") or 600)
-# 智能结束（模型 session_control=end）：=0 时只保留固定命令/超时，行为可回退。
+# 智能结束（模型 session_control=end/silent_end）：=0 时只保留固定命令/超时，行为可回退。
 SMART_END_ENABLED = os.getenv("SESSION_SMART_END_ENABLED", "1") != "0"
 END_ACTION = "end"
+SILENT_END_ACTION = "silent_end"
 IGNORE_ACTION = "ignore"
 REJECT_ACTION = "reject"
 NONE_ACTION = "none"
+CONTROL_END = "end"
+CONTROL_SILENT_END = "silent_end"
+_CONTROL_VALUES = frozenset({CONTROL_END, CONTROL_SILENT_END})
 
 
 @dataclass(frozen=True)
@@ -153,6 +159,15 @@ def activate(chat_id: str, sender: str, sender_id: str = "", *, trigger: str = "
     return rec
 
 
+def probe_followup(chat_id: str, sender: str, *, now: float | None = None) -> bool:
+    """网关免 @ 预检：只确认该用户在本群是否有活跃会话，不续期、不记 followup。
+
+    真正续期/记 session.active 必须等意图阶段裁决（模型给出 `session_control`
+    后由 `evaluate_end` 统一判定继续追问 / 收尾回执 / 静默结束）。
+    """
+    return is_active(chat_id, sender, now=now)
+
+
 def followup(chat_id: str, sender: str, sender_id: str = "", *, now: float | None = None) -> bool:
     """未 @ 的追问：只有该用户在该群的活跃会话存在时才放行并续期。"""
     cid = str(chat_id or "").strip()
@@ -217,7 +232,8 @@ def end(chat_id: str, sender: str, sender_id: str = "", *, now: float | None = N
         reason: str = "manual") -> bool:
     """结束会话的唯一状态落点（固定命令 / 模型语义 / 超时统一走这里）。
 
-    reason 取值：manual（固定命令）、semantic（模型 session_control=end）、timeout。
+    reason 取值：manual（固定命令）、semantic（模型 session_control=end）、
+    silent（模型 session_control=silent_end 静默结束）、timeout。
     """
     cid = str(chat_id or "").strip()
     actor = _actor(sender)
@@ -266,12 +282,15 @@ def evaluate_end(chat_id: str, sender: str, sender_id: str, intent: dict | None,
                  *, now: float | None = None, enabled: bool | None = None) -> EndDecision:
     """模型收尾信号 → 结束资格裁决（唯一归属）。
 
-    模型只负责判断「用户是不是要收尾」；这里做结构性门禁：
+    模型只负责判断「用户是不是要收尾 / 是不是转去跟别人说话」；这里做结构性门禁：
       - 无活跃会话 / 活跃但尚无问答 → 忽略槽位（正常回答，不能回「没有会话」）；
       - 还有多任务/工具计划/澄清需求 → 拒绝并剥槽位（用户还有事，不能结束）；
-      - 只有活跃且已有问答、且没有其它任务时才真正结束。
+      - 活跃且已有问答、且没有其它任务时：
+          * session_control=end → 明确收尾，发结束回执；
+          * session_control=silent_end → 静默结束（用户在和群友说话/不再问我），不发回执。
     """
-    if not is_end_intent(intent):
+    control = requested_control(intent)
+    if not control:
         return EndDecision(NONE_ACTION, "not_requested")
     smart = SMART_END_ENABLED if enabled is None else bool(enabled)
     if not smart:
@@ -299,6 +318,8 @@ def evaluate_end(chat_id: str, sender: str, sender_id: str, intent: dict | None,
         return EndDecision(REJECT_ACTION, "has_plan")
     if bool(data.get("need_tools")):
         return EndDecision(REJECT_ACTION, "has_plan")
+    if control == CONTROL_SILENT_END:
+        return EndDecision(SILENT_END_ACTION, "not_addressed")
     return EndDecision(END_ACTION, "semantic")
 
 
@@ -443,12 +464,23 @@ def render_context(chat_id: str, sender: str, *, now: float | None = None,
     return "\n\n".join(parts)[:MAX_CONTEXT_CHARS]
 
 
-def is_end_intent(intent: dict) -> bool:
-    """意图是否请求结束当前会话：只认受控槽位 session_control=end。"""
+def normalize_session_control(value) -> str:
+    """会话控制受控枚举唯一归一：end（收尾回执）/ silent_end（静默结束）/ 空。"""
+    text = str(value or "").strip().lower()
+    return text if text in _CONTROL_VALUES else ""
+
+
+def requested_control(intent: dict) -> str:
+    """读取意图里的会话控制语义信号（受控枚举，脏值视为未请求）。"""
     slots = (intent or {}).get("slots")
     if not isinstance(slots, dict):
-        return False
-    return str(slots.get("session_control") or "").strip().lower() == "end"
+        return ""
+    return normalize_session_control(slots.get("session_control"))
+
+
+def is_end_intent(intent: dict) -> bool:
+    """意图是否请求结束当前会话：受控槽位 session_control=end|silent_end。"""
+    return bool(requested_control(intent))
 
 
 def clear_all() -> None:

@@ -4,6 +4,7 @@ import re
 
 from app.agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
 from app.agent_core.capabilities import resolve_capability
+from app.agent_core.conversation_session import normalize_session_control
 from app.agent_core.semantic_labels import SemanticPattern, classify
 from app.agent_core.intent_layer import INTENT_TOOLS, has_external_scope
 from app.agent_core.common.words import (
@@ -612,7 +613,8 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 18 写操作 commit 后系统挂起，别自问确认；仅「艾特全群发固定消息」填 action=mention_all，逐人创作填 content_need=creative/transcript。当前群普通发消息/发图片/发链接不是写操作：不要规划 send_group_message，本轮最终回答会自动发到当前群。
 19 需要外部数据或内部工具取证的意图必须在 plan 给工具步骤；公开常识/可检索信息也必须先用工具查证，不得把已知或可查事实反问用户；多步依赖用 $1 引用上一步结果；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 20 capability 填要用的能力名（上方清单里的名字就是能力名）；intent 是同一件事的旧标签，仍照填，两者不一致时以 capability 为准。
-21 会话收尾：仅当 session_state 为「活跃」且用户明确表示本次对话结束/没有别的问题/道谢告别时，才填 slots.session_control="end"；用户问新问题、继续追问、回答澄清、回复确认/取消、单纯问候寒暄都不要填；「谢谢，再帮我查下 X」有新任务不要填；无活跃会话不要填。
+21 会话收尾：仅当 session_state 为「活跃」且用户明确表示本次对话结束/没有别的问题/道谢告别/放弃当前任务（如「算了」「不用查了」「好的，知道了」这类确认收尾）时，才填 slots.session_control="end"（机器人会回一句结束语）；用户问新问题、继续追问、回答澄清、回复确认/取消、要执行新动作、单纯问候寒暄都不要填；「谢谢，再帮我查下 X」有新任务不要填；无活跃会话不要填。
+22 会话静默结束：session_state 为「活跃」时，这条没 @ 我的消息不一定是问我。结合 recent_context（尤其群友正在聊的话题）判断：如果更像是在跟群里其他人说话/接群友话茬/参与群友间闲聊（如短句吐槽、接梗、聊午饭），而且不是在向我提问、让我做事、追问我的结果、回答我的澄清、确认或收尾，就填 slots.session_control="silent_end"（机器人会静默退出会话：不回复，也不再接后续群聊）；拿不准且没有明确向我提问或让我执行动作时优先填 "silent_end"（宁可少接话，不要抢群友的话）；只有明确是在问我/让我做事/追问我的结果/回答我的追问/确认或收尾时才不要填 session_control。不在活跃会话时不要填。
 </rules>
 
 <confidence>
@@ -649,6 +651,12 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 {"intent":"group_members","goal":"统计群内机器人数量与名单","slots":{"member_kind":"bot"},"answer_shape":"list","scope":"group","confidence":0.95,"evidence":[{"quote":"群内有几个机器人 分别是哪几个","supports":"只问机器人子集，数量+名单"}],"next_action":"commit"}
 问：好的，没别的事了，谢谢
 {"intent":"chitchat","goal":"结束会话","slots":{"casual_mode":"social","session_control":"end"},"answer_shape":"text","confidence":0.95,"evidence":[{"quote":"没别的事了，谢谢","supports":"用户明确表示本次对话结束"}],"next_action":"commit"}
+问：哈哈哈你俩太逗了，酸辣土豆丝也行
+{"intent":"chitchat","goal":"接群友的话茬","slots":{"session_control":"silent_end"},"answer_shape":"text","confidence":0.9,"evidence":[{"quote":"你俩太逗了","supports":"对群里其他人说话，不是问机器人，静默结束会话"}],"next_action":"commit"}
+问：还是你会玩
+{"intent":"chitchat","goal":"接群友的话茬","slots":{"session_control":"silent_end"},"answer_shape":"text","confidence":0.85,"evidence":[{"quote":"还是你会玩","supports":"调侃群友/接梗，未向机器人提问或让我做事"}],"next_action":"commit"}
+问：那失败原因呢
+{"intent":"general","goal":"追问刚才的结果","slots":{},"answer_shape":"text","confidence":0.85,"evidence":[{"quote":"那失败原因呢","supports":"承接上一轮机器人答复继续追问，不结束会话"}],"next_action":"commit"}
 </examples>"""
 INTENT_ACTION_PRIMITIVES = """可用动作（只能从中选，且只做为确定意图所必需的最小动作）：
 - retrieve_context：取更多上下文
@@ -671,7 +679,8 @@ _SLOT_KEYS = ("target", "target_ref", "target_name", "target_type", "relation",
              "comparison", "role", "dept", "category", "attribute", "person",
              "direction", "time", "time_of_day", "doc", "component", "count",
              "action", "branch", "source", "gender", "casual_mode", "content_need",
-             "member_kind", "start", "end", "workdays", "message", "session_control")
+             "member_kind", "start", "end", "workdays", "message",
+             "session_control")
 
 # 槽位默认截断到 40 字；正文类槽位允许更长，避免「说一句话」被截半句。
 _SLOT_LIMITS = {"message": 200}
@@ -1099,10 +1108,10 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
         slots["casual_mode"] = _cm
     else:
         slots.pop("casual_mode", None)
-    # 会话控制槽位（结束当前会话）是受控枚举：只认 end，脏值丢弃。
-    _sc = str(slots.get("session_control") or "").strip().lower()
-    if _sc == "end":
-        slots["session_control"] = "end"
+    # 会话控制槽位（收尾/静默结束）是受控枚举：只认 end / silent_end，脏值丢弃。
+    _sc = normalize_session_control(slots.get("session_control"))
+    if _sc:
+        slots["session_control"] = _sc
     else:
         slots.pop("session_control", None)
     # 群聊取证模式必须落在受控枚举内；模型没给时由语义兜底，不猜词表。

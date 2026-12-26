@@ -76,6 +76,12 @@ class SmartEndDecisionTest(unittest.TestCase):
             got = cs.evaluate_end(self.cid, "张三", "u1", intent,
                                   now=self.base + 4)
             self.assertEqual((got.action, got.reason), ("reject", reason), reason)
+        silent_intent = {"intent": "chitchat", "next_action": "commit", "plan": [],
+                         "slots": {"session_control": "silent_end"}}
+        silent = cs.evaluate_end(self.cid, "张三", "u1", silent_intent,
+                                 now=self.base + 4)
+        self.assertEqual((silent.action, silent.reason),
+                         ("silent_end", "not_addressed"))
         disabled = cs.evaluate_end(self.cid, "张三", "u1", end_intent,
                                    now=self.base + 5, enabled=False)
         self.assertEqual((disabled.action, disabled.reason),
@@ -184,6 +190,58 @@ class SmartEndStageTest(unittest.TestCase):
         self.assertEqual(out2, "enqueued")
         _evt, merged = queue.get_nowait()
         self.assertIn("研发中心", merged)
+
+    def test_silent_end_ends_session_without_reply_or_renew(self) -> None:
+        cs.activate(self.cid, "张三", "u1")
+        cs.record_turn(self.cid, "张三", "旧问题", "旧回答")
+        evt, ctx = _ctx(self.cid, "哈哈哈你俩太逗了，酸辣土豆丝也行")
+        evt["_session_trigger"] = "followup"
+        model_intent = _model_intent(
+            {"session_control": "silent_end", "casual_mode": "social"}, "chitchat")
+        with patch.object(reply_bot, "semantic_route", return_value=_vr()), \
+                patch.object(reply_bot, "classify_intent_llm",
+                             AsyncMock(return_value=model_intent)), \
+                patch.object(reply_bot, "maybe_answer_casual_chat",
+                             AsyncMock(side_effect=AssertionError("不应作答"))) as casual, \
+                patch.object(cs, "followup") as renew, \
+                patch.object(cs, "journal_emit") as emit:
+            decision = asyncio.run(reply_bot._stage_intent(ctx))
+        self.assertEqual(decision.action, pdec.STOP)
+        self.assertEqual(decision.reason, "session_silent_end")
+        casual.assert_not_awaited()
+        renew.assert_not_called()
+        self.assertFalse(cs.is_active(self.cid, "张三"))
+        self.assertEqual(evt.get("_session_end"), "silent")
+        self.assertNotIn("session_control", model_intent["slots"])
+        ended = [c.kwargs for c in emit.call_args_list
+                 if c.args and c.args[0] == "session.ended"]
+        self.assertTrue(ended and ended[0].get("end") == "silent")
+
+    def test_followup_bot_addressed_renews_and_continues(self) -> None:
+        cs.activate(self.cid, "张三", "u1")
+        cs.record_turn(self.cid, "张三", "旧问题", "旧回答")
+        evt, ctx = _ctx(self.cid, "那失败原因呢")
+        evt["_session_trigger"] = "followup"
+        model_intent = _model_intent({}, "general")
+        with patch.object(reply_bot, "semantic_route", return_value=_vr()), \
+                patch.object(reply_bot, "classify_intent_llm",
+                             AsyncMock(return_value=model_intent)), \
+                patch.object(cs, "followup", return_value=True) as renew:
+            decision = asyncio.run(reply_bot._stage_intent(ctx))
+        self.assertEqual(decision.action, pdec.CONTINUE)
+        renew.assert_called_once_with(self.cid, "张三", "u1")
+        self.assertTrue(cs.is_active(self.cid, "张三"))
+
+    def test_followup_vector_always_defers_to_model(self) -> None:
+        from app.agent_core import intent_admission
+        vr = {"accepted": True, "intent": "chitchat", "score": 0.99,
+              "margin": 0.5, "reason": "ok", "matched_example": "谢谢"}
+        verdict = intent_admission.check("哈哈哈", vr, session_followup=True)
+        self.assertEqual(verdict.action, intent_admission.DEFER)
+        self.assertEqual(verdict.reason, intent_admission.SESSION_FOLLOWUP_REASON)
+        self.assertEqual(verdict.evidence.get("session_trigger"), "followup")
+        self.assertEqual(cs.normalize_session_control(" SILENT_END "), "silent_end")
+        self.assertEqual(cs.normalize_session_control("someone"), "")
 
     def test_pending_clarify_fixed_end_command_not_merged(self) -> None:
         cs.activate(self.cid, "张三", "u1")

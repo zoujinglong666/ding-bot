@@ -52,6 +52,17 @@ class SessionLifecycleTest(unittest.TestCase):
         rec = cs.activate(self.cid, "张三", "u1", now=now + 1)
         self.assertEqual(rec["turns"], [])
 
+    def test_probe_followup_does_not_renew_until_confirmed(self) -> None:
+        base = time.time()
+        cs.activate(self.cid, "张三", "u1", now=base)
+        self.assertTrue(cs.probe_followup(self.cid, "张三", now=base + 100))
+        rec = cs.get_active(self.cid, "张三", now=base + 100)
+        self.assertAlmostEqual(rec["expires_at"], base + cs.SESSION_IDLE_TTL_SEC)
+        self.assertTrue(cs.followup(self.cid, "张三", "u1", now=base + 100))
+        rec2 = cs.get_active(self.cid, "张三", now=base + 100)
+        self.assertAlmostEqual(rec2["expires_at"],
+                               base + 100 + cs.SESSION_IDLE_TTL_SEC)
+
     def test_context_isolated_by_session_and_records_turns(self) -> None:
         cs.activate(self.cid, "张三", "u1")
         reply_bot.record_history(self.cid, "张三 问：第一问", "第一答", "张三")
