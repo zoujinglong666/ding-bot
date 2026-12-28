@@ -568,7 +568,9 @@ def needs_leave_template(text: str, defaults: dict | None = None,
         return False
     if _TEMPLATE_REQUEST_RE.search(raw):
         return True
-    if not is_leave_request(raw):
+    # 「是不是发起请假」由意图模型唯一裁决（调用方只在 leave_create 下调用本函数）；
+    # 这里仅保留查询/模板格式的解析边界，不再用关键词正则拍板请求语义。
+    if is_leave_query(raw):
         return False
     form = parse_leave_form(raw, now)
     if form:

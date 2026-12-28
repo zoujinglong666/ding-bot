@@ -724,6 +724,17 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-28 tab97342e）：评价别人请假被 admission 关键词判成发起请假
+           · 语义裁决归属模型：删除 admission 中 `leave_flow.is_leave_request` /
+             `is_leave_query` / `needs_leave_template` 的关键词分支；admission 仅保留
+             「该用户已有请假草稿」的状态型续跑（草稿是用户上一轮确定状态，非关键词猜测）；
+           · `_stage_intent` 新增唯一落地点 `maybe_handle_leave_intent(ctx, intent)`：
+             仅模型给出 `leave_create` / `leave_query` 时进入请假流程；群聊隐私边界不变
+             （create 静默转私聊、query 仅提示去私聊），私聊仍回模板/续跑草稿；
+           · `leave_flow.needs_leave_template` 去掉 `is_leave_request` 语义门槛；
+             意图规则 10 同步说明「评价别人请假/讨论别人休假不是 leave_create」；
+           · 回归：`tests/test_leave_template.py`、`tests/test_core_selfcheck_fixes.py`、
+             黄金 `leave_commentary_not_preempted`；坑 55 见 `docs/PITFALLS.md`。
   已修（2026-12-28 t9d90a0e3）：创作/交付给全群的内容不得误判为 @全体成员广播
            · `semantic_labels` 新增 `mention_all_request` 示例语义集 + 唯一 helper
              `is_mention_all_request(question)`（yes=明确要求艾特/通知/提醒全群；

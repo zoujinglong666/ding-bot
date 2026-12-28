@@ -8959,6 +8959,63 @@ class _TurnState:
             self.chat_id, answer, self.question, self.sender, self.sender_id, tag)
 
 
+async def maybe_handle_leave_intent(ctx: _TurnState, intent: dict) -> Decision | None:
+    """请假意图的唯一落地处：只信意图模型给出的 leave_create / leave_query。
+
+    群聊隐私边界不变：leave_create 静默转投私聊；leave_query 在群里只提示去私聊。
+    规则/解析只负责请假字段抽取与草稿续跑，不再由 admission 的正则决定「是不是请假」。
+    """
+    if not ctx.admin or not isinstance(intent, dict):
+        return None
+    name = str(intent.get("intent") or "").strip()
+    if name not in ("leave_create", "leave_query"):
+        return None
+    from app.flows import leave_flow
+    if name == "leave_query":
+        if not ctx.is_dm:
+            return _reply(
+                "请假记录涉及隐私，请到和自己的聊天窗口里发「查看我的请假」。",
+                "LEAVE-QUERY-PRIVACY")
+        qctx = {"chat_id": ctx.chat_id, "sender": ctx.sender, "sender_id": ctx.sender_id,
+                "question": ctx.question}
+        text, _obs = await _run_tool_impl(
+            "list_approvals",
+            {"scope": "submitted", "limit": 10, "keyword": "休假申请"},
+            qctx, timeout=60)
+        if text.startswith(TOOL_GUARD_PREFIX):
+            text = text[len(TOOL_GUARD_PREFIX):].strip()
+        return _reply(text, "LEAVE-QUERY")
+    # leave_create：群里静默转私聊，群里不回任何假期细节
+    if not ctx.is_dm:
+        if await _redirect_leave_to_dm(ctx.evt, ctx.question):
+            return _stop()
+        return _reply(
+            "请假涉及隐私，请先在和自己的聊天窗口里打开私聊入口后再试；"
+            "当前私聊入口暂不可用，群里不会展示请假详情。", "LEAVE-DM-DOWN")
+    if not ctx.raw_text:
+        return None
+    ukey = str(ctx.sender_id or ctx.sender or "").strip()
+    defaults = {
+        "agent": leave_flow.user_default(ukey, "agent"),
+        "hire_date": leave_flow.user_default(ukey, "hire_date"),
+    }
+    if leave_flow.needs_leave_template(ctx.question, defaults):
+        return _reply(leave_flow.build_leave_template(defaults), "LEAVE-TEMPLATE")
+    leave_reply = await maybe_continue_leave(
+        ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question)
+    if leave_reply:
+        return _reply(leave_reply, "LEAVE")
+    if leave_flow.detect_confirm(ctx.question):
+        return _reply(
+            "现在没有待提交的请假方案（可能已经提交，或草稿超过 15 分钟失效了）。"
+            "要请假直接说一句「明天请一天病假」就行。", "LEAVE")
+    leave_reply = await _leave_fast_run(
+        _leave_args_from_text(ctx.question),
+        {"chat_id": ctx.chat_id, "sender": ctx.sender, "sender_id": ctx.sender_id,
+         "question": ctx.question})
+    return _reply(leave_reply, "LEAVE")
+
+
 async def _stage_admission(ctx: _TurnState) -> Decision:
     """准入：白名单 / 私聊固定回复 / 安全边界 / 确定性命令 / 图片 / 请假 / URL 直取。"""
     verdict = decide_inbound(
@@ -9038,21 +9095,20 @@ async def _stage_admission(ctx: _TurnState) -> Decision:
     elif ctx.media_only:
         await _say(ctx.chat_id, "图片/文件没读懂，可以补一句文字说明想让我做什么吗？🙏")
         return _stop()
-    # 请假草稿续跑：草稿已记住类型/时间，用户回「明天」「病假」「确认提交」
-    # 直接续跑，比走意图模型快一个数量级，也避免模型重新问一遍。
+    # 请假草稿续跑只按「该用户确有草稿」这一状态触发（不是靠关键词猜请假意图）。
+    # 首次发起/查询请假统一交意图阶段按模型 intent=leave_create/leave_query 路由；
+    # 2026-12-28 tab97342e：「今天陈潘故意请假不来开会，评价下这种行为」被关键词
+    # 误判成发起请假并回了请假模板，语义裁决不能再由 admission 正则拍板。
     if ctx.admin:
         from app.flows import leave_flow
         if not ctx.is_dm:
-            # 群里发起或续聊请假：一个字都不回，整单转到私聊控制台执行。
-            # 群里出现假期类型/时间/事由/代理人就等于全公司广播，隐私优先。
+            # 群里已有草稿：一个字都不回，整单转到私聊控制台执行（隐私优先）。
             has_draft = bool(leave_flow.load_draft(
                 leave_flow.draft_key(ctx.chat_id, ctx.sender_id, ctx.sender)))
-            if has_draft or (ctx.raw_text and leave_flow.is_leave_request(ctx.question)):
+            if has_draft:
                 if await _redirect_leave_to_dm(ctx.evt, ctx.question):
                     return _stop()
-                # 2026-12-08 修复：私聊不可用改为 fail-closed，只回一句不含
-                # 假期类型/时间/事由/代理人的提示。
-                # 原因：旧代码此时继续走群内请假快路径，等于把隐私方案广播到群里。
+                # 私聊不可用改为 fail-closed，只回一句不含假期类型/时间/事由/代理人的提示。
                 return _reply(
                     "请假涉及隐私，请先在和自己的聊天窗口里打开私聊入口后再试；"
                     "当前私聊入口暂不可用，群里不会展示请假详情。", "LEAVE-DM-DOWN")
@@ -9069,55 +9125,16 @@ async def _stage_admission(ctx: _TurnState) -> Decision:
             if bug_url:
                 zreply = await zentao_flow.start(ctx.chat_id, ctx.sender_id, bug_url)
                 return _reply(zreply, "ZENTAO")
-        # 2026-12-08 修复：「查看我的请假」走审批查询，不再误回请假模板。
-        # 原因：查询语义含“请假”二字，旧快路径把它当成发起请假。
-        if ctx.raw_text and leave_flow.is_leave_query(ctx.question):
-            if not ctx.is_dm:
-                return _reply(
-                    "请假记录涉及隐私，请到和自己的聊天窗口里发「查看我的请假」。",
-                    "LEAVE-QUERY-PRIVACY")
-            qctx = {"chat_id": ctx.chat_id, "sender": ctx.sender, "sender_id": ctx.sender_id,
-                    "question": ctx.question}
-            text, _obs = await _run_tool_impl(
-                "list_approvals",
-                {"scope": "submitted", "limit": 10, "keyword": "休假申请"},
-                qctx, timeout=60)
-            if text.startswith(TOOL_GUARD_PREFIX):
-                text = text[len(TOOL_GUARD_PREFIX):].strip()
-            return _reply(text, "LEAVE-QUERY")
-        # 只发了一张图（多半是补病假条）：草稿已出方案就直接并进去重新预览
-        if ctx.img_desc and not ctx.raw_text:
-            leave_reply = await maybe_attach_leave_photo(ctx.chat_id, ctx.sender, ctx.sender_id)
+            # 只发了一张图（多半是补病假条）：草稿已出方案就直接并进去重新预览
+            if ctx.img_desc and not ctx.raw_text:
+                leave_reply = await maybe_attach_leave_photo(
+                    ctx.chat_id, ctx.sender, ctx.sender_id)
+                if leave_reply:
+                    return _reply(leave_reply, "LEAVE")
+            leave_reply = await maybe_continue_leave(
+                ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question)
             if leave_reply:
                 return _reply(leave_reply, "LEAVE")
-        # 2026-12-08 修复：未一次给全字段时先发可复制模板。
-        # 原因：原流程逐字段追问，用户要来回多轮；模板一次收齐类型/时间/事由/代理人。
-        if ctx.raw_text:
-            ukey = str(ctx.sender_id or ctx.sender or "").strip()
-            defaults = {
-                "agent": leave_flow.user_default(ukey, "agent"),
-                "hire_date": leave_flow.user_default(ukey, "hire_date"),
-            }
-            if leave_flow.needs_leave_template(ctx.question, defaults):
-                return _reply(leave_flow.build_leave_template(defaults), "LEAVE-TEMPLATE")
-        leave_reply = await maybe_continue_leave(
-            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question)
-        if leave_reply:
-            return _reply(leave_reply, "LEAVE")
-        # 首次请假请求：窄口径规则命中就直接进工具，省掉一轮意图模型。
-        # 只覆盖「明确在为自己发起请假」的说法，制度/查询类由 is_leave_request 挡掉。
-        # raw_text 为空说明只发了一张图：图片描述里的「请假」字样不能被当成用户请求。
-        if ctx.raw_text and leave_flow.is_leave_request(ctx.question):
-            if leave_flow.detect_confirm(ctx.question):
-                # 没有草稿却收到「确认提交」：多半是重复确认或已超时，别新建一单
-                return _reply(
-                    "现在没有待提交的请假方案（可能已经提交，或草稿超过 15 分钟失效了）。"
-                    "要请假直接说一句「明天请一天病假」就行。", "LEAVE")
-            leave_reply = await _leave_fast_run(
-                _leave_args_from_text(ctx.question),
-                {"chat_id": ctx.chat_id, "sender": ctx.sender, "sender_id": ctx.sender_id,
-                 "question": ctx.question})
-            return _reply(leave_reply, "LEAVE")
     # 显式 URL + 总结要求：直接抓原文，不走 search_web 猜主题。
     if await maybe_summarize_url(
             ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.deadline, ctx.reply):
@@ -9235,6 +9252,11 @@ async def _stage_intent(ctx: _TurnState) -> Decision:
     if str(intent.get("intent") or "") == ABSTAIN_INTENT:
         note = str(intent.get("clarify_question") or ABSTAIN_CLARIFY)
         return _reply(f"{display_name(ctx.sender, ctx.sender_id)}，{note}", "ABSTAIN")
+
+    # 请假只在模型判出 leave_create / leave_query 后进入流程（不再靠 admission 关键词）。
+    leave_decision = await maybe_handle_leave_intent(ctx, intent)
+    if leave_decision is not None:
+        return leave_decision
 
     # 2026-12-08 新增：优先意图接统一 mode/missingSlots 门禁，其余意图仅影子观察。
     # 原因：confidence/actionable_plan 互相覆盖造成“查询变创建、吐槽变查人”。

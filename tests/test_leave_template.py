@@ -77,6 +77,35 @@ class TestLeaveTemplate(unittest.TestCase):
         self.assertEqual(args.get("agent"), "邹京龙")
         self.assertEqual(args.get("hire_date"), "2025-09-18")
 
+    def test_only_model_leave_intent_enters_leave_flow(self) -> None:
+        """tads/tab97342e：评价别人请假不是 leave_create，不得进入请假模板流程。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        ctx = SimpleNamespace(admin=True, is_dm=False, evt={},
+                              question="今天陈潘故意请假不来开会，评价下这种行为")
+        self.assertIsNone(asyncio.run(rb.maybe_handle_leave_intent(
+            ctx, {"intent": "chitchat", "slots": {"casual_mode": "banter"}})))
+        self.assertIsNone(asyncio.run(rb.maybe_handle_leave_intent(
+            ctx, {"intent": "general", "slots": {}})))
+        # 模型明确给出 leave_create 时才转私聊，群里不展示详情
+        ctx_leave = SimpleNamespace(admin=True, is_dm=False,
+                                    evt={"conversation_id": "cid-g"}, question="我要请假")
+        with patch.object(rb, "_redirect_leave_to_dm", AsyncMock(return_value=True)):
+            dec = asyncio.run(rb.maybe_handle_leave_intent(
+                ctx_leave, {"intent": "leave_create", "slots": {}}))
+        self.assertIsNotNone(dec)
+        self.assertEqual(dec.action, rb.STOP)
+        # 私聊里模型判 leave_create 仍回可复制模板（正常请假链路不受影响）
+        dm = SimpleNamespace(admin=True, is_dm=True, chat_id="cid-dm-test",
+                             sender="邹京龙", sender_id="u-leave-test",
+                             question="我要请假", raw_text="我要请假", evt={})
+        dec_dm = asyncio.run(rb.maybe_handle_leave_intent(
+            dm, {"intent": "leave_create", "slots": {}}))
+        self.assertIsNotNone(dec_dm)
+        self.assertIn("请假模板", getattr(dec_dm, "answer", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -600,7 +600,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 7 谁发言最多/发言量排名/每个人发言几条/今天发言量 → speaker_stats，绝不判 unspoken。
 8 evidence 1~3 条，quote 逐字取自原文；competing_intents 最多 1 条，写清区分依据。
 9 吐槽/调侃/评价某人/开玩笑 → chitchat(banter)，plan 为空，禁止查通讯录；分析性格/画像/人设/根据聊天记录看某人是什么样的人 → chitchat(persona_observation)，plan 指向本群聊天记录；无明确人名先 ask_clarify。
-10 查看我的请假/请假进度/查请假记录 → leave_query；我要请假/明天请病假 → leave_create。
+10 查看我的请假/请假进度/查请假记录 → leave_query；我要请假/明天请病假 → leave_create。评价别人请假、讨论别人休假或公司请假现象不是 leave_create（按 chitchat/general 回应）。
 11 next_action：commit=已确定，ask_clarify=补槽位，probe_data=取证，retrieve_context=取更多上下文，delegate=交子识别器，abort=越权。need_clarify 时只问一个点。
 12 按原文语义填写 slots.dept/role/gender/answer_shape/time：有就填，没有不添加，允许组合（「我们部门的女运维有哪几个」→ dept=我们部门,gender=女,role=运维,answer_shape=list）。
 13 高管 criteria 由代码补全，无需输出。

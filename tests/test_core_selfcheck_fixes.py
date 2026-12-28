@@ -38,7 +38,9 @@ CID_B = "cid-self-b"
 class _Semantics:
     risk_flags: set[str] = set()
     command: str = ""
-    decision = SimpleNamespace(as_log_dict=lambda: {})
+    decision = SimpleNamespace(
+        as_log_dict=lambda: {}, raw_intent="", intent="", conflicts=(), route="",
+        apply_to=lambda d: d)
 
     def as_log_dict(self) -> dict:
         return {}
@@ -92,7 +94,11 @@ class TestPrivacyAndDelivery(unittest.TestCase):
                  patch.object(rb, "maybe_handle_merge_command", AsyncMock(return_value=False)), \
                  patch.object(rb, "describe_inbound_image", AsyncMock(return_value=None)), \
                  patch.object(leave_flow, "load_draft", return_value=None), \
-                 patch.object(leave_flow, "is_leave_request", return_value=True), \
+                 patch.object(rb, "classify_intent_llm", AsyncMock(return_value={
+                     "intent": "leave_create", "capability": "leave_create",
+                     "source": "llm", "confidence": 0.9, "slots": {},
+                     "sub_questions": [{"text": "明天请一天病假", "answer_type": "text"}],
+                     "plan": [], "next_action": "commit"})), \
                  patch.object(rb, "_redirect_leave_to_dm", AsyncMock(return_value=False)), \
                  patch.object(rb, "maybe_continue_leave", AsyncMock(return_value=None)), \
                  patch.object(rb, "_leave_fast_run",

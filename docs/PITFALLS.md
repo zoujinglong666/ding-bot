@@ -3027,6 +3027,41 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 55：评价别人请假被 admission 关键词判成「发起请假」回模板（2026-12-28 tab97342e）
+
+### 现象
+
+问「今天陈潘故意请假不来开会，评价下这种行为」：
+
+- 意图模型都没调用（`stage.completed admission action=reply tag=LEAVE-TEMPLATE`）；
+- admission 里 `leave_flow.is_leave_request(ctx.question)` 命中「请假」二字，
+  直接转私聊并回「请假模板（复制下面几行填写…）」；意图变成 `exit:LEAVE-TEMPLATE`。
+
+### 根因
+
+「是不是请假请求 / 查询」是语义判断，却由 `leave_flow` 的 `_LEAVE_CUE_RE` 等正则
+在 admission（模型之前）拍板；第三方评论只要含「请假」就被抢成发起请假，
+违反「语义归模型、规则只做解析」的边界（同 J1/病灶 A）。
+
+### 修法（语义归模型，admission 只留状态型草稿续跑）
+
+- 删除 admission 中 `is_leave_request/is_leave_query/needs_leave_template` 的语义分支；
+  admission 仅保留「该用户在该会话确实存在未完成请假草稿」的状态驱动续跑（草稿是
+  用户自己上一轮发起的确定状态，不是关键词猜测），以及私聊图片补病假条/禅道命令；
+- `_stage_intent` 新增唯一落地函数 `maybe_handle_leave_intent(ctx, intent)`：
+  只在模型给出 `leave_create` / `leave_query` 时进入请假流程；群体隐私边界不变
+  （leave_create 群聊静默转私聊；leave_query 群聊只提示去私聊）；
+- `leave_flow.needs_leave_template` 去掉 `is_leave_request` 语义门槛（由调用方按
+  `leave_create` 进入），只保留表单/日期字段解析与查询边界；
+- 意图提示规则 10 同步说明「评价别人请假/讨论别人休假不是 leave_create（按
+  chitchat/general）」，提示与代码约束同时落地；
+- 回归：`tests/test_leave_template.py`（chitchat/general 不进流程、leave_create 群转私聊、
+  私聊仍回模板）、`tests/test_core_selfcheck_fixes.py`（私聊不可用 fail-closed）、
+  黄金 `leave_commentary_not_preempted`；离线回放该句已走 chitchat 并正常评价，
+  不再触发请假模板。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

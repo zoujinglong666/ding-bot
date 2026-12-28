@@ -241,6 +241,23 @@ def _sandbox_pure_import_unicodedata() -> str:
     return f"name=CJK UNIFIED IDEOGRAPH-9648 ok={str(ok).lower()}"
 
 
+def _leave_commentary_not_preempted() -> str:
+    """2026-12-28 tab97342e：请假流程只由模型 leave_create/leave_query 触发。"""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    ctx = SimpleNamespace(admin=True, is_dm=False, evt={}, question="评价下这种行为")
+    a = asyncio.run(reply_bot.maybe_handle_leave_intent(ctx, {"intent": "chitchat"}))
+    b = asyncio.run(reply_bot.maybe_handle_leave_intent(ctx, {"intent": "general"}))
+    leave_ctx = SimpleNamespace(admin=True, is_dm=False, evt={}, question="我要请假")
+    with patch.object(reply_bot, "_redirect_leave_to_dm", AsyncMock(return_value=True)):
+        dec = asyncio.run(reply_bot.maybe_handle_leave_intent(
+            leave_ctx, {"intent": "leave_create", "slots": {}}))
+    ok = a is None and b is None and dec is not None and dec.action == reply_bot.STOP
+    return f"chat={a is None} general={b is None} leave_stop={dec is not None} ok={str(ok).lower()}"
+
+
 def _whole_org_guard_not_per_person_metric() -> str:
     """2026-12-28 t8491f9f5：全公司姓名笔画不是 whole_org 人数快路径。"""
     from app.agent_core.fast_path import model_allows_fast_path
@@ -5998,6 +6015,11 @@ def build_cases() -> list[Case]:
         C("context_clarify_merge", "纯文本澄清后用户补充必须合并回原任务，不被当成新问题",
           "parked=True merged_ok=True", _context_clarify_merge_actual, match="eq",
           repro="见 _context_clarify_merge_actual：2026-12-21 百家姓第1/第3姓氏多轮断链事故"),
+        C("leave_commentary_not_preempted",
+          "2026-12-28 黄金：评价别人请假不进入请假流程，仅模型 leave_create 触发",
+          "chat=True general=True leave_stop=True ok=true",
+          _leave_commentary_not_preempted, match="eq",
+          repro="tab97342e：admission 关键词正则曾把评论请假抢成请假模板"),
         C("sandbox_pure_import_unicodedata",
           "2026-12-28 黄金：受限计算只放行纯计算模块（含 unicodedata），不含专用数据补丁",
           "name=CJK UNIFIED IDEOGRAPH-9648 ok=true",
@@ -6662,7 +6684,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=9982 compact=True sparse_schema=True no_ignored=True "
+          "chars=10041 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",
