@@ -33,7 +33,7 @@
 - INTENT_TIMEOUT  意图链总预算的基准（默认 15），总预算 = 基准 × 候选数
 - LLM_RETRY_MAX    502/503/504/超时/连接抖动等可重试错误的最大尝试次数，默认 3
 - MEDIA_BASE_URL      视频生成网关地址，默认沿用原 Agnes hub
-- SENSENOVA_IMAGE_MODEL 生图模型，默认 sensenova-u1.5-lite（SenseNova U 系列）
+- SENSENOVA_IMAGE_MODEL 生图模型，默认 sensenova-u1.6-lite（SenseNova U 系列）
 生图端点/密钥复用 SENSENOVA_BASE_URL / SENSENOVA_API_KEY（见 vision_tools）。
 """
 from __future__ import annotations
@@ -58,8 +58,9 @@ DEFAULT_MODEL = "THUDM/GLM-Z1-9B-0414"
 DEFAULT_INTENT_MODEL = "Qwen/Qwen3-8B"
 DEFAULT_MEDIA_BASE = "https://apihub.agnes-ai.com/v1"
 # 生图已切到 SenseNova U 系列（兼容 OpenAI /v1/images/generations）。
-# 通用文生图选 u1.5-lite；u1-fast 是信息图专用、尺寸固定在 2K 比例，不适合普通生图。
-DEFAULT_IMAGE_MODEL = "sensenova-u1.5-lite"
+# 通用文生图选 u1.6-lite（/v1/models 实际可用的最新通用模型；旧 u1.5-lite 已下线，
+# 继续用会返回 model is not found，见 2026-12-28 t0e8204d2）。
+DEFAULT_IMAGE_MODEL = "sensenova-u1.6-lite"
 DEFAULT_VIDEO_MODEL = "agnes-video-2.5-flash"
 
 

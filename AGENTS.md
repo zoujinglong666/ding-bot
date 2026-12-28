@@ -724,6 +724,17 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已优化（2026-12-28）：magpie 主模型延迟/429 与生图模型下线
+           · 实测 deepseek-flash 经 magpie 有 429 tpm exhausted/超时，intent p50 11.6s、
+             intent_warm 20/89 失败；生产 `.env` 主模型链与意图链均改为
+             `token-sensenova/sensenova-6.9-flash,token-sensenova/deepseek-flash`，
+             `INTENT_ATTEMPT_TIMEOUT` 20→12s；
+           · `model_gateway.DEFAULT_IMAGE_MODEL` 由下线的 `sensenova-u1.5-lite`
+             改为实际可用的 `sensenova-u1.6-lite`（t0e8204d2 生图失败根因）；
+           · `rag_lite` 重排 TOP_N 20→15、超时 3→5s（此前 13 次全超时取消），
+             支持 `RAG_RERANK_TOP_N` / `RAG_RERANK_TIMEOUT` 环境变量；
+           · `INTENT_WARM_MIN_QUIET` 默认 3→0：任何活跃回合都不并发预热；
+           · 回归：`tests/test_image_retry.py`；坑 57 见 `docs/PITFALLS.md`。
   已修（2026-12-28）：全量排查 admission 关键词预判（审批/提醒/禅道同类错误）
            · `maybe_handle_approval_command` 改为整句锚定 `_APPROVAL_CMD_RE`
              （仅「同意/通过/拒绝/驳回 + 审批[序号|标题]」），无语义子串搜索；

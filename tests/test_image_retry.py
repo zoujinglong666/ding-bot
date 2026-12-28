@@ -24,7 +24,7 @@ class TestImageProviderSenseNova(unittest.TestCase):
     def test_image_model_defaults_to_sensenova(self) -> None:
         # reply_bot 导入时会 load_dotenv(override=True)，必须显式置空避免本机 .env 干扰。
         with patch.dict("os.environ", {"MEDIA_IMAGE_MODEL": "", "SENSENOVA_IMAGE_MODEL": ""}):
-            self.assertEqual(model_gateway.image_model(), "sensenova-u1.5-lite")
+            self.assertEqual(model_gateway.image_model(), "sensenova-u1.6-lite")
 
     def test_image_endpoint_and_key_use_sensenova(self) -> None:
         with patch.dict("os.environ", {

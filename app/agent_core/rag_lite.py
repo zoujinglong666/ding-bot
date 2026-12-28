@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from dataclasses import dataclass, replace
 from collections.abc import Awaitable, Callable, Iterable
@@ -18,9 +19,11 @@ from collections.abc import Awaitable, Callable, Iterable
 W_KEYWORD = 0.45
 W_BIGRAM = 0.40
 W_RECENCY = 0.15
-# LLM 重排只处理字面召回的前 N 条，控制 token 与延迟
-LLM_TOP_N = 20
-LLM_TIMEOUT = 3.0
+# LLM 重排只处理字面召回的前 N 条，控制 token 与延迟。
+# 2026-12-28 实测：3 秒超时下重排几乎 100% 被取消（白花 3 秒后回退字面排序）；
+# 缩到 15 条 + 5 秒预算，主模型用快速 SenseNova 时可在预算内完成。
+LLM_TOP_N = max(4, int(os.getenv("RAG_RERANK_TOP_N", "15") or 15))
+LLM_TIMEOUT = max(1.0, float(os.getenv("RAG_RERANK_TIMEOUT", "5.0") or 5.0))
 # 重排后送进上下文的最大条数（原文保真，不做总结）
 @dataclass(frozen=True)
 class RankedMessage:

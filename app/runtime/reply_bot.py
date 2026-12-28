@@ -1041,8 +1041,8 @@ INTENT_WARM_INTERVAL = float(os.getenv("INTENT_WARM_INTERVAL", "240"))
 # 影子切换开关（默认关）：开启后意图系统提示词改为 200 字符核心 +
 # TOOL_REGISTRY / CAPABILITIES / OUTPUT_FIELDS 代码派生契约，标签示例只留观测/向量召回。
 COMPACT_INTENT_PROMPT = os.getenv("COMPACT_INTENT_PROMPT", "0") == "1"
-# 缓存预热不与在线请求争用模型通道：活跃回合超过阈值时跳过本轮预热。
-INTENT_WARM_MIN_QUIET = float(os.getenv("INTENT_WARM_MIN_QUIET", "3.0"))
+# 缓存预热不与在线请求争用模型通道：默认任何活跃回合都不预热（阈值 0）。
+INTENT_WARM_MIN_QUIET = float(os.getenv("INTENT_WARM_MIN_QUIET", "0"))
 _ACTIVE_TURNS = 0
 
 

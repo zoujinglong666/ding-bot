@@ -3091,6 +3091,37 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 57：magpie 主模型 429/超时拖慢整轮 + 生图模型下线（2026-12-28 深度优化）
+
+### 实测证据
+
+切到 magpie 网关后统计 `journal_events.model.called`（2026-12-28 全天）：
+
+- `token-sensenova/sensenova-6.9-flash`：intent_warm 228 次 0 失败，p50 约 1.0s；
+  answer p50 约 4.4s；
+- `token-sensenova/deepseek-flash`：intent_warm 89 次 20 次失败，p50 约 4.0s、均值 8.3s；
+  intent p50 11.6s；探针直连还会 429 `tpm exhausted` 或 30s 超时。
+  多轮任务里 rerank/answer/intent 被它拖到 40–49s，且失败后才切 sensenova。
+
+同时 `t0e8204d2`「来一张美女」失败日志是 SenseNova 返回
+`model is not found`：`/v1/models` 实际提供 `sensenova-u1.6-lite`，旧默认
+`sensenova-u1.5-lite` 已下线。
+
+### 优化
+
+- 生产 `.env`（不入库）主模型链与意图链均调换为
+  `token-sensenova/sensenova-6.9-flash,token-sensenova/deepseek-flash`；
+  `INTENT_ATTEMPT_TIMEOUT` 20→12s（主候选卡住时更快切兜底）；
+- `model_gateway.DEFAULT_IMAGE_MODEL` 改为 `sensenova-u1.6-lite`（实测可生成并返回 URL）；
+- `rag_lite` 重排：`LLM_TOP_N` 20→15（可用 `RAG_RERANK_TOP_N` 调）、
+  超时 3s→5s（`RAG_RERANK_TIMEOUT`）。此前 13 次重排 0 次成功（全部在 3s 被取消，
+  白花时间后回退字面排序）；缩候选 + 给足预算后快速模型可在预算内完成；
+- `INTENT_WARM_MIN_QUIET` 默认 3→0：默认任何活跃回合都不再启动预热请求（原逻辑允许
+  1–3 个在线回合时并发预热，和在线请求争用通道）；
+- 回归：`tests/test_image_retry.py`（默认生图模型）+ 全量 pytest / 黄金。
+
+---
+
 # 附：验证命令速查
 
 ```powershell
