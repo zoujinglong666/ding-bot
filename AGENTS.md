@@ -724,6 +724,18 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-28 t60ec8799）：姓名笔画计算缺数据源 + 截断工具 JSON 空参数空转
+           · 新增只读 `app/agent_core/chinese_strokes.py`（Make Me a Hanzi 主数据 +
+             Unihan 生僻字兜底，压缩数据 `data/chinese_strokes.json.zlib` 随仓库分发）：
+             `chinese_strokes(text)` 返回每字符笔画数列表（非汉字/未收录 None）；
+           · `code_sandbox` 将 `chinese_strokes` 作为只读内置函数暴露，并允许纯计算模块
+             `unicodedata`；契约 / planner / ReAct 提示 / 失败建议同步说明
+             「姓名笔画必须用 `chinese_strokes(text)`，不要心算/伪装实现」；
+           · `answer_with_tools` 解析 `[TOOL]` 参数时，被 max_tokens 截断缺少闭合 `}`
+             的 JSON 不再退化为 `{}`（旧行为导致连续多轮「缺少必填参数 code」空转），
+             改为 JSON 解析失败回喂模型修正；
+           · 回归：`tests/test_chinese_strokes.py`、黄金 `sandbox_chinese_strokes_helper`；
+             坑 53 见 `docs/PITFALLS.md`。
   已修（2026-12-28 t8491f9f5）：模型空回复与全公司笔画被 whole_org 抢答
            · `model_gateway._with_thinking` 同时传 `enable_thinking` 与
              `thinking: {"type": "enabled"|"disabled"}`，真正关闭 SenseNova/magpie 思考链

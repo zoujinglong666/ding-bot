@@ -16,7 +16,8 @@ PLANNER_SYSTEM = (
     "日期间隔）→必须调用 run_calculation 写代码穷举求解，禁止心算或凭直觉给数字；"
     "run_calculation 的代码不能引用外部变量或 globals；少量上一步结果可写进 code，"
     "大量结构化结果（如全公司成员名单）用参数 data=\"$1\" 传入并在代码里读 data；"
-    "代码只能 import 纯计算模块（itertools/math/collections/functools/statistics/decimal/fractions/datetime/string），"
+    "代码只能 import 纯计算模块（itertools/math/collections/functools/statistics/decimal/fractions/datetime/string/unicodedata），"
+    "内置只读函数 chinese_strokes(text) 返回每个字符的笔画数列表（非汉字/未收录为 None），姓名笔画必须用它；"
     "日期计算用 datetime，禁止 import time/random/os/sys；"
     "发言统计/谁最多/谁没发言走 search_chat 且不传 keyword，工具会直接返回全量计数；"
     "观点建议→need_tools=false；操作指令→先确认对象再执行。\n"
@@ -196,7 +197,8 @@ PLANNER_TOOL_HINTS = {
     "set_reminder": '定时提醒；参数 interval_minutes、times、text',
     "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）、'
                         '可选 data（上一步工具 JSON，如 "$1"；代码中用 data 变量读取，如 data["names"]）；'
-                        '仅可 import itertools/math/collections/functools/statistics/decimal/fractions/datetime/string，'
+                        '仅可 import itertools/math/collections/functools/statistics/decimal/fractions/datetime/string/unicodedata，'
+                        '内置只读函数 chinese_strokes(text) 返回每个字符笔画数列表（非汉字/未收录为 None，姓名笔画必须用它）；'
                         '日期计算用 datetime，禁止 import time/random/os/sys，禁止访问 globals/外部变量',
 }
 

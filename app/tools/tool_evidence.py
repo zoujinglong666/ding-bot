@@ -184,8 +184,10 @@ def classify_tool_failure(obs: str) -> dict:
             guide = suggestion
             if "不允许导入" in detail or "没有输出" in detail:
                 guide = ("只允许导入纯计算模块（itertools/math/collections/functools/"
-                         "statistics/decimal/fractions/datetime/string）；日期计算用 datetime，"
-                         "不要 import time/random/os/sys 等；用 print(...) 或 result 变量输出结果")
+                         "statistics/decimal/fractions/datetime/string/unicodedata）；"
+                         "姓名笔画用内置只读函数 chinese_strokes(text)（返回每字符笔画数列表）；"
+                         "日期计算用 datetime，不要 import time/random/os/sys 等；"
+                         "用 print(...) 或 result 变量输出结果")
             elif "语法错误" in detail:
                 guide = ("检查代码语法与参数引用（如 $N 引用需作为完整参数值且前序步骤成功），"
                          "简化代码后重试")

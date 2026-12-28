@@ -2721,8 +2721,11 @@ TOOL_REGISTRY = ToolRegistry({
     },
     "run_calculation": {
         "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）；"
-                "仅允许导入 itertools/math/collections/functools/statistics/decimal/fractions/datetime/string，"
-                "不要 import time/random/os/sys；用 print(...) 或 result 输出结果；"
+                "仅允许导入 itertools/math/collections/functools/statistics/decimal/fractions/"
+                "datetime/string/unicodedata，不要 import time/random/os/sys；"
+                "内置只读函数 chinese_strokes(text) 返回每个字符的笔画数列表（非汉字/未收录为 None），"
+                "姓名笔画等必须用它，不要靠心算或伪装实现；"
+                "用 print(...) 或 result 输出结果；"
                 "可选 data=\"$N\" 接收上一步工具 JSON 数据，代码中通过变量 data 读取（如 data['names']）",
         "params": {"code": {"required": True, "type": "str"},
                    "data": {"required": False, "type": "str",
@@ -5182,13 +5185,15 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
             text = await _finalize_text(text)
             return text, tool_used
         tool_name = m.group(1)
-        arg_str = (m.group(2) or "{}").strip()
-        # 截取完整 JSON（从第一个 { 到最后一个 }，容忍 LLM 后面又追加了文字/第二个标记）
-        if arg_str.startswith("{"):
-            s, e = arg_str.find("{"), arg_str.rfind("}")
-            arg_str = arg_str[s:e + 1] if e > s else "{}"
+        # 截取完整 JSON（从第一个 { 到最后一个 }，容忍 LLM 后面又追加了文字/第二个标记）。
+        # 末尾被 max_tokens 截断（没有闭合 }）必须判为 JSON 解析失败，不能伪装成 {}：
+        # 2026-12-28 t60ec8799 模型长代码被截断后解析成空参数，连续 8 轮报缺 code。
+        arg_text = (m.group(2) or "").strip()
+        if arg_text.startswith("{"):
+            s, e = arg_text.find("{"), arg_text.rfind("}")
+            arg_text = arg_text[s:e + 1] if e > s else arg_text
         try:
-            raw_args = json.loads(arg_str or "{}")
+            raw_args = json.loads(arg_text or "{}")
             if not isinstance(raw_args, dict):
                 raw_args = {}
         except json.JSONDecodeError:

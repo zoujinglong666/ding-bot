@@ -229,6 +229,25 @@ def _clarify_before_fast_path_actual() -> str:
     return "OK"
 
 
+def _sandbox_chinese_strokes_helper() -> str:
+    """2026-12-28 t60ec8799：受限计算内置汉字笔画查询，不再靠 import 猜或编造。"""
+    from app.agent_core import code_sandbox
+
+    out = code_sandbox.run(
+        'names = data["names"]\n'
+        'vals = []\n'
+        'for n in names:\n'
+        '    ss = [x for x in chinese_strokes(n) if x]\n'
+        '    vals.append((sum(ss), len(ss), n))\n'
+        'print(max(vals)[0], min(vals)[0])\n'
+        'import unicodedata\n'
+        'print(unicodedata.name(chr(0x9648)))',
+        data={"names": ["\u738b\u4e8c", "Aaron\uff08\u9648\u798f\uff09", "\u674e\u4e00"]},
+    )
+    ok = ("20 6" in out and "CJK UNIFIED IDEOGRAPH-9648" in out)
+    return f"out_lines={len(out.splitlines())} ok={str(ok).lower()}"
+
+
 def _whole_org_guard_not_per_person_metric() -> str:
     """2026-12-28 t8491f9f5：全公司姓名笔画不是 whole_org 人数快路径。"""
     from app.agent_core.fast_path import model_allows_fast_path
@@ -5986,6 +6005,11 @@ def build_cases() -> list[Case]:
         C("context_clarify_merge", "纯文本澄清后用户补充必须合并回原任务，不被当成新问题",
           "parked=True merged_ok=True", _context_clarify_merge_actual, match="eq",
           repro="见 _context_clarify_merge_actual：2026-12-21 百家姓第1/第3姓氏多轮断链事故"),
+        C("sandbox_chinese_strokes_helper",
+          "2026-12-28 黄金：受限计算内置 chinese_strokes(text) 并允许 unicodedata",
+          "out_lines=2 ok=true",
+          _sandbox_chinese_strokes_helper, match="eq",
+          repro="t60ec8799：姓名笔画计算曾因 import unicodedata 被沙箱拒绝"),
         C("whole_org_guard_not_per_person_metric",
           "2026-12-28 黄金：全公司姓名笔画不得被 whole_org 人数快路径抢答",
           "bad_gate=False good_gate=True ok=true",

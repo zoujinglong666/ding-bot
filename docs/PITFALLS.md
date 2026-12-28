@@ -2970,6 +2970,37 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 53：姓名笔画计算被沙箱拒绝 import unicodedata + 截断工具 JSON 空参数重试（2026-12-28 t60ec8799）
+
+### 现象
+
+问全公司姓名笔画最多/最少：
+
+1. 第一次 `run_calculation` 代码 `import unicodedata` 被沙箱拒绝
+   （`code_error`，仅允许纯计算模块）；
+2. 后续多轮回答模型输出超长代码被 `max_tokens=2048` 截断，
+   `[TOOL] run_calculation {"code": "..."` 没有闭合 `}`，解析器却退化成 `{}`，
+   连续多次报「缺少必填参数 code」，整轮耗时 161s，最终只能答「查不到」。
+
+### 根因与修法
+
+- **笔画数据不该让模型心算或猜**：`unicodedata.name()` 本身也拿不到笔画数。
+  新增只读模块 `app/agent_core/chinese_strokes.py`（数据文件
+  `app/agent_core/data/chinese_strokes.json.zlib`，约 237KB）：
+  - 主数据 Make Me a Hanzi（简化字标准笔顺），Unihan kTotalStrokes 覆盖生僻字；
+  - 对外 `chinese_strokes(text)` 返回每个字符笔画数列表（非汉字/未收录为 `None`）；
+  - 受限计算沙箱把它作为只读内置函数暴露（不开放文件/网络），并允许纯计算模块
+    `unicodedata`；工具契约 / planner / ReAct 提示 / 失败建议同步说明「姓名笔画必须用
+    `chinese_strokes(text)`，不要心算或伪装实现」。
+- **截断的 `[TOOL]` JSON 不得伪装成空参数**：`answer_with_tools` 之前在没有闭合 `}` 时
+  把参数置为 `{}`；现在原样交给 `json.loads` 判解析失败并回喂模型修正，
+  避免「缺 code」空转多轮。
+- 回归：`tests/test_chinese_strokes.py`（真实笔画值、沙箱 helper/unicodedata、
+  截断 JSON 不执行空参数）、黄金 `sandbox_chinese_strokes_helper`；
+  magpie 网关离线回放同一问题已能实际算出最多/最少笔画并给出名单（无真实群发送）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell
