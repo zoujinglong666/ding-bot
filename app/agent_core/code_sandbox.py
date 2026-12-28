@@ -152,7 +152,7 @@ def _format(value: Any) -> str:
             else text[:MAX_OUTPUT_CHARS] + "…（结果已截断）")
 
 
-def _execute(code_obj: Any) -> str:
+def _execute(code_obj: Any, data: Any = None) -> str:
     printed: list[str] = []
     printed_chars = [0]
 
@@ -168,6 +168,8 @@ def _execute(code_obj: Any) -> str:
         "print": _print,
         "result": None,
     }
+    if data is not None:
+        safe_globals["data"] = data
     steps = [0]
 
     def _trace(frame, event, arg):
@@ -194,8 +196,12 @@ def _execute(code_obj: Any) -> str:
     return "\n".join(chunks)[:MAX_OUTPUT_CHARS]
 
 
-def run(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
-    """执行受限代码并返回可读结果；任何拒绝 / 失败都抛 CalculationError。"""
+def run(code: str, timeout: int = DEFAULT_TIMEOUT, data: Any = None) -> str:
+    """执行受限代码并返回可读结果；任何拒绝 / 失败都抛 CalculationError。
+
+    `data` 可传入上一步工具产出的结构化 JSON（只作为变量 `data` 暴露，不提供
+    文件/网络/外部变量访问能力）。
+    """
     source = str(code or "").strip()
     if not source:
         raise CalculationError("代码为空")
@@ -212,7 +218,7 @@ def run(code: str, timeout: int = DEFAULT_TIMEOUT) -> str:
 
     def _worker() -> None:
         try:
-            box.put(("ok", _execute(code_obj)))
+            box.put(("ok", _execute(code_obj, data)))
         except BaseException as exc:
             box.put(("err", exc))
 

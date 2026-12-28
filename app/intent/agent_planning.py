@@ -14,7 +14,8 @@ PLANNER_SYSTEM = (
     "3) 判断题型：事实查询→必须查；统计/集合/对比（谁没/最多/全部/占比/名单）→必须先取全量再计算，"
     "禁止用少量样本下结论；可枚举/可验证/精确计算（排列组合、真假约束、排名推理、计数、数值运算、"
     "日期间隔）→必须调用 run_calculation 写代码穷举求解，禁止心算或凭直觉给数字；"
-    "run_calculation 的代码不能引用外部变量或 globals，上一步结果要原样写进 code；"
+    "run_calculation 的代码不能引用外部变量或 globals；少量上一步结果可写进 code，"
+    "大量结构化结果（如全公司成员名单）用参数 data=\"$1\" 传入并在代码里读 data；"
     "代码只能 import 纯计算模块（itertools/math/collections/functools/statistics/decimal/fractions/datetime/string），"
     "日期计算用 datetime，禁止 import time/random/os/sys；"
     "发言统计/谁最多/谁没发言走 search_chat 且不传 keyword，工具会直接返回全量计数；"
@@ -85,9 +86,9 @@ PLANNER_SYSTEM = (
     "并从每组结果取前 M 个；姓氏是明确约束，不得解释成性别，也不得因为「不知道姓氏」就反问用户\n"
     "- 查人/主管优先 contacts{scope:profile}；查文档/表格先 search_drive；查纪要先用 minutes（传 id 读摘要/行动项）；查群消息用 search_chat\n"
     "- contacts{scope:search} 必须带 name/names/dept/role 至少一个过滤条件（limit 只是展示条数上限默认 8 最大 50，不能当过滤条件）；"
-    "全公司/全集团全员名单无法一次拉取（部门层级多会超时），不要用空过滤 contacts{scope:search,limit:...} 企图拉全员，"
-    "也不要用 dept_tree include_members 递归拉全公司成员；问全公司人数可直接回答人数统计，问全公司名单/逐人排序/笔画等"
-    "需如实说明通讯录接口只能按具体部门查成员并引导用户指定部门\n"
+    "全公司/全集团全员名单或逐人统计：用 contacts{scope:\"org_members\"} 一次读取全公司成员快照（后台只读缓存，可能提示稍后重试），"
+    "需要计算/排序时下一步调用 run_calculation{code:..., data:\"$1\"}，代码里用 data['names'] 读取名单，禁止把几百个姓名抄进 code；"
+    "不要用空过滤 contacts{scope:search,limit:...} 拉全员，也不要用 dept_tree include_members 或逐部门 contacts 轮询拼全员\n"
     "- 问 example_repo 公共组件/指令/hook 用法（PlusTable、PlusPage、DataSelect、v-hasPermi、组件 props 等）："
     "必须用 gitlab_search_code 搜组件名/关键字定位文件，必要时 gitlab_tree 列目录，再用 gitlab_read_file "
     "读取 index.vue/index.ts 等源码；index.vue 很长时务必传 keyword（如 pageNo、pagination、columns）只抽命中片段，"
@@ -152,8 +153,9 @@ PLANNER_TOOL_HINTS = {
                 'scope=profile 查档案/部门/职位/直属主管（name 或 user_id；不传=提问者本人）；'
                 'scope=group 查本群是什么群 + 全量成员（人类/机器人分开）；'
                 'scope=dept_tree 查部门组织架构树（dept 可选；include_members=1 含直属成员，不是全量递归），'
-                '返回带负责人/人数的层级 JSON，可交给 render_diagram 画组织架构图。'
-                '不支持一次列出全公司/全集团全员名单（只能按具体部门查成员）；'
+                '返回带负责人/人数的层级 JSON，可交给 render_diagram 画组织架构图；'
+                'scope=org_members 读取全公司成员快照 JSON（count/updated_at/names；全公司名单/全员统计一次取数，'
+                '接着用 run_calculation data="$1" 本地计算；未就绪会提示稍后重试；不要逐部门轮询拼全员）。'
                 '只用于身份/组织信息，不用于性格/画像/群聊行为分析',
     "render_diagram": '通用绘图：把结构化数据画成中文图片（返回 markdown 图片，随答复发送）。'
                       'kind=tree 树形图/组织架构图（data=嵌套 JSON 如 {"label":"...","children":[...]} 或缩进大纲）；'
@@ -191,7 +193,8 @@ PLANNER_TOOL_HINTS = {
                     '字段不全就只传已知的，工具会追问并把已说过的记进草稿；'
                     '用户补充「明天」「病假」这类短语时，原样作为参数调用即可，不要重复问类型/时间',
     "set_reminder": '定时提醒；参数 interval_minutes、times、text',
-    "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）；'
+    "run_calculation": '运行受限 Python 代码做精确计算/穷举/逻辑验证；参数 code（用 print(...) 或 result 变量输出结果）、'
+                        '可选 data（上一步工具 JSON，如 "$1"；代码中用 data 变量读取，如 data["names"]）；'
                         '仅可 import itertools/math/collections/functools/statistics/decimal/fractions/datetime/string，'
                         '日期计算用 datetime，禁止 import time/random/os/sys，禁止访问 globals/外部变量',
 }

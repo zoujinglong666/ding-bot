@@ -284,6 +284,8 @@ def _tool_subject(name: str, args: dict) -> str:
             return "本群成员"
         if scope == "dept_tree":
             return str((args or {}).get("dept") or "公司组织架构")[:80]
+        if scope == "org_members":
+            return "全公司成员快照"
         if scope == "profile":
             v = str((args or {}).get("name") or "").strip()
             if v:
@@ -337,6 +339,17 @@ def _structured_obs(name: str, args: dict, text: str, ok: bool = True) -> dict:
         if label:
             fields["部门"] = label[:80]
             fields["label"] = label[:80]
+    elif name == "contacts" and _contacts_scope(args or {}) == "org_members":
+        fields["全公司成员快照"] = "名单 JSON（见原始结果）"
+        try:
+            snap = json.loads(text or "")
+        except (TypeError, ValueError):
+            snap = None
+        if isinstance(snap, dict):
+            if snap.get("count") is not None:
+                fields["人数"] = str(snap["count"])
+            if snap.get("updated_at"):
+                fields["更新时间"] = str(snap["updated_at"])[:40]
     elif name == "jenkins_log":
         m = re.search(r"Jenkins #(\d+) 控制台日志（状态：([^）]+)）", text or "")
         if m:
@@ -428,6 +441,11 @@ def _extract_artifacts(text: str, structured: dict | None = None) -> dict:
         raw_tree = t.strip()
         if raw_tree.startswith("{") and len(raw_tree) <= 8000:
             out["data"] = raw_tree
+    # 全公司成员快照 JSON 作为可计算数据产物传给下一步（run_calculation data="$1"）。
+    if (structured or {}).get("tool") == "contacts" and "全公司成员快照" in (fields or {}):
+        raw_snap = t.strip()
+        if raw_snap.startswith("{") and len(raw_snap) <= 16000:
+            out["data"] = raw_snap
     m = re.search(r"/nodes/([A-Za-z0-9_-]+)", t)
     if m:
         out["nodeId"] = m.group(1)
@@ -549,6 +567,10 @@ def _observations_block(plan: dict, observations: list[dict]) -> str:
             # 组织架构 JSON 要原样交给 render_diagram：中间裁剪会直接破坏 JSON。
             result_text = raw if len(raw) <= 8000 else (
                 raw[:8000] + "\n…（组织架构过大已截断）")
+        elif tool == "contacts" and str((o.get("args") or {}).get("scope") or "") == "org_members":
+            # 全公司名单 JSON 保留给回答模型；超长再标注截断（完整 JSON 仍在 artifact 里）。
+            result_text = raw if len(raw) <= 8000 else (
+                raw[:8000] + "\n…（成员快照过大已截断）")
         else:
             result_text = prune_tool_result(raw)
         lines.append(f"\n{ev}步骤{o['step']} {o['tool']}（{o['purpose']}）参数："

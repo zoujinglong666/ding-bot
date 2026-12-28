@@ -2881,6 +2881,27 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 50：全公司成员名单每次逐部门拉取超时/轮询耗尽（2026-12-28）
+
+### 方案
+
+- 新增受控类型化能力 `contacts{scope:"org_members"}`（`app/tools/org_roster.py`）：
+  - 后台 `ORG-ROSTER` 循环只读 DWS 通讯录（部门 BFS + `list-members --depts` 批量），
+    把全公司公开姓名落 `state_path("org_roster.json")`（不落手机号/邮箱等隐私字段）；
+  - 构建超过 `ORG_ROSTER_BUILD_TIMEOUT_SECONDS` / 部门上限 / 任一子调用失败都标不完整，
+    **不写缓存、不提供半份名单**（I4）；旧完整快照不被失败刷新覆盖；
+  - 工具查缓存秒级返回紧凑 JSON `{count, updated_at, names}`；未就绪时触发后台构建并
+    明确提示稍后重试；`ORG_ROSTER_TTL_SECONDS` / `ORG_ROSTER_REFRESH_INTERVAL_SECONDS` 可调，
+    `ORG_ROSTER_ENABLED=0` 关闭；CLI `python -m app.tools.org_roster build|status` 可预热/查看；
+- `run_calculation` 新增可选 `data` 参数（契约声明；plan 中 `data:"$1"` 由 artifact
+  `data` 解析传入，完整快照 JSON 作为可计算产物），受限沙箱内只作为变量 `data` 暴露，
+  代码可读 `data["names"]`；不开放文件/网络/外部变量；
+- 规划/意图 prompt 与工具契约统一口径：全公司名单/逐人统计先 `contacts{scope:"org_members"}`
+  一次取快照，再 `run_calculation{code:..., data:"$1"}` 本地计算，不再逐部门轮询；
+- 回归：`tests/test_org_roster.py`（完整/不完整构建、scope/契约、run_calculation data）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

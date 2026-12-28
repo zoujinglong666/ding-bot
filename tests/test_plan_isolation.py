@@ -260,7 +260,7 @@ class TestIntentPromptToolParams(unittest.TestCase):
         self.assertIn("days", actions)
         self.assertIn("search_calendar(", actions)
         # 参数元数据：类型/枚举/槽位/别名说明都由契约派生
-        self.assertRegex(actions, r"scope\?: str\{search\|profile\|group\|dept_tree\}")
+        self.assertRegex(actions, r"scope\?: str\{search\|profile\|group\|dept_tree\|org_members\}")
         self.assertIn("[槽位:time]", actions)
         self.assertIn("search_calendar(", actions)
         # 不暴露名单外工具

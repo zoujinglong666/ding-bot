@@ -1554,6 +1554,8 @@ def build_messages(chat_id: str, sender: str, question: str,
         '{"scope":"profile","name":"姓名"} 或 {"scope":"profile","user_id":"userId"} 查档案（部门/职位/直属主管/角色），'
         '不传参数=查提问者本人；{"scope":"group"} 查本群群名/群主/全量成员；'
         '{"scope":"dept_tree","dept":"部门名","include_members":1} 查部门层级树（含负责人/人数/直属成员，返回 JSON）。'
+        '{"scope":"org_members"} 读取全公司成员快照 JSON（count/names；全公司名单/全员计算一次取数，'
+        '接 run_calculation data="$1" 代码读 data["names"]；未就绪提示稍后重试，不要逐部门轮询拼全员）。'
         '查「XX的主管/上级/汇报线」必须用 scope="profile"，不要用 scope="search" 拼凑，'
         '也不要让用户自己提供部门；若直属主管未维护，工具会自动返回所属部门/上级部门负责人，'
         '直接采用这些结果回答。\n'
@@ -2137,8 +2139,19 @@ async def _tool_run_calculation(args: dict, ctx: dict) -> str:
     code = str(args.get("code") or "")
     if not code.strip():
         return "计算失败：缺少 code（要执行的 Python 代码）"
+    raw_data = args.get("data")
+    data = None
+    if raw_data not in (None, ""):
+        if isinstance(raw_data, str):
+            text = raw_data.strip()
+            try:
+                data = json.loads(text)
+            except (TypeError, ValueError):
+                data = text
+        else:
+            data = raw_data
     try:
-        return await asyncio.to_thread(run_calculation, code)
+        return await asyncio.to_thread(run_calculation, code, data=data)
     except CalculationError as exc:
         return f"计算失败：{exc}"
     except Exception as exc:
@@ -2227,6 +2240,22 @@ async def _tool_contacts(args: dict, ctx: dict) -> str:
         return await _tool_list_group_members(a, ctx)
     if scope == "dept_tree":
         return await _tool_dept_tree(a, ctx)
+    if scope == "org_members":
+        from app.tools import org_roster
+        snap = org_roster.load_snapshot()
+        if not snap:
+            try:
+                spawn(org_roster.ensure_fresh(), name="全公司通讯录快照")
+            except Exception:
+                pass
+            return ("全公司成员快照暂不可用：正在后台构建（首次约需 1-2 分钟），"
+                    "请稍后重试；也可指定具体部门查询。")
+        names = list(snap.get("names") or [])
+        return json.dumps({
+            "count": len(names),
+            "updated_at": str(snap.get("updated_at") or ""),
+            "names": names,
+        }, ensure_ascii=False, separators=(",", ":"))
     if scope == "profile":
         name = str(a.get("name") or "")
         user_id = str(a.get("user_id") or "")
@@ -2312,9 +2341,11 @@ TOOL_REGISTRY = ToolRegistry({
                 "（member_kind=all|human|bot 只看真人或机器人子集，默认 all）；"
                 "scope=dept_tree 查部门层级树（dept 可选，include_members=1 含直属成员不是全量递归，depth 默认 3），"
                 "返回带负责人/人数的 JSON，可交给 render_diagram 画组织架构图；"
-                "不支持一次列出全公司/全集团全员名单（需按具体部门查成员）",
+                "scope=org_members 读取全公司成员只读快照（JSON：count/updated_at/names，后台构建；"
+                "用于全公司名单/全员逐人计算，一次取数后接 run_calculation data=\"$1\"，不要逐部门轮询；"
+                "未就绪会提示稍后重试）",
         "params": {"scope": {"required": False, "type": "str",
-                             "enum": ("search", "profile", "group", "dept_tree"),
+                             "enum": ("search", "profile", "group", "dept_tree", "org_members"),
                              "desc": "查询范围，默认 search；search 必须带过滤条件"},
                    "name": {"required": False, "type": "str", "desc": "按姓名查人/查档案"},
                    "names": {"required": False, "type": "list",
@@ -2598,8 +2629,11 @@ TOOL_REGISTRY = ToolRegistry({
     "run_calculation": {
         "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）；"
                 "仅允许导入 itertools/math/collections/functools/statistics/decimal/fractions/datetime/string，"
-                "不要 import time/random/os/sys；用 print(...) 或 result 输出结果",
-        "params": {"code": {"required": True, "type": "str"}},
+                "不要 import time/random/os/sys；用 print(...) 或 result 输出结果；"
+                "可选 data=\"$N\" 接收上一步工具 JSON 数据，代码中通过变量 data 读取（如 data['names']）",
+        "params": {"code": {"required": True, "type": "str"},
+                   "data": {"required": False, "type": "str",
+                            "desc": "上一步工具结果 JSON（可传 \"$1\"）；代码中用 data 变量读取"}},
         "run": TOOL_HANDLERS.inject("run_calculation"),
         "cache": None,
         "requires_confirmation": False,
@@ -10941,6 +10975,12 @@ async def app():
     if SELF_REPAIR_ENABLED:
         spawn(supervise("日志切片自我修复", self_repair_loop))
         print(f"[BOOT] 日志切片自我修复已启用 every={SELF_REPAIR_INTERVAL}s")
+    try:
+        from app.tools import org_roster
+        if org_roster.ENABLED:
+            spawn(supervise("全公司通讯录快照", org_roster.roster_loop))
+    except Exception as exc:  # noqa: BLE001 快照失败不影响主链
+        print(f"[ORG-ROSTER] 启动失败: {type(exc).__name__}: {exc}")
     print(f"[BOOT] 并发模型就绪：{WORKER_COUNT} 个工作协程，队列上限 {QUEUE_MAX}，卡片/撤回监听已注册")
     while True:
         try:

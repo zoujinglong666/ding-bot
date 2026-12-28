@@ -5825,6 +5825,33 @@ def _session_followup_switch() -> str:
         cs.clear_all()
 
 
+def _org_roster_data_pipeline() -> str:
+    """2026-12-28 黄金：contacts org_members 受控快照 → run_calculation data 本地计算。"""
+    import asyncio
+    import json
+
+    from app.runtime import reply_bot
+    from app.tools import directory_tools
+    from app.tools.tool_evidence import (
+        _extract_artifacts, _resolve_args, _structured_obs,
+    )
+
+    snap_json = json.dumps({"count": 2, "updated_at": "t",
+                            "names": ["张三", "李四"]}, ensure_ascii=False)
+    scope_ok = directory_tools.contact_scope({"scope": "org_members"}) == "org_members"
+    contract_ok, _err, _norm = reply_bot.TOOL_REGISTRY.validate_params(
+        "contacts", {"scope": "org_members"})
+    struct = _structured_obs("contacts", {"scope": "org_members"}, snap_json)
+    fields = _extract_artifacts(snap_json, struct)
+    resolved = _resolve_args(
+        {"code": "print(len(data['names']))", "data": "$1"}, [fields])
+    calc = asyncio.run(reply_bot._tool_run_calculation(resolved, {}))
+    artifact_ok = fields.get("data") == snap_json
+    ok = scope_ok and contract_ok and artifact_ok and calc == "2"
+    return (f"scope={scope_ok} contract={contract_ok} "
+            f"artifact={artifact_ok} calc={calc} ok={str(ok).lower()}")
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -6410,6 +6437,12 @@ def build_cases() -> list[Case]:
           "cmd=True on=True off_blocked=True mention=True toggle=True/True ok=true",
           _session_followup_switch, match="eq",
           repro="用户要求首次会话需 @、后续免 @ 可开关：管理员发「开启/关闭会话免艾特」「会话免艾特状态」"),
+        C("org_roster_data_pipeline",
+          "2026-12-28 黄金：全公司成员快照 scope=org_members 作为 artifact 传给 run_calculation data",
+          "scope=True contract=True artifact=True calc=2 ok=true",
+          _org_roster_data_pipeline, match="eq",
+          repro="全公司姓名笔画 t74c6d5ac：逐部门 contacts 90s 超时/轮询耗尽；"
+                "应一次取全公司只读快照再本地计算"),
         C("contacts_search_contract_guard",
           "2026-12-26 黄金：contacts scope=search 空过滤由契约校验拦截（与 handler 同源提示）",
           "hook=True reject=True same_hint=True accept=True ok=true",

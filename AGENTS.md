@@ -711,6 +711,19 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              `session_followup:on/off/status`），管理员 handler
              `maybe_handle_session_followup_command` 切换并持久化，非管理员拒绝；
            · 黄金 `run_verified.py::session_followup_switch` + `tests/test_session_trigger_feature.py`。
+  已新增（2026-12-28）：全公司成员只读快照 + 计算数据管道
+           · `app/tools/org_roster.py`：后台循环只读 DWS 遍历全公司部门（BFS + 批量
+             `list-members --depts`）落 `state_path("org_roster.json")`（仅公开姓名，不含隐私
+             字段；`ORG_ROSTER_ENABLED/TTL/INTERVAL/BUILD_TIMEOUT` 可调，CLI build/status）；
+             不完整构建不写缓存/不暴露半份名单，旧完整快照不被失败刷新覆盖；
+           · `contacts{scope:"org_members"}` 读缓存秒级返回 JSON `{count,updated_at,names}`；
+             未就绪触发后台构建并提示稍后重试；`tool_evidence` 将快照作为 artifact `data`
+             并保留给计算步骤，观察块展示摘要/名单；
+           · `run_calculation` 新增可选 `data`（plan 中 `data:"$1"`）：`_tool_run_calculation`
+             解析 JSON 传入 `code_sandbox.run(code, data=...)`，沙箱 globals 仅暴露只读
+             变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
+             再 run_calculation data=$1 计算」，不再逐部门轮询；
+           · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
   已升级（2026-12-25）：执行日志面板实时化与交互升级
           · 实时推送：`evals/answer_dashboard.py` 新增 `/api/logs/stream`（SSE，0.6s 轮询
             `request_traces`/`journal_events`/`console_logs` 最大 id，有新行立即推送

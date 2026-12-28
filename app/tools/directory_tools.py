@@ -601,14 +601,14 @@ def validate_contacts_args(args: dict) -> str:
 
 
 def contact_scope(args: dict) -> str:
-    """contacts 子范围唯一归属：profile / search / group / dept_tree。
+    """contacts 子范围唯一归属：profile / search / group / dept_tree / org_members。
 
     执行层（reply_bot._tool_contacts）与证据层（tool_evidence._contacts_scope）
     都读这一份，避免新增参数时两边各写一份判断。
     """
     a = args or {}
     scope = str(a.get("scope") or "").strip().lower()
-    if scope in ("profile", "search", "group", "dept_tree"):
+    if scope in ("profile", "search", "group", "dept_tree", "org_members"):
         return scope
     if str(a.get("user_id") or "").strip():
         return "profile"
