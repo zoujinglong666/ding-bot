@@ -724,18 +724,26 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
-  已修（2026-12-28 t60ec8799）：姓名笔画计算缺数据源 + 截断工具 JSON 空参数空转
-           · 新增只读 `app/agent_core/chinese_strokes.py`（Make Me a Hanzi 主数据 +
-             Unihan 生僻字兜底，压缩数据 `data/chinese_strokes.json.zlib` 随仓库分发）：
-             `chinese_strokes(text)` 返回每字符笔画数列表（非汉字/未收录 None）；
-           · `code_sandbox` 将 `chinese_strokes` 作为只读内置函数暴露，并允许纯计算模块
-             `unicodedata`；契约 / planner / ReAct 提示 / 失败建议同步说明
-             「姓名笔画必须用 `chinese_strokes(text)`，不要心算/伪装实现」；
+  已修（2026-12-28 t9d90a0e3）：创作/交付给全群的内容不得误判为 @全体成员广播
+           · `semantic_labels` 新增 `mention_all_request` 示例语义集 + 唯一 helper
+             `is_mention_all_request(question)`（yes=明确要求艾特/通知/提醒全群；
+             no=送给全群人一首歌/诗/祝福/头像、发到群里、群人数等）；
+           · `reply_bot._is_mention_all` 改为「模型 action=mention_all + 语义确为广播请求」
+             双闸；`agent_intent._normalize_intent_result` 对非广播请求把
+             `action/mention_all` 归回 general（清 action/message 槽位、shape=text）；
+             意图规则 18 同步说明内容创作/交付不是 mention_all（提示与代码同时落地）；
+           · 回归：`tests/test_intent_quality.py`；离线回放「送给群里所有人一首歌叫僵住了」
+             直接产出歌词作为普通群回复，不再挂起 @全群确认；坑 54 见 `docs/PITFALLS.md`。
+  已修（2026-12-28 t60ec8799）：截断工具 JSON 空参数空转（通用协议修复）
            · `answer_with_tools` 解析 `[TOOL]` 参数时，被 max_tokens 截断缺少闭合 `}`
              的 JSON 不再退化为 `{}`（旧行为导致连续多轮「缺少必填参数 code」空转），
              改为 JSON 解析失败回喂模型修正；
-           · 回归：`tests/test_chinese_strokes.py`、黄金 `sandbox_chinese_strokes_helper`；
-             坑 53 见 `docs/PITFALLS.md`。
+           · 沙箱白名单只按「纯计算」性质收口：允许 `unicodedata` 这类无 IO/无网络标准库，
+             **不内嵌任何单题数据表或专用函数**（此前短暂加入的
+             `chinese_strokes.py` + 笔画数据属于过度定制的补丁，已整体移除；无数据源的
+             计算题由模型如实说明查不到，I4）；
+           · 回归：`tests/test_model_resilience.py` 截断 JSON 用例 + 黄金
+             `sandbox_pure_import_unicodedata`；坑 53 见 `docs/PITFALLS.md`。
   已修（2026-12-28 t8491f9f5）：模型空回复与全公司笔画被 whole_org 抢答
            · `model_gateway._with_thinking` 同时传 `enable_thinking` 与
              `thinking: {"type": "enabled"|"disabled"}`，真正关闭 SenseNova/magpie 思考链

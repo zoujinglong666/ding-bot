@@ -331,6 +331,22 @@ LABEL_SETS: dict[str, dict[str, tuple[str, ...]]] = {
             "把控制台输出贴一下", "帮我排查一下构建失败的原因", "看下部署日志",
         ),
     },
+    # 是否明确要求「艾特/通知/提醒全群」的广播动作。
+    # 区别于「送给群里所有人一首歌/一首诗」这类面向全群的创作或内容交付：
+    # 后者直接作为本轮回答发到当前群，不应误挂起 @全体成员写操作。
+    "mention_all_request": {
+        "yes": (
+            "艾特全群发新年快乐", "@所有人 明天下午三点开会", "通知群里所有人交周报",
+            "提醒全群今晚加班", "帮我在群里艾特所有人", "发条群公告并@全体成员",
+            "在群里通知大家明天放假", "艾特全体成员看下这个文档", "帮我@全群 说一声谢谢",
+        ),
+        "no": (
+            "送给群里所有人一首歌叫僵住了", "送给群里每个人一首歌", "下班了 每个人送一首诗给他们",
+            "给群里所有人写一首诗", "给每个同事写一段祝福", "给全群每个人画个头像",
+            "把结果发到群里", "把刚才的回答发群里", "群里有多少人", "群里都有谁",
+            "总结一下群里聊了什么", "查一下陈潘的职位",
+        ),
+    },
     # 群内被提及人统计（不是发言统计）。
     "mention_question": {
         "yes": (
@@ -482,6 +498,12 @@ def _example_vectors(label_set: str, label: str) -> list[tuple[str, tuple[float,
     with _VEC_LOCK:
         _EXAMPLE_VECS[key] = pairs
     return pairs
+
+
+def is_mention_all_request(question: str) -> bool:
+    """语义判定：用户是否明确要求艾特/通知/提醒全群（唯一归属点）。"""
+    return classify(str(question or ""), "mention_all_request",
+                    min_score=0.55, default="no").label == "yes"
 
 
 def _score_label(text: str, label_set: str, label: str,

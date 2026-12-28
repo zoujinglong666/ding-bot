@@ -102,6 +102,25 @@ class ModelResilienceTest(unittest.TestCase):
         self.assertEqual(body_on.get("enable_thinking"), True)
         self.assertEqual(body_on.get("thinking"), {"type": "enabled"})
 
+    def test_truncated_tool_json_is_not_executed_as_empty_args(self) -> None:
+        from app.runtime import reply_bot
+
+        truncated = '[TOOL] run_calculation {"code": "print(1'
+        texts = [truncated, "\u8fd9\u6b21\u6ca1\u6709\u6cd5\u7b97\u51fa\u7ed3\u679c\u3002"]
+        tool = AsyncMock()
+        with patch.object(reply_bot, "_planner_needed", lambda q: False), \
+                patch.object(reply_bot, "_plan_from_intent", lambda d, a: None), \
+                patch.object(reply_bot, "fallback_plan_for_intent", lambda d: None), \
+                patch.object(reply_bot, "_model_blocked", return_value=False), \
+                patch.object(reply_bot, "_model_answer_failed", return_value=""), \
+                patch.object(reply_bot, "_langchain_text", AsyncMock(side_effect=texts)), \
+                patch.object(reply_bot, "run_tool_structured", tool):
+            answer, _used = asyncio.run(reply_bot.answer_with_tools(
+                "cid-truncated-json", "\u5f20\u4e09", "\u7b97\u4e00\u4e0b 1+1",
+                deadline=time.monotonic() + 60))
+        tool.assert_not_awaited()
+        self.assertIn("\u6ca1\u6709\u6cd5\u7b97\u51fa", answer)
+
     def test_empty_model_answer_is_reported_not_blank_fallback(self) -> None:
         from app.runtime import reply_bot
 

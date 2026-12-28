@@ -16,8 +16,6 @@ import sys
 import threading
 from typing import Any
 
-from app.agent_core.chinese_strokes import chinese_strokes
-
 MAX_STEPS = 120_000
 MAX_OUTPUT_CHARS = 4000
 MAX_CODE_CHARS = 8000
@@ -170,8 +168,6 @@ def _execute(code_obj: Any, data: Any = None) -> str:
         "__name__": "__calc__",
         "print": _print,
         "result": None,
-        # 只读标准汉字笔画查询（非汉字/未收录返回 None），避免模型心算或编造。
-        "chinese_strokes": chinese_strokes,
     }
     if data is not None:
         safe_globals["data"] = data

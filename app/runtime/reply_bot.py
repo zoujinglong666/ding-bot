@@ -86,7 +86,9 @@ from app.agent_core.policies import (
 )
 from app.agent_core.router import PolicyRouter
 from app.agent_core.semantic import resolve_semantic
-from app.agent_core.semantic_labels import SemanticPattern, classify as classify_semantic
+from app.agent_core.semantic_labels import (
+    SemanticPattern, classify as classify_semantic, is_mention_all_request,
+)
 from app.agent_core.tool_result import ToolResult
 from app.agent_core.triggers import (
     TRIGGER_MESSAGE, TRIGGER_REMINDER, TRIGGER_RELEVANCE,
@@ -2723,9 +2725,7 @@ TOOL_REGISTRY = ToolRegistry({
         "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）；"
                 "仅允许导入 itertools/math/collections/functools/statistics/decimal/fractions/"
                 "datetime/string/unicodedata，不要 import time/random/os/sys；"
-                "内置只读函数 chinese_strokes(text) 返回每个字符的笔画数列表（非汉字/未收录为 None），"
-                "姓名笔画等必须用它，不要靠心算或伪装实现；"
-                "用 print(...) 或 result 输出结果；"
+                "用 print(...) 或 result 输出结果；无可用数据源时如实说明，禁止编造；"
                 "可选 data=\"$N\" 接收上一步工具 JSON 数据，代码中通过变量 data 读取（如 data['names']）",
         "params": {"code": {"required": True, "type": "str"},
                    "data": {"required": False, "type": "str",
@@ -11116,11 +11116,12 @@ async def _resolve_group_ids(gids: list[str]) -> list[str]:
 
 
 def _is_mention_all(intent: dict, question: str) -> bool:
-    """是否「艾特群里每个人」广播动作：只读结构化槽位，不靠问法正则。
+    """是否「艾特群里每个人」广播动作：结构化槽位 + 语义问法双闸（唯一归属点）。
 
-    逐人创作/取证（content_need=summary/transcript/creative）不是广播消息：
-    模型即便误填 action=mention_all，也不得挂起「确认艾特全群发送」，
-    否则「每个人送一首诗」被当成固定文案群发（2026-12-23/24 两次误挂起）。
+    逐人创作/取证（content_need=summary/transcript/creative）不是广播消息；
+    用户说「送给群里所有人一首歌/一首诗」是面向全群的内容创作/交付，也不是
+    艾特全群。语义判定统一由 semantic_labels.mention_all_request 提供，
+    模型即便误填 action=mention_all 也不得挂起「确认艾特全群发送」。
     """
     slots = intent.get("slots") if isinstance(intent, dict) else {}
     slots = slots if isinstance(slots, dict) else {}
@@ -11128,7 +11129,9 @@ def _is_mention_all(intent: dict, question: str) -> bool:
     if content_need in ("summary", "transcript", "creative"):
         return False
     action = str(slots.get("action") or "").strip().lower()
-    return action == "mention_all"
+    if action != "mention_all":
+        return False
+    return is_mention_all_request(question)
 
 
 def _clarify_is_executable(intent: dict, question: str) -> bool:

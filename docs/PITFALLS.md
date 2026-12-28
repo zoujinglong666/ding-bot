@@ -2984,20 +2984,46 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ### 根因与修法
 
-- **笔画数据不该让模型心算或猜**：`unicodedata.name()` 本身也拿不到笔画数。
-  新增只读模块 `app/agent_core/chinese_strokes.py`（数据文件
-  `app/agent_core/data/chinese_strokes.json.zlib`，约 237KB）：
-  - 主数据 Make Me a Hanzi（简化字标准笔顺），Unihan kTotalStrokes 覆盖生僻字；
-  - 对外 `chinese_strokes(text)` 返回每个字符笔画数列表（非汉字/未收录为 `None`）；
-  - 受限计算沙箱把它作为只读内置函数暴露（不开放文件/网络），并允许纯计算模块
-    `unicodedata`；工具契约 / planner / ReAct 提示 / 失败建议同步说明「姓名笔画必须用
-    `chinese_strokes(text)`，不要心算或伪装实现」。
 - **截断的 `[TOOL]` JSON 不得伪装成空参数**：`answer_with_tools` 之前在没有闭合 `}` 时
   把参数置为 `{}`；现在原样交给 `json.loads` 判解析失败并回喂模型修正，
-  避免「缺 code」空转多轮。
-- 回归：`tests/test_chinese_strokes.py`（真实笔画值、沙箱 helper/unicodedata、
-  截断 JSON 不执行空参数）、黄金 `sandbox_chinese_strokes_helper`；
-  magpie 网关离线回放同一问题已能实际算出最多/最少笔画并给出名单（无真实群发送）。
+  避免「缺 code」空转多轮；这是通用协议修复，不是为某个题型加分支。
+- **白名单只按「纯计算」性质收口**：沙箱允许 `unicodedata` 这类无 IO/无网络的标准库模块，
+  但不内嵌任何单个题型的数据表或专用函数（曾短暂加入 `chinese_strokes.py` +
+  笔画数据，属于过度定制的补丁，已整体移除）；没有可用数据源的计算题由模型如实
+  说明「查不到」，禁止编造或用标题冒充答案（I4）。
+- 回归：`tests/test_model_resilience.py::test_truncated_tool_json_is_not_executed_as_empty_args`
+  + 黄金 `sandbox_pure_import_unicodedata`（只验证通用纯计算模块白名单）。
+
+---
+
+## 坑 54：「送给群里所有人一首歌」被当成 @全体成员广播（2026-12-28 t9d90a0e3）
+
+### 现象
+
+问「送给群里所有人一首歌叫僵住了」，模型给 `intent=action`、`action=mention_all`、
+`message=送给大家一首歌：《僵住了》`，系统直接挂起「确认要艾特所有人发送…」，
+既没有 @全群的真实诉求，也没有交付歌曲内容（只是一句标题）。
+
+### 根因
+
+- `_is_mention_all` 只看模型槽位 `action=mention_all` 与 `content_need`，把「面向全群的
+  内容创作/交付」当成广播动作；语义判断被模型单槽位垄断。
+- 模型误判后意图标签仍是 `action`，下游按动作意图去查群成员/搜群聊，答非所问。
+
+### 修法（语义层唯一裁决 + 归一化）
+
+- `semantic_labels` 新增 `mention_all_request` 示例语义集（yes=明确要求艾特/通知/提醒全群；
+  no=送给全群人一首歌/诗/祝福/头像、发到群里、群人数等），提供唯一 helper
+  `is_mention_all_request(question)`；
+- `reply_bot._is_mention_all` 改为「模型 action=mention_all + 语义明确是广播请求」
+  双闸，任一不满足都不走 @全体成员写挂起；
+- 意图归一化 `agent_intent._normalize_intent_result` 同步把这类误判归回 `general`
+  （清掉 `action/message` 槽位、`answer_shape=text`），让回答模型按内容创作直接回复；
+- 意图提示规则 18 同步说明「送给全群人一首歌/诗/祝福是内容交付，不是 mention_all」；
+  提示与代码约束同时落地，不靠 prompt 单点修补。
+- 回归：`tests/test_intent_quality.py`（歌/诗不触发 mention_all、明确艾特仍触发、
+  意图归一化归回 general）；离线回放同一问题直接产出《僵住了》歌词并作为普通群回复，
+  不再挂起 @全群确认。
 
 ---
 

@@ -5,7 +5,7 @@ import re
 from app.agent_core.casual_chat import BANTER_RE, CASUAL_MODES, SOCIAL_GREETING_RE
 from app.agent_core.capabilities import resolve_capability
 from app.agent_core.conversation_session import normalize_session_control
-from app.agent_core.semantic_labels import SemanticPattern, classify
+from app.agent_core.semantic_labels import SemanticPattern, classify, is_mention_all_request
 from app.agent_core.intent_layer import INTENT_TOOLS, has_external_scope
 from app.agent_core.common.words import (
     BAD_NAME_CHARS, EXEC_TITLE_EXCLUDE, EXEC_TITLE_INCLUDE,
@@ -611,7 +611,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 15c 工作聊天导出必给 slots.person/start/end（YYYY-MM-DD HH:MM:SS）；说工作日填 workdays=true。只导出 18:30 之后的记录是固定规则，无需输出开关。
 16 只有用户私有、工具也无法查到的关键槽位缺失且无法可靠推出时才 ask_clarify、need_clarify=true，clarify_question 只问一个点；公开常识、外部信息或可由工具检索到的未知项（如百家姓排序、天气、通讯录）不得反问用户，应在 plan 中用工具查证后再执行。
 17 evidence 为空 → confidence ≤0.5；有动作槽位与可执行 plan 时直接 commit，不因形式上有备选就 ask_clarify。
-18 写操作 commit 后系统挂起，别自问确认；仅「艾特全群发固定消息」填 action=mention_all，逐人创作填 content_need=creative/transcript。当前群普通发消息/发图片/发链接不是写操作：不要规划 send_group_message，本轮最终回答会自动发到当前群。
+18 写操作 commit 后系统挂起，别自问确认；仅明确要求「艾特/通知/提醒全群发固定消息」才填 action=mention_all；送给群里所有人一首歌/一首诗/祝福/头像等属于内容创作或交付，不是 mention_all，不要把作品写成广播通知。逐人创作填 content_need=creative/transcript。当前群普通发消息/发图片/发链接不是写操作：不要规划 send_group_message，本轮最终回答会自动发到当前群。
 19 需要外部数据或内部工具取证的意图必须在 plan 给工具步骤；公开常识/可检索信息也必须先用工具查证，不得把已知或可查事实反问用户；多步依赖用 $1 引用上一步结果；tool 只能用下方动态清单中的注册名，禁止写中文名（如 Jenkins），无工具需求时省略 plan。
 20 capability 填要用的能力名（上方清单里的名字就是能力名）；intent 是同一件事的旧标签，仍照填，两者不一致时以 capability 为准。
 21 会话收尾：仅当 session_state 为「活跃」且用户明确表示本次对话结束/没有别的问题/道谢告别/放弃当前任务（如「算了」「不用查了」「好的，知道了」这类确认收尾）时，才填 slots.session_control="end"（机器人会回一句结束语）；用户问新问题、继续追问、回答澄清、回复确认/取消、要执行新动作、单纯问候寒暄都不要填；「谢谢，再帮我查下 X」有新任务不要填；无活跃会话不要填。
@@ -1136,6 +1136,22 @@ def _normalize_intent_result(obj: dict, fallback: dict, question: str = "",
             slots[_key] = "false"
         else:
             slots.pop(_key, None)
+    # 非「明确艾特/通知全群」的请求，模型误填 action=mention_all 时归回普通问答：
+    # 语义裁决唯一归属 semantic_labels.mention_all_request；否则「送给群里所有人
+    # 一首歌」会被挂起成 @全体成员广播并只发一句标题（2026-12-28 t9d90a0e3）。
+    if (intent == "action"
+            and str(slots.get("action") or "").strip().lower() == "mention_all"
+            and not is_mention_all_request(question)):
+        print("[INTENT] 非艾特全群请求，action/mention_all 归回 general")
+        capability_tag = capability_tag or "action"
+        intent = "general"
+        if capability == "action":
+            capability = "general"
+        slots.pop("action", None)
+        slots.pop("message", None)
+        if str(obj.get("answer_shape") or "").strip() == "action":
+            obj = dict(obj)
+            obj["answer_shape"] = "text"
     # 同一意图下，模型没填的结构槽位可用规则初判补齐；
     # role/gender/answer_shape 等语义槽位只信模型（规则片段仅降级路径兜底）。
     if intent == fallback["intent"]:

@@ -65,9 +65,28 @@ class TestIntentQuality(unittest.TestCase):
             {"slots": {"action": "mention_all", "message": "送诗",
                        "content_need": "creative"}},
             "下班了 每个人送一首诗给他们"))
+        self.assertFalse(reply_bot._is_mention_all(
+            {"slots": {"action": "mention_all",
+                       "message": "送给大家一首歌：《僵住了》"}},
+            "送给群里所有人一首歌叫僵住了"))
         self.assertTrue(reply_bot._is_mention_all(
             {"slots": {"action": "mention_all", "message": "新年快乐"}},
             "@智能小助手2 艾特全群发新年快乐"))
+
+    def test_non_broadcast_gift_normalized_from_mention_all(self) -> None:
+        """t9d90a0e3：『送给群里所有人一首歌』不得挂起成 @全体成员广播。"""
+        from app.intent import agent_intent
+
+        out = agent_intent._normalize_intent_result(
+            {"intent": "action", "capability": "action",
+             "slots": {"action": "mention_all", "message": "送给大家一首歌：《僵住了》"},
+             "answer_shape": "action", "confidence": 0.72},
+            {"intent": "general", "slots": {}},
+            "送给群里所有人一首歌叫僵住了", "")
+        self.assertEqual(out["intent"], "general")
+        self.assertEqual(out.get("capability"), "general")
+        self.assertNotIn("action", out.get("slots") or {})
+        self.assertEqual(out.get("answer_shape"), "text")
 
     def test_confidence_caps_content_without_plan(self) -> None:
         """P4 黄金：声明了内容取证需求却无工具步骤，置信度不得落在 high。"""
