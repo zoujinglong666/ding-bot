@@ -684,7 +684,9 @@ def _model_stats_for_traces(conn: sqlite3.Connection,
                                         "tokens": 0})
             item["model_calls"] += 1
             p = _json_obj(r["payload"])
-            if not p.get("ok", True):
+            # 被上层主动取消（超时/回合结束）不是模型故障；面板事件已按 warn
+            # 展示「已取消（非模型故障）」，汇总计数不能把它算进模型失败。
+            if not p.get("ok", True) and not p.get("cancelled"):
                 item["model_failures"] += 1
             tokens = _safe_int(p.get("total_tokens"), 0)
             if not tokens:
@@ -1278,7 +1280,8 @@ def _model_totals(calls: list[dict]) -> dict:
     tokens = sum(int(c.get("total_tokens") or 0) for c in calls)
     latency = sum(int(c.get("latency_ms") or 0) for c in calls
                   if c.get("latency_ms") is not None)
-    failures = sum(1 for c in calls if not c.get("ok"))
+    failures = sum(1 for c in calls
+                   if not c.get("ok") and not c.get("cancelled"))
     return {"total_tokens": tokens, "model_ms": latency, "model_failures": failures}
 
 

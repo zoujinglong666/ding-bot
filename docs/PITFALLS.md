@@ -2772,6 +2772,34 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 47：模型调用「一直失败」的三层归因（2026-12-28 审查）
+
+### 现象
+
+- `/logs` 与 `model.called` 出现失败记录，用户体感模型一直不可用；
+- 2026-12-24/25 大量 402 `account balance is insufficient`（账户余额不足，provider 拒绝）；
+- 2026-12-26/28 出现 502 `engine is not available temporarily`（provider 推理引擎临时不可用）；
+- 2026-12-26/28 多条 `rag_rerank CancelledError` 被面板汇总计进 `model_failures`；
+- 2026-12-28 09:51 `search_chat` 出现 `OSError: [WinError 1455] 页面文件太小`（本机进程/资源问题，不是模型）。
+
+### 结论与修法
+
+- 真实模型失败只有 provider 402/502；400+ 次调用里 12-28 仅 2 次 502（其余 6 次重启后预热全成功），
+  不是代码把模型调坏；402 是账户余额问题（已充值/换 key 恢复），502 是 provider 短暂故障；
+- 代码层放过一次 502：`model_gateway._is_transient_busy` 原来只认 503/overloaded/50505，
+  SenseNova 502 直接失败且 `LLM_MODELS` 只有单模型，没有重试；现在 502/504/engine is not
+  available/temporarily unavailable 纳入短暂重试（默认 3 次退避），多模型链仍按链切换；
+- `pipeline/degrade` 原来把 `InternalServerError` 话术写成「模型调用失败（InternalServerError）」；
+  现在 5xx 解析为「模型服务暂时不可用（502）」，并纳入 `looks_like_model_error`；
+- `rag_rerank` 的 `CancelledError` 是 `rag_lite.LLM_TIMEOUT=3.0` 上层主动超时取消（可选辅助，
+  已有字面排序降级），不是 provider 故障；`answer_dashboard` 汇总不再把 cancelled 算进
+  `model_failures`（事件时间线仍显示 warn「已取消（非模型故障）」）；
+- 单模型链是配置风险（`.env` 的 LLM_MODELS/INTENT_MODELS 都只有 sensenova-6.9-flash）：
+  建议配置 provider 支持的多模型候选链 `LLM_MODELS=主模型,备用模型` 或更换稳定 key；
+- 回归：`tests/test_model_resilience.py`（502 重试/400 不重试/话术/取消计数）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

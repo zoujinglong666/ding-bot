@@ -31,7 +31,7 @@
 - LLM_ATTEMPT_TIMEOUT 模型链中单个候选的超时秒数（默认 20）；超时后切下一个而非等外层取消
 - INTENT_ATTEMPT_TIMEOUT 意图链单个候选的超时秒数（默认 8）；实测正常 3s、卡死 15s+
 - INTENT_TIMEOUT  意图链总预算的基准（默认 15），总预算 = 基准 × 候选数
-- LLM_RETRY_MAX    503/超时等可重试错误的最大尝试次数，默认 3
+- LLM_RETRY_MAX    502/503/504/超时/连接抖动等可重试错误的最大尝试次数，默认 3
 - MEDIA_BASE_URL      视频生成网关地址，默认沿用原 Agnes hub
 - SENSENOVA_IMAGE_MODEL 生图模型，默认 sensenova-u1.5-lite（SenseNova U 系列）
 生图端点/密钥复用 SENSENOVA_BASE_URL / SENSENOVA_API_KEY（见 vision_tools）。
@@ -195,9 +195,18 @@ def _with_thinking(kwargs: dict) -> dict:
 
 
 def _is_transient_busy(exc: BaseException) -> bool:
-    """只重试「平台过载/连接抖动」；429 属 TPM 配额，重试无效，交给上层限流策略。"""
+    """只重试「平台过载/引擎临时不可用/连接抖动」；429 属 TPM 配额，重试无效，交给上层限流策略。
+
+    SenseNova 在推理引擎临时不可用时返回 502
+    `{'message': 'engine is not available temporarily', 'code': '502'}`；
+    这类与 503 一样是短暂故障，单模型模式下若不重试会直接变成用户可见失败
+    （2026-12-28 09:45 answer / 09:49 intent 两次真实 502 均未重试）。
+    """
     text = str(exc or "").lower()
-    if "503" in text or "overloaded" in text or "50505" in text:
+    if any(k in text for k in (
+            "502", "503", "504", "overloaded", "50505",
+            "engine is not available", "temporarily unavailable",
+            "inference_error")):
         return True
     name = type(exc).__name__
     return "Connection" in name or "Timeout" in name or "timed out" in text

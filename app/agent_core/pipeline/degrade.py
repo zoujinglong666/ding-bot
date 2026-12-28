@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from app.agent_core.pipeline.decision import DEGRADE, Decision
 
@@ -19,8 +20,8 @@ RATE_LIMIT_ANSWER = ("模型额度暂时用尽（429 限流）。构建、查构
                      "纯问答大约 1 分钟后恢复，或升级套餐/更换 API Key 🙏")
 
 # 402 / 余额不足：账户级硬故障，重试不会恢复，必须如实告诉用户并提醒管理员充值。
-BILLING_ANSWER = ("⚠️ 模型服务账户余额不足（SiliconFlow 402），意图识别与问答暂时不可用。"
-                  "请在硅基流动控制台充值，或更换 .env 里的 LLM_API_KEY 后重启服务；"
+BILLING_ANSWER = ("⚠️ 模型服务账户余额不足（402），意图识别与问答暂时不可用。"
+                  "请在模型服务商控制台充值，或更换 .env 里的 LLM_API_KEY 后重启服务；"
                   "查群成员、构建状态、打卡等固定命令不受影响 🙏")
 
 # 回答模型硬故障（超时/连接中断，非 429）统一话术：
@@ -68,6 +69,9 @@ def model_error_brief(exc: BaseException | None) -> str:
         return "模型连接中断"
     if "RateLimit" in name or "Quota" in name:
         return "模型额度受限"
+    match = re.search(r"error code:\s*(\d{3})", str(exc or ""), re.I)
+    if match and match.group(1).startswith("5"):
+        return f"模型服务暂时不可用（{match.group(1)}）"
     return f"模型调用失败（{name}）"
 
 
@@ -78,11 +82,16 @@ def looks_like_model_error(exc: BaseException | None) -> bool:
     if is_rate_limit(exc) or isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
         return True
     name = type(exc).__name__
-    if any(t in name for t in ("APIConnection", "APIError", "APITimeout",
+    if any(t in name for t in ("APIConnection", "APIError", "APIStatusError",
+                               "InternalServerError", "APITimeout",
                                "RateLimit", "Timeout", "Connection")):
         return True
     s = str(exc).lower()
-    return any(k in s for k in ("connection error", "timed out", "timeout", "rate limit"))
+    if re.search(r"error code:\s*5\d{2}", s):
+        return True
+    return any(k in s for k in ("connection error", "timed out", "timeout",
+                                "rate limit", "engine is not available",
+                                "temporarily unavailable"))
 
 
 def decide_failure(exc: BaseException | None) -> Decision:

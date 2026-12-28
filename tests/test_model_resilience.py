@@ -1,0 +1,94 @@
+# -*- coding: utf-8 -*-
+"""模型链路审查回归：502 引擎临时不可用应可重试，5xx 话术可读，取消不算模型失败。"""
+from __future__ import annotations
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _exc_502() -> Exception:
+    return Exception(
+        "Error code: 502 - {'error': {'message': 'engine is not available temporarily', "
+        "'type': 'inference_error', 'code': '502'}}")
+
+
+class ModelResilienceTest(unittest.TestCase):
+    def test_502_engine_unavailable_is_transient_and_retried(self) -> None:
+        from app.integrations import model_gateway as mg
+
+        self.assertTrue(mg._is_transient_busy(_exc_502()))
+        self.assertFalse(mg._is_transient_busy(Exception("Error code: 400 - bad request")))
+
+        calls = []
+
+        async def create(**kwargs):
+            calls.append(kwargs)
+            if len(calls) < 3:
+                raise _exc_502()
+            return "ok-response"
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        trace = {"attempts": 0, "failed_models": []}
+        with patch.object(mg.asyncio, "sleep", AsyncMock()) as sleep:
+            got = asyncio.run(mg._create_with_retry(
+                client, model="sensenova-6.9-flash", messages=[], kwargs={},
+                trace=trace))
+        self.assertEqual(got, "ok-response")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(trace["attempts"], 3)
+        self.assertEqual(sleep.await_count, 2)
+        self.assertEqual(trace["failed_models"], ["sensenova-6.9-flash"])
+
+    def test_non_transient_error_not_retried(self) -> None:
+        from app.integrations import model_gateway as mg
+
+        calls = []
+
+        async def create(**kwargs):
+            calls.append(kwargs)
+            raise Exception("Error code: 400 - invalid request")
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        trace = {"attempts": 0, "failed_models": []}
+        with patch.object(mg.asyncio, "sleep", AsyncMock()) as sleep:
+            with self.assertRaises(Exception):
+                asyncio.run(mg._create_with_retry(
+                    client, model="m", messages=[], kwargs={}, trace=trace))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sleep.await_count, 0)
+
+    def test_502_has_readable_model_error_message(self) -> None:
+        from app.agent_core.pipeline import degrade
+
+        exc = _exc_502()
+        self.assertEqual(degrade.model_error_brief(exc), "模型服务暂时不可用（502）")
+        self.assertTrue(degrade.looks_like_model_error(exc))
+        decision = degrade.decide_failure(exc)
+        self.assertEqual(decision.action, degrade.DEGRADE)
+        self.assertIn("502", decision.answer)
+        self.assertIn("模型服务暂时不可用", decision.answer)
+
+    def test_dashboard_summary_does_not_count_cancelled_as_model_failure(self) -> None:
+        from evals import answer_dashboard as d
+
+        calls = [
+            {"ok": True, "cancelled": False},
+            {"ok": False, "cancelled": True, "purpose": "rag_rerank"},
+            {"ok": False, "cancelled": False, "purpose": "answer"},
+        ]
+        totals = d._model_totals(calls)
+        self.assertEqual(totals["model_failures"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
