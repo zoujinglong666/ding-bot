@@ -85,11 +85,17 @@ def guard_unspoken(ctx: FastPathContext) -> bool:
 
 
 # ══ whole_org：全集团人数 ═════════════════════════════════════════════
+# 这条快路径的 handler 只会算「总人数」；category 必须是受控值「人数」。
+# 2026-12-28 t8491f9f5：模型把「全公司姓名笔画最多/最少」判成 whole_org 并填
+# category=姓名笔画，旧 guard 只看 category 非空就放行，handler 直接答成总人数（I5）。
+WHOLE_ORG_COUNT_CATEGORY = "人数"
+
+
 def guard_whole_org(ctx: FastPathContext) -> bool:
-    """需要类别槽位（统计什么）且范围是全集团。"""
+    """只放行「全集团/全公司总人数」：category 固定为「人数」且范围是全集团。"""
     if not ctx.slots:
         return False
-    if not str(ctx.slots.get("category") or "").strip():
+    if str(ctx.slots.get("category") or "").strip() != WHOLE_ORG_COUNT_CATEGORY:
         return False
     scope = str(ctx.scope or "").strip().lower()
     if scope and scope != "org":

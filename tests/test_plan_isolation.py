@@ -34,6 +34,26 @@ class TestPlanPartialRejection(unittest.TestCase):
         self.assertEqual(len(data["rejected_steps"]), 2)
         self.assertEqual(len(plan.waves()), 1)
 
+    def test_ref_arg_still_validates_other_required_params(self) -> None:
+        from app.agent_core.planning import plan as planlib
+        from app.runtime import reply_bot
+        from app.agent_core.tools.registry import ToolRegistry
+
+        decision = {"goal": "笔画", "plan": [
+            {"tool": "contacts", "args": {"scope": "org_members"}},
+            {"tool": "run_calculation", "args": {"data": "$1"}},
+        ]}
+
+        def validator(tool, args):
+            return ToolRegistry(reply_bot.TOOL_REGISTRY).validate_params(tool, args)
+
+        plan = planlib.from_intent(decision, validator=validator,
+                                   is_registered=lambda n: n in reply_bot.TOOL_REGISTRY)
+        self.assertIsNotNone(plan)
+        self.assertEqual([s.tool for s in plan.steps], ["contacts"])
+        self.assertEqual(plan.rejected[0]["index"], 2)
+        self.assertIn("code", plan.rejected[0]["reason"])
+
     def test_single_invalid_step_still_returns_none(self) -> None:
         from app.agent_core.planning import plan as planlib
 

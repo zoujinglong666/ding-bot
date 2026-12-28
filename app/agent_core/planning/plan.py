@@ -128,6 +128,17 @@ _step_tool = step_tool
 _step_args = step_args
 
 
+def _mask_refs(value: Any) -> Any:
+    """校验前把 $N 引用替换成占位串（不改变步骤实际参数）。"""
+    if isinstance(value, str):
+        return _REF_RE.sub("ref", value)
+    if isinstance(value, list):
+        return [_mask_refs(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _mask_refs(v) for k, v in value.items()}
+    return value
+
+
 def _normalize_deps(raw: dict, args: dict) -> tuple[int, ...]:
     deps: set[int] = set()
     for value in (raw.get("depends_on") or []):
@@ -199,13 +210,17 @@ def from_intent(
             _reject(index, tool, "duplicate_step")
             continue
         seen_steps.add(_dedupe_key)
-        # 含 $N 的参数要等前序结果出来才能校验，留到执行阶段
-        if validator is not None and not _REF_RE.search(str(args)):
-            ok, msg, normalized = validator(tool, args)
+        # 含 $N 的参数仍需校验结构/必填项（2026-12-28：run_calculation 带 data="$1"
+        # 却漏 code，旧逻辑只要看到 $1 就跳过整步校验，拖到执行才失败）。
+        # 只把引用值临时替换成占位串做类型/必填检查，保留原始 $N 参数交给执行阶段。
+        if validator is not None:
+            has_ref = bool(_REF_RE.search(str(args)))
+            check_args = _mask_refs(args) if has_ref else args
+            ok, msg, normalized = validator(tool, check_args)
             if not ok:
                 _reject(index, tool, f"invalid_args: {msg}")
                 continue
-            args = normalized
+            args = args if has_ref else normalized
         sub_id = str(raw.get("sub_id") or "").strip()
         if not sub_id and 1 <= index <= len(subs) and isinstance(subs[index - 1], dict):
             sub_id = str(subs[index - 1].get("text") or "")[:80]

@@ -100,6 +100,17 @@ class OrgRosterTest(unittest.IsolatedAsyncioTestCase):
             "contacts", {"scope": "org_members"})
         self.assertTrue(ok, err)
 
+    def test_whole_org_guard_rejects_per_person_metric(self) -> None:
+        from app.agent_core.fast_path import model_allows_fast_path
+
+        q = "你去我们公司找出姓名笔画多的那个人和笔画最少的那个人"
+        bad = {"source": "llm", "intent": "whole_org",
+               "slots": {"category": "姓名笔画", "time": "当前"}}
+        good = {"source": "llm", "intent": "whole_org",
+                "slots": {"category": "人数", "time": "今天"}}
+        self.assertFalse(model_allows_fast_path("whole_org", bad, "org", q))
+        self.assertTrue(model_allows_fast_path("whole_org", good, "org", "全公司有多少人"))
+
     def test_run_calculation_consumes_snapshot_data_json(self) -> None:
         out = asyncio.run(reply_bot._tool_run_calculation({
             "code": "names = data['names']\nprint(len(names), names[0])",

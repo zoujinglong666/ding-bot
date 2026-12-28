@@ -2931,6 +2931,45 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 52：模型「返回空内容」+ 全公司笔画被答成总人数（2026-12-28 t8491f9f5）
+
+### 现象
+
+问「你去我们公司找出姓名笔画多的那个人和笔画最少的那个人」：
+
+1. 最终回复是「模型服务这次异常（模型返回空内容（可能输出超长被截断））」，
+   耗时 44.8s；日志里 planner 调用 completion_tokens=1200（正好等于 max_tokens）、
+   answer 调用 completion_tokens=2048（正好等于 max_tokens），两者 `chars=0`；
+2. 同时意图模型给了 `whole_org` + `category=姓名笔画`（新模型下会直接命中旧 guard），
+   而 `maybe_answer_whole_org` 只会算总人数，于是答案变成「全公司 710 人」。
+
+### 根因
+
+- **思考链未被真正关闭**：`_with_thinking` 只传 `enable_thinking=false`，SenseNova
+  不认这个字段（实测仍产生 reasoning_tokens），复杂问题把 planner 1200 / answer 2048
+  全部额度耗在隐藏推理上，`content` 为空；直连与 magpie 网关都需要显式
+  `thinking: {"type": "disabled"}`（开启时 `enabled`），见 `app/integrations/model_gateway.py`。
+  生产 `.env` 对话模型已切到本机 magpie 网关
+  （`LLM_BASE_URL=http://127.0.0.1:3425/v1`、`LLM_MODELS=token-sensenova/deepseek-flash,...`；
+  `.env` 不入库，需在部署机配置）；
+- **快路径越权（I5）**：`guard_whole_org` 只看 `category` 非空就放行，任意全公司指标都被
+  总人数 handler 抢答；现在要求受控值 `category=人数`，其余进 general 规划
+  `contacts{scope:"org_members"}` → `run_calculation{data:"$1", code:...}`；
+  意图提示与示例同步说明「whole_org 仅总人数，逐人名单/排序/计算走 general」；
+- **计划校验漏洞**：`plan.from_intent` 只要参数里出现 `$N` 就跳过整步契约校验，导致
+  `run_calculation{data:"$1"}` 漏 `code` 拖到执行才失败；现在用占位串做结构/必填校验
+  （保留原始 `$1` 参数），缺 `code` 在计划归一化阶段即被拒并剪除下游。
+
+### 回归
+
+- `tests/test_model_resilience.py`（thinking.type 开关）、
+  `tests/test_org_roster.py`（whole_org 拒绝姓名笔画）、
+  `tests/test_plan_isolation.py`（带 `$1` 仍校验必填参数）、
+  黄金 `whole_org_guard_not_per_person_metric` / `gateway_thinking_body`；
+- 用 magpie 网关离线回放同一问题不再空回复/不再答成总人数（无真实群消息发送）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

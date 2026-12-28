@@ -580,7 +580,7 @@ action 执行操作；艾特全群 action=mention_all，message=正文
 unspoken 查谁没发言/潜水，只找未发言者，不总结发言内容
 speaker_stats 统计谁发言最多/最少/排名，针对已发言者，与 unspoken 相反
 redpacket 查谁发过红包/红包统计
-whole_org 查全集团/全公司人数或名单
+whole_org 总人数直答（category=人数，scope=org）；全公司名单/逐人排序/计算（如姓名笔画）→ general，plan 用 contacts{scope:"org_members"} 取快照再 run_calculation{code,data:"$1"}
 group_members 查当前群是什么群/群里有谁/本群人数；问机器人或真人子集必须给 slots.member_kind=bot|human（全部不填或 all）
 web_search 联网搜索实时或外部信息
 chitchat 寒暄/情绪/吐槽/调侃/人物画像；casual_mode=social|banter|persona_observation
@@ -594,7 +594,7 @@ general 其他开放问题；寒暄/闲聊/情绪/吐槽/画像一律 chitchat�
 1 明确说网上/联网/百度/谷歌 → web_search；问 example_repo 组件用法 → code_qa；要画/生成图片 → image_gen。
 2 多个编号问题或「先…再…」串联 → multi_task；subtasks 按原文顺序保留。注意：把本轮生成的结果/图片/链接「发到群里/发到本群/发给我/回复我」只是投递方式，不是独立子任务，不要拆进 subtasks/sub_questions；本轮最终回答会自动发送到当前群。只有明确要求艾特全群、发本地文件、私聊某人或发到其他群才拆成写操作。
 3 relationship/person_profile/leader 尽量填 slots：target_ref(原指代)、target_name(仅明确人名)、target_type(person/bot/unknown)、relation、attribute、comparison；机器人名/职位名/组织名不能填 target_name。两人关系人名明确就 commit，不得因 comparison/attribute 空而 ask_clarify。
-4 unspoken/redpacket/whole_org 必给 slots.time；whole_org 另给 category、scope=org。「群里几个人/群里有谁」→ group_members，scope=group；问「群里有几个机器人/哪些机器人/真人成员」等子集时必须给 slots.member_kind=bot|human（问全部不填），数量+名单用 answer_shape=list。
+4 unspoken/redpacket/whole_org 必给 slots.time；whole_org 仅总人数填 category=人数、scope=org（名单/逐人计算→general，plan 用 contacts{scope:"org_members"} 再 run_calculation{code,data:"$1"}）。「群里几个人/群里有谁」→ group_members，scope=group；机器人/真人子集必须给 slots.member_kind=bot|human（问全部不填），数量+名单用 answer_shape=list。
 5 问群主身份 → person_profile，target/target_ref 填「群主」；问群主性格/偏好 → chitchat(casual_mode=persona_observation)。
 6 问候祝福按用户表达的真实时段给 slots.time_of_day（morning/noon/evening/night/unknown）；结合发送时刻与语义判断，不要靠固定意象词表。
 7 谁发言最多/发言量排名/每个人发言几条/今天发言量 → speaker_stats，绝不判 unspoken。

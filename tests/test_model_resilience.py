@@ -90,6 +90,18 @@ class ModelResilienceTest(unittest.TestCase):
         totals = d._model_totals(calls)
         self.assertEqual(totals["model_failures"], 1)
 
+    def test_thinking_disabled_also_passes_sensenova_thinking_type(self) -> None:
+        from app.integrations import model_gateway as mg
+
+        with patch.dict("os.environ", {"LLM_THINKING": ""}):
+            body = mg._with_thinking({"max_tokens": 8}).get("extra_body")
+        self.assertEqual(body.get("enable_thinking"), False)
+        self.assertEqual(body.get("thinking"), {"type": "disabled"})
+        with patch.dict("os.environ", {"LLM_THINKING": "1"}):
+            body_on = mg._with_thinking({"max_tokens": 8}).get("extra_body")
+        self.assertEqual(body_on.get("enable_thinking"), True)
+        self.assertEqual(body_on.get("thinking"), {"type": "enabled"})
+
     def test_empty_model_answer_is_reported_not_blank_fallback(self) -> None:
         from app.runtime import reply_bot
 

@@ -229,6 +229,21 @@ def _clarify_before_fast_path_actual() -> str:
     return "OK"
 
 
+def _whole_org_guard_not_per_person_metric() -> str:
+    """2026-12-28 t8491f9f5：全公司姓名笔画不是 whole_org 人数快路径。"""
+    from app.agent_core.fast_path import model_allows_fast_path
+
+    q = "你去我们公司找出姓名笔画多的那个人和笔画最少的那个人"
+    bad = {"source": "llm", "intent": "whole_org",
+           "slots": {"category": "姓名笔画", "time": "当前"}}
+    good = {"source": "llm", "intent": "whole_org",
+            "slots": {"category": "人数", "time": "今天"}}
+    bad_gate = model_allows_fast_path("whole_org", bad, "org", q)
+    good_gate = model_allows_fast_path("whole_org", good, "org", "全公司有多少人")
+    ok = not bad_gate and good_gate
+    return f"bad_gate={bad_gate} good_gate={good_gate} ok={str(ok).lower()}"
+
+
 def _pending_write_flow_actual() -> str:
     """写操作确认闭环：先挂起 → 回「确认」执行 / 回「取消」不执行 / 无挂起项如实说没有。"""
     from app.agent_core import pending_action
@@ -1608,7 +1623,7 @@ def _p3_fast_path_gate_owns_judgement() -> str:
             return bool(slots)
         if name == "whole_org":
             return (bool(slots)
-                    and bool(str(slots.get("category") or "").strip())
+                    and str(slots.get("category") or "").strip() == "人数"
                     and (not scope or scope == "org"))
         if name == "top_leader":
             if not ask or not re.search(
@@ -2028,7 +2043,9 @@ def _gateway_single_model() -> str:
     # 「单一 provider + 端点已配置 + 模型非空」这一不变量。
     nonempty = bool(model_gateway.primary_model())
     base = str(model_gateway.primary_base() or "")
-    base_ok = base.startswith("https://") and len(base) > 12
+    base_ok = (base.startswith("https://")
+               or base.startswith("http://127.0.0.1")
+               or base.startswith("http://localhost")) and len(base) > 12
     return (f"base_ok={base_ok} "
             f"has_backup={has_backup} nonempty={str(nonempty).lower()}")
 
@@ -2210,7 +2227,9 @@ def _intent_prompt_compact_contract() -> str:
     # 2026-12-25 智能结束会话：规则 21 + 自然收尾示例（约 350 字），阈值同步放宽到 8750。
     # 2026-12-26 智能静默结束会话：规则 21 补收尾口径 + 规则 22 + 群友闲聊/静默示例
     # （约 970 字，修正活跃会话里跟群友闲聊被当追问接话），阈值同步放宽到 9750。
-    compact = len(prompt) < 9750
+    # 2026-12-28 全公司名单/笔画计算口径：whole_org 仅总人数，逐人计算改 general 规划
+    # org_members → run_calculation（+163 字，修正姓名笔画问题被答成总人数），放宽到 10050。
+    compact = len(prompt) < 10050
     sparse_schema = '"slots":{}' in prompt
     no_ignored_keys = "missingSlots" not in prompt and '"criteria":' not in prompt
 
@@ -5967,6 +5986,11 @@ def build_cases() -> list[Case]:
         C("context_clarify_merge", "纯文本澄清后用户补充必须合并回原任务，不被当成新问题",
           "parked=True merged_ok=True", _context_clarify_merge_actual, match="eq",
           repro="见 _context_clarify_merge_actual：2026-12-21 百家姓第1/第3姓氏多轮断链事故"),
+        C("whole_org_guard_not_per_person_metric",
+          "2026-12-28 黄金：全公司姓名笔画不得被 whole_org 人数快路径抢答",
+          "bad_gate=False good_gate=True ok=true",
+          _whole_org_guard_not_per_person_metric, match="eq",
+          repro="t8491f9f5 同款问题：category=姓名笔画 曾被判 whole_org 答成总人数"),
         C("pending_write_confirm_flow", "写操作先挂起，回「确认」才执行且不重复执行",
           "OK", _pending_write_flow_actual, match="eq",
           repro="见 _pending_write_flow_actual（mock run_dws，不发真消息）"),
@@ -6621,7 +6645,7 @@ def build_cases() -> list[Case]:
           "calls=2 source=llm intent=speaker_stats clarify=False ok=true",
           _intent_failover_no_abstain, match="eq"),
         C("intent_prompt_compact", "压缩提示词保留关键规则且稀疏 JSON 可正常归一化",
-          "chars=9718 compact=True sparse_schema=True no_ignored=True "
+          "chars=9913 compact=True sparse_schema=True no_ignored=True "
           "missing=- normalized=True ok=true",
           _intent_prompt_compact_contract, match="eq"),
         C("replay_harness_contract",
@@ -6642,9 +6666,10 @@ def build_cases() -> list[Case]:
         C("jenkins_no_false_queue_timeout", "队列项消失但构建已完成时不得误报排队超时",
           "finished_msgs=0 no_false=True stalled_msgs=1 real_timeout=True ok=true",
           _jenkins_no_false_queue_timeout, match="eq"),
-        C("gateway_thinking_body", "思考链必须显式走 extra_body 且默认关闭",
-          "default_off=True on=True off_body={'enable_thinking': False} "
-          "on_body={'enable_thinking': True}",
+        C("gateway_thinking_body", "思考链必须显式走 extra_body（含 thinking.type）且默认关闭",
+          "default_off=True on=True "
+          "off_body={'enable_thinking': False, 'thinking': {'type': 'disabled'}} "
+          "on_body={'enable_thinking': True, 'thinking': {'type': 'enabled'}}",
           _gateway_thinking_body, match="eq"),
         C("rate_limit_ordinary_cooldown", "普通 429 仍按固定冷却，不受影响",
           "wait=60 expected=60", _rate_limit_ordinary, match="eq"),

@@ -724,6 +724,23 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-28 t8491f9f5）：模型空回复与全公司笔画被 whole_org 抢答
+           · `model_gateway._with_thinking` 同时传 `enable_thinking` 与
+             `thinking: {"type": "enabled"|"disabled"}`，真正关闭 SenseNova/magpie 思考链
+             （此前只传 enable_thinking=false，复杂问题 reasoning 吃光 planner 1200 /
+             answer 2048 额度，content 为空）；
+           · 生产对话模型切到本机 magpie 网关（`.env`：
+             `LLM_BASE_URL=http://127.0.0.1:3425/v1`、`LLM_API_KEY=magpie`、
+             `LLM_MODELS=token-sensenova/deepseek-flash,token-sensenova/sensenova-6.9-flash`，
+             意图链同源；`.env` 不入库）；
+           · `guard_whole_org` 收紧为 `category == "人数"`（受控值），全公司名单/逐人
+             计算（姓名笔画等）不再被总人数 handler 抢答；意图提示/描述同步引导
+             general + `contacts{scope:"org_members"}` → `run_calculation{data:"$1"}`；
+           · `plan.from_intent` 对含 `$N` 的步骤仍做结构/必填校验（占位串掩码后校验、
+             保留原始 `$1`），漏 `code` 的 `run_calculation` 计划步骤在归一化即被拒；
+           · 回归：`tests/test_model_resilience.py`、`tests/test_org_roster.py`、
+             `tests/test_plan_isolation.py`、黄金 `whole_org_guard_not_per_person_metric`；
+             坑 52 见 `docs/PITFALLS.md`。
   已新增（2026-12-28）：批量私聊 `send_dm{names:[...],text}`（一次挂起一次确认）
            · 契约 `send_dm`：`names`（list，归一数组/顿号逗号分隔）与可选 `name`，
              `validate` hook 校验至少一个收件人及上限 `SEND_DM_MAX_RECIPIENTS`（默认 20）；

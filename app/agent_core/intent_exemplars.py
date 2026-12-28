@@ -206,7 +206,7 @@ _HINT_TEXT: dict[str, str] = {
     "dept_members": "按部门找人（X 部有哪些人 / 多少人）",
     "executives": "高管、管理层、领导班子这类职位集合",
     "group_members": "本群成员或群人数",
-    "whole_org": "全集团/全公司的总人数或全员名单",
+    "whole_org": "全集团/全公司总人数或全员名单（总人数直答；名单/逐人计算用 contacts org_members 取数）",
     "contact_info": "手机号、邮箱、联系方式",
     "work_chat_export": "管理员按人+时间范围导出下班后（18:30 之后）工作聊天记录，只保留工作相关",
     "knowledge": "公司制度、流程、规定类问答",

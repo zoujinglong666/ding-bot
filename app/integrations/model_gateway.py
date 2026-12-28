@@ -179,17 +179,21 @@ def attempt_timeout(chain: list[str]) -> float:
 
 
 def _with_thinking(kwargs: dict) -> dict:
-    """思考链开关：硅基流动是请求体顶层布尔参数 enable_thinking，默认 false。
+    """思考链开关：同时兼容 enable_thinking 与 SenseNova/魔搭系 thinking.type，默认关。
 
     注意：openai SDK 会校验关键字参数，非标准字段必须走 extra_body 透传，
     直接写 enable_thinking=... 会抛 TypeError（实测）。
-    仍显式传值：供应商改默认值后思维 token 会吃掉 max_tokens（智谱那颗就是
-    默认开思考，max_tokens=200 全被 reasoning 吃光、content 为空）。
+    2026-12-28 线上事故（t8491f9f5）：SenseNova 只认 `thinking: {"type": "disabled"}`，
+    仅传 enable_thinking=false 时仍会思考；复杂问题把 max_tokens（planner 1200 /
+    answer 2048）全耗在 reasoning 里，content 为空，用户只看到「模型返回空内容」。
+    因此默认关闭时两个字段都显式传，开启时同步置 enabled，避免供应商默认值偷吃预算。
     """
     out = dict(kwargs)
     raw = out.get("extra_body")
     extra = dict(raw) if isinstance(raw, dict) else {}
-    extra.setdefault("enable_thinking", thinking_enabled())
+    enabled = thinking_enabled()
+    extra.setdefault("enable_thinking", enabled)
+    extra.setdefault("thinking", {"type": "enabled" if enabled else "disabled"})
     out["extra_body"] = extra
     return out
 
