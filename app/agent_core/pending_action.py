@@ -94,6 +94,29 @@ def _is_direct(rec: dict) -> bool:
         return False
 
 
+_DM_RECIPIENT_SPLIT_RE = re.compile(r"[,，、;；\n]+")
+
+
+def dm_recipients(args: dict) -> list[str]:
+    """send_dm 收件人唯一归一：单人 name 与批量 names 合并去重（保序）。
+
+    执行器校验、处理器发送、待确认文案都读这一份，避免「name 支持批量、
+    names 却只发第一个」这类口径分叉。
+    """
+    a = args if isinstance(args, dict) else {}
+    items: list[str] = []
+    name = str(a.get("name") or "").strip()
+    if name:
+        items.append(name)
+    names = a.get("names")
+    if isinstance(names, (list, tuple)):
+        items.extend(str(x).strip() for x in names if str(x).strip())
+    elif isinstance(names, str):
+        items.extend(x.strip() for x in _DM_RECIPIENT_SPLIT_RE.split(names)
+                     if x.strip())
+    return list(dict.fromkeys(items))
+
+
 def describe(rec: dict, detail: bool | None = None) -> str:
     """一句话说清「将要执行什么」，用于确认问句与取消回执。
 
@@ -108,9 +131,12 @@ def describe(rec: dict, detail: bool | None = None) -> str:
     if detail is None:
         detail = _is_direct(rec)
     if tool == "send_dm":
+        recipients = dm_recipients(args)
         if not detail:
+            if len(recipients) > 1:
+                return f"私聊发送一条消息（共 {len(recipients)} 人）"
             return "私聊发送一条消息"
-        who = str(args.get("name") or "对方").strip()
+        who = "、".join(recipients) if recipients else "对方"
         return f"向{who}私聊发送「{_clip(args.get('text') or args.get('markdown'))}」"
     if tool == "send_group_message":
         body = _clip(args.get("markdown") or args.get("text") or args.get("message"))

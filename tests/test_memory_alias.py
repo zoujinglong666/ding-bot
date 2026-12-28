@@ -68,6 +68,28 @@ class TestMemoryAlias(unittest.IsolatedAsyncioTestCase):
         self.assertIn("叶智强", cmd)
         self.assertNotIn("强总", cmd)
 
+    async def test_batch_send_dm_resolves_each_alias_before_dws(self) -> None:
+        atoms = [{"kind": "Fact", "content": "强总是叶智强，他的专属机器人是美女小秘书"}]
+        ctx = {"chat_id": "cid-alias-batch", "sender": "邹京龙",
+               "sender_id": "u1", "question": "跟强总和陈潘私聊发条信息"}
+        calls: list[list] = []
+
+        async def fake_dws(cmd, timeout=60, stdin_text=None):
+            calls.append(list(cmd))
+            return '{"ok": true, "messageId": "m1"}'
+
+        with patch.object(reply_bot, "get_memory_router", return_value=_FakeRouter(atoms)), \
+                patch.object(reply_bot, "resolve_reference_llm",
+                             AsyncMock(return_value={
+                                 "target_name": "叶智强", "target_type": "person"})), \
+                patch.object(reply_bot, "run_dws", side_effect=fake_dws):
+            out = await reply_bot._tool_send_dm(
+                {"names": ["强总", "陈潘"], "text": "这里有香蕉"}, ctx)
+        self.assertIn("已私聊发送成功", out)
+        self.assertEqual(len(calls), 2)
+        targets = {c[c.index("--user-query") + 1] for c in calls}
+        self.assertEqual(targets, {"叶智强", "陈潘"})
+
     async def test_memory_block_guidance_and_intent_planner_injection(self) -> None:
         block = reply_bot.memory_prompt_block.__doc__ or ""
         self.assertIsInstance(block, str)

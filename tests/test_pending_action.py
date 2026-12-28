@@ -18,7 +18,7 @@ import asyncio
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -400,6 +400,123 @@ class EntryGateTest(unittest.TestCase):
             dm_entry.clear()
         self.assertEqual(len(enqueued), 1, "私聊里回「确认」被 `/` 前缀门槛挡住了")
         self.assertEqual(enqueued[0][1], "确认")
+
+
+class BatchSendDmTest(unittest.TestCase):
+    """批量私聊：names 一次挂起、一次确认后逐个发送，失败如实回报。"""
+
+    def setUp(self):
+        pending_action.clear_all()
+        dm_entry.clear()
+        dm_entry.register("cid-batch-dm", "u-admin")
+        self.calls: list = []
+        self.fail_names: set[str] = set()
+        self._patches = [
+            patch.object(reply_bot, "ADMIN_IDS", ["u-admin"]),
+            patch.object(reply_bot, "OWNER_IDS", ["u-admin"]),
+            patch.object(reply_bot, "_resolve_dm_name",
+                         AsyncMock(side_effect=lambda name, _ctx: name)),
+            patch.object(reply_bot, "_resolve_alias_name",
+                         AsyncMock(return_value="")),
+            patch.object(reply_bot, "run_dws", AsyncMock(side_effect=self._dws)),
+        ]
+        for p in self._patches:
+            p.start()
+        reply_bot._WRITE_SEEN.clear()
+
+    def _dws(self, args, timeout=60, stdin_text=None):
+        self.calls.append(list(args))
+        if "--dry-run" in args:
+            return '{"dry_run":true,"receiverOpenDingTalkId":"oid"}'
+        target = str(args[args.index("--user-query") + 1])
+        if target in self.fail_names:
+            return '{"error":"user not found","message":"用户不存在"}'
+        return _SENT_OK
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+        reply_bot._WRITE_SEEN.clear()
+        dm_entry.clear()
+        pending_action.clear_all()
+
+    def _ctx(self, question="私聊陈潘和赖福彬告诉他们今晚打球"):
+        return {"chat_id": "cid-batch-dm", "sender": "邹京龙",
+                "sender_id": "u-admin", "question": question}
+
+    def test_contract_accepts_names_list_and_rejects_empty(self):
+        ok, err, norm = reply_bot.TOOL_REGISTRY.validate_params(
+            "send_dm", {"names": "陈潘、赖福彬", "text": "hi"})
+        self.assertTrue(ok, err)
+        self.assertEqual(norm["names"], ["陈潘", "赖福彬"])
+        bad, msg, _ = reply_bot.TOOL_REGISTRY.validate_params(
+            "send_dm", {"text": "hi"})
+        self.assertFalse(bad)
+        self.assertIn("name 或 names", msg)
+
+    def test_batch_parks_once_then_confirm_sends_each_once(self):
+        ctx = self._ctx()
+        ask, struct = _runner(reply_bot._run_tool_impl(
+            "send_dm", {"names": ["陈潘", "赖福彬"], "text": "今晚打球"}, ctx))
+        self.assertIsNone(struct)
+        self.assertIn("确认要", ask)
+        self.assertIn("向陈潘、赖福彬私聊发送「今晚打球」", ask)
+        self.assertEqual(self.calls, [], "挂起阶段不能发送")
+        rec = pending_action.load("cid-batch-dm", "u-admin", "邹京龙")
+        self.assertEqual(rec["args"]["names"], ["陈潘", "赖福彬"])
+        self.assertEqual(rec["args"].get("name"), None)
+
+        reply = _runner(reply_bot.maybe_handle_pending_action(
+            "cid-batch-dm", "邹京龙", "u-admin", "确认"))
+        self.assertIn("已私聊发送成功", reply)
+        self.assertIn("共 2 人", reply)
+        self.assertEqual(len(self.calls), 2)
+        targets = {c[c.index("--user-query") + 1] for c in self.calls}
+        self.assertEqual(targets, {"陈潘", "赖福彬"})
+        self.assertTrue(all("--yes" in c for c in self.calls))
+
+        again = _runner(reply_bot.maybe_handle_pending_action(
+            "cid-batch-dm", "邹京龙", "u-admin", "确认"))
+        self.assertIn("已经确认执行过", again)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_batch_partial_failure_is_reported_not_faked(self):
+        self.fail_names = {"赖福彬"}
+        self._runner_send()
+        reply = _runner(reply_bot.maybe_handle_pending_action(
+            "cid-batch-dm", "邹京龙", "u-admin", "确认"))
+        self.assertIn("私聊发送失败", reply)
+        self.assertIn("成功 1 人", reply)
+        self.assertIn("失败 1 人", reply)
+        self.assertNotIn("已私聊发送成功", reply)
+        self.assertIn("赖福彬", reply)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_group_confirm_hides_batch_recipients_and_body(self):
+        dm_entry.clear()
+        ctx = {**self._ctx(), "chat_id": "cid-batch-group"}
+        ask, _ = _runner(reply_bot._run_tool_impl(
+            "send_dm", {"names": ["陈潘", "赖福彬"], "text": "今晚打球"}, ctx))
+        self.assertIn("私聊发送一条消息（共 2 人）", ask)
+        self.assertNotIn("陈潘", ask)
+        self.assertNotIn("今晚打球", ask)
+        rec = pending_action.load("cid-batch-group", "u-admin", "邹京龙")
+        self.assertNotIn("陈潘", pending_action.describe(rec))
+
+    def test_batch_dry_run_parks_nothing(self):
+        ctx = self._ctx()
+        out = _runner(reply_bot._tool_send_dm(
+            {"names": ["陈潘", "赖福彬"], "text": "hi", "dry_run": 1}, ctx))
+        self.assertIn("[DRY-RUN]", out)
+        self.assertIn("共 2 人", out)
+        self.assertEqual(len(self.calls), 2)
+        self.assertTrue(all("--dry-run" in c for c in self.calls))
+        self.assertIsNone(pending_action.load("cid-batch-dm", "u-admin", "邹京龙"))
+
+    def _runner_send(self):
+        ctx = self._ctx()
+        _runner(reply_bot._run_tool_impl(
+            "send_dm", {"names": ["陈潘", "赖福彬"], "text": "今晚打球"}, ctx))
 
 
 if __name__ == "__main__":

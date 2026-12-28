@@ -284,6 +284,60 @@ def _pending_write_flow_actual() -> str:
     return "OK"
 
 
+def _pending_write_batch_actual() -> str:
+    """批量私聊：一次挂起一次确认，确认后逐个发送且每个只发一次。"""
+    from app.agent_core import pending_action
+
+    ctx = {"chat_id": "cid-golden-batch", "sender": "测试用户",
+           "sender_id": "u-golden", "question": "私聊陈潘和赖福彬说今晚打球"}
+    calls: list[list] = []
+
+    async def fake_dws(args, timeout=60, stdin_text=None):
+        calls.append(list(args))
+        return '{"failedCount":0,"actionCount":1}'
+
+    async def fake_resolve(name, _ctx):
+        return name
+
+    from app.runtime import dm_entry
+
+    async def go():
+        ask, struct = await reply_bot._run_tool_impl(
+            "send_dm", {"names": ["陈潘", "赖福彬"], "text": "今晚打球"}, dict(ctx))
+        pending_calls = len(calls)
+        executed = await reply_bot.maybe_handle_pending_action(
+            "cid-golden-batch", "测试用户", "u-golden", "确认")
+        again = await reply_bot.maybe_handle_pending_action(
+            "cid-golden-batch", "测试用户", "u-golden", "确认")
+        return ask, struct, pending_calls, executed, again
+
+    old_admin = reply_bot.ADMIN_IDS
+    pending_action.clear_all()
+    dm_entry.clear()
+    dm_entry.register("cid-golden-batch", "u-golden")
+    try:
+        reply_bot.ADMIN_IDS = ["u-golden"]
+        with patch.object(reply_bot, "run_dws", fake_dws), \
+                patch.object(reply_bot, "_resolve_dm_name", fake_resolve), \
+                patch.object(reply_bot, "_resolve_alias_name",
+                             AsyncMock(return_value="")):
+            ask, struct, pending_calls, executed, again = _run(go())
+    finally:
+        reply_bot.ADMIN_IDS = old_admin
+        reply_bot._WRITE_SEEN.clear()
+        dm_entry.clear()
+        pending_action.clear_all()
+    targets = [c[c.index("--user-query") + 1] for c in calls]
+    if (struct is not None or pending_calls != 0 or "确认要" not in ask
+            or "向陈潘、赖福彬私聊发送「今晚打球」" not in ask
+            or "已私聊发送成功" not in executed or "共 2 人" not in executed
+            or len(calls) != 2 or set(targets) != {"陈潘", "赖福彬"}
+            or "已经确认执行过" not in again):
+        return (f"ask={ask!r} pending_calls={pending_calls} executed={executed!r} "
+                f"again={again!r} calls={len(calls)} targets={targets}")
+    return "OK"
+
+
 def _pending_write_cancel_actual() -> str:
     """取消：不执行、不残留挂起项。"""
     import asyncio
@@ -5919,6 +5973,9 @@ def build_cases() -> list[Case]:
         C("pending_write_cancel", "回「取消」不执行，挂起项收尾为 cancelled",
           "OK", _pending_write_cancel_actual, match="eq",
           repro="见 _pending_write_cancel_actual"),
+        C("pending_write_batch", "批量私聊一次挂起一次确认，逐个发送且不重复",
+          "OK", _pending_write_batch_actual, match="eq",
+          repro="见 _pending_write_batch_actual（mock run_dws，不发真消息）"),
         C("pending_write_mention_all", "艾特全群先挂起，确认后才 @ 全员并带上正文",
           "OK", _pending_write_mention_all_actual, match="eq",
           repro="见 _pending_write_mention_all_actual（mock 群成员/发送，不发真消息）"),

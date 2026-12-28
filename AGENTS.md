@@ -724,6 +724,17 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已新增（2026-12-28）：批量私聊 `send_dm{names:[...],text}`（一次挂起一次确认）
+           · 契约 `send_dm`：`names`（list，归一数组/顿号逗号分隔）与可选 `name`，
+             `validate` hook 校验至少一个收件人及上限 `SEND_DM_MAX_RECIPIENTS`（默认 20）；
+           · 收件人唯一归一 `app/agent_core/pending_action.py::dm_recipients`（校验/发送/
+             确认文案共用）；管理员私聊确认问句展示全部收件人与正文，群聊只显示人数；
+           · 确认后逐个解析角色/长期记忆别名、去重后并发发送（`SEND_DM_CONCURRENCY`），
+             全部成功才「已私聊发送成功（共 N 人）」，部分/全部失败如实报
+             「私聊发送失败：成功 X 人，失败 Y 人」（私聊附失败姓名原因，群聊仅原因，
+             不复述正文）；`dry_run` 逐个预览不挂起；
+           · 回归：`tests/test_pending_action.py::BatchSendDmTest`、`tests/test_memory_alias.py`、
+             黄金 `pending_write_batch`；坑 51 见 `docs/PITFALLS.md`。
   已升级（2026-12-25）：执行日志面板实时化与交互升级
           · 实时推送：`evals/answer_dashboard.py` 新增 `/api/logs/stream`（SSE，0.6s 轮询
             `request_traces`/`journal_events`/`console_logs` 最大 id，有新行立即推送

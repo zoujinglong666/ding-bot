@@ -1595,7 +1595,9 @@ def build_messages(chat_id: str, sender: str, question: str,
         '- memory_search {"query":"关键词","kind":"可选"} 检索本群已审核生效的长期记忆；'
         "用户问「之前怎么定的/上次结论/我们的约定」时先查它，没有就如实说没有记录，禁止编造\n"
         '- send_dm {"name":"收件人姓名或群主","text":"内容"} 给指定同事发私聊（仅管理员；'
-        "name 可直接写「群主」，会自动解析成群主本人；用户说「私聊/私信某人」时用。"
+        "name 可直接写「群主」，会自动解析成群主本人；用户说「私聊/私信某人」时用；"
+        "要给多人发同一内容时改用 {\"names\":[\"张三\",\"李四\"],\"text\":\"内容\"} 一次批量发送，"
+        "只挂起一次、确认一次后逐个发出，不要循环多次调用 send_dm。"
         "私聊成功后群聊只回复「已私聊发送成功。」，禁止复述收件人姓名、私聊正文或发送理由；"
         "失败时只说失败原因，同样不得复述正文或收件人隐私）\n"
         "条件性私聊必须先查清事实并自行比对，确认最终结论后只调用一次 send_dm；"
@@ -1726,6 +1728,9 @@ def audit_write(name: str, args: dict, ctx: dict, verdict: dict) -> None:
                    or (args or {}).get("markdown")
                    or (args or {}).get("message") or "")
         rec["content_len"] = len(text)
+        if name == "send_dm":
+            # 只记人数，不把多个收件人姓名写进审计日志。
+            rec["recipients_count"] = len(pending_action.dm_recipients(args))
         rec["content_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         rec["recipient"] = str((args or {}).get("name") or (args or {}).get("to") or "")
     try:
@@ -1777,32 +1782,34 @@ async def _resolve_alias_name(name: str, ctx: dict, *, memory_only: bool = True)
     return ""
 
 
-@TOOL_HANDLERS.register("send_dm")
-async def _tool_send_dm(args: dict, ctx: dict) -> str:
-    """给指定同事发私聊（以 owner 身份，仅管理员）。name 支持花名、全名或「群主」"""
-    name = str(args.get("name") or "").strip()
-    text = str(args.get("text") or "").strip()
-    if not name or not text:
-        return "请提供收件人姓名(name)和私聊内容(text)"
-    if _looks_like_conditional_text(text):
-        print("[SEND_DM] 拒绝条件/占位文本，未发送")
-        return ("未发送：私聊内容仍是条件或占位描述。请先查清事实并确定最终结论，"
-                "再给我一句要发给对方的话。")
-    name = await _resolve_dm_name(name, ctx)
-    if not _DM_ROLE_RE.match(name):
-        alias = await _resolve_alias_name(name, ctx)
-        if alias:
-            name = alias
-    if _DM_ROLE_RE.match(name):
-        return f"没查到「{name}」对应的联系人，请直接给我要私聊的姓名"
-    text = text[:1000]
+SEND_DM_MAX_RECIPIENTS = max(1, int(os.getenv("SEND_DM_MAX_RECIPIENTS", "20") or 20))
+SEND_DM_CONCURRENCY = max(1, int(os.getenv("SEND_DM_CONCURRENCY", "5") or 5))
+
+
+def _validate_send_dm_args(args: dict) -> str:
+    """send_dm 契约校验：name 与 names 至少一个；批量上限防止误发全员。"""
+    recipients = pending_action.dm_recipients(args)
+    if not recipients:
+        return ("参数校验失败：缺少必填参数 name 或 names（收件人姓名或「群主」）。"
+                "请重新输出 [TOOL] 指令并带上收件人")
+    if len(recipients) > SEND_DM_MAX_RECIPIENTS:
+        return (f"参数校验失败：一次最多私聊 {SEND_DM_MAX_RECIPIENTS} 人，"
+                f"收到 {len(recipients)} 人。请拆分成多次或缩小收件人范围")
+    return ""
+
+
+async def _send_dm_one(name: str, text: str, *, dry_run: bool) -> str:
+    """向单个已解析收件人发送私聊，返回工具回执（与旧单发口径一致）。"""
     cmd = ["chat", "+messages-send", "--as", "user", "--user-query", name,
            "--text", text, "-f", "json"]
-    if args.get("dry_run"):
+    if dry_run:
         cmd.append("--dry-run")
     else:
         cmd.append("--yes")  # 非交互环境必须显式确认
-    out = await run_dws(cmd, timeout=30)
+    try:
+        out = await run_dws(cmd, timeout=30)
+    except Exception as exc:  # noqa: BLE001 单收件人异常不拖垮批量其余发送
+        return f"私聊发送失败（{type(exc).__name__}: {exc}）"
     compact = out.replace(" ", "")
     if '"dry_run":true' in compact and "receiverOpenDingTalkId" in out:
         return "[DRY-RUN] 收件人解析成功，未实际发送"
@@ -1815,6 +1822,86 @@ async def _tool_send_dm(args: dict, ctx: dict) -> str:
     m = re.search(r'"message"\s*:\s*"([^"]+)"', out)
     err = m.group(1) if m else _stderr_summary(out.splitlines())
     return f"私聊发送失败（{err or '对方不存在/无权限/接口异常'}）"
+
+
+@TOOL_HANDLERS.register("send_dm")
+async def _tool_send_dm(args: dict, ctx: dict) -> str:
+    """给指定同事发私聊（以 owner 身份，仅管理员）。
+
+    name 支持花名、全名或「群主」；names 为批量收件人（一次挂起、一次确认，
+    确认后逐个发送并逐项回报失败，不因单人失败静默吞掉其余结果）。
+    """
+    original = pending_action.dm_recipients(args)
+    text = str(args.get("text") or "").strip()
+    if not original or not text:
+        return "请提供收件人姓名(name 或 names)和私聊内容(text)"
+    if _looks_like_conditional_text(text):
+        print("[SEND_DM] 拒绝条件/占位文本，未发送")
+        return ("未发送：私聊内容仍是条件或占位描述。请先查清事实并确定最终结论，"
+                "再给我一句要发给对方的话。")
+    resolved: list[str] = []
+    unresolved: list[str] = []
+    seen: set[str] = set()
+    for raw in original:
+        name = await _resolve_dm_name(raw, ctx)
+        if not _DM_ROLE_RE.match(name):
+            alias = await _resolve_alias_name(name, ctx)
+            if alias:
+                name = alias
+        if _DM_ROLE_RE.match(name):
+            unresolved.append(raw)
+            continue
+        if name not in seen:
+            seen.add(name)
+            resolved.append(name)
+    if unresolved:
+        who = "、".join(unresolved)
+        return f"私聊发送失败：没查到「{who}」对应的联系人，请直接给我要私聊的姓名"
+    if not resolved:
+        return "私聊发送失败：没有可发送的收件人"
+    text = text[:1000]
+    dry_run = bool(args.get("dry_run"))
+    if len(resolved) == 1:
+        return await _send_dm_one(resolved[0], text, dry_run=dry_run)
+
+    sem = asyncio.Semaphore(SEND_DM_CONCURRENCY)
+
+    async def one(recipient: str) -> str:
+        async with sem:
+            return await _send_dm_one(recipient, text, dry_run=dry_run)
+
+    results = await asyncio.gather(*(one(n) for n in resolved))
+    if dry_run:
+        failed = [(n, r) for n, r in zip(resolved, results, strict=True)
+                  if not r.startswith("[DRY-RUN]")]
+        if not failed:
+            return f"[DRY-RUN] 收件人解析成功（共 {len(resolved)} 人），未实际发送"
+        return _format_batch_dm_failure(resolved, results, ctx)
+
+    ok_count = sum(1 for r in results if r == "已私聊发送成功")
+    failed_count = len(results) - ok_count
+    if failed_count == 0:
+        return f"已私聊发送成功（共 {len(resolved)} 人）"
+    return _format_batch_dm_failure(resolved, results, ctx)
+
+
+def _format_batch_dm_failure(recipients: list[str], results: list[str],
+                             ctx: dict) -> str:
+    """批量私聊失败/部分失败：明说成功与失败数量；群聊不列收件人，私聊附原因。"""
+    ok_count = sum(1 for r in results if r == "已私聊发送成功"
+                   or r.startswith("[DRY-RUN]"))
+    failed = [(n, r) for n, r in zip(recipients, results, strict=True)
+              if r != "已私聊发送成功" and not r.startswith("[DRY-RUN]")]
+    head = (f"私聊发送失败：成功 {ok_count} 人，失败 {len(failed)} 人"
+            if ok_count else f"私聊发送失败：全部 {len(failed)} 人失败")
+    if not failed:
+        return head
+    if dm_entry.is_direct(str(ctx.get("chat_id") or "")):
+        detail = "；".join(f"{name}（{result}）" for name, result in failed)
+    else:
+        reasons = "、".join(dict.fromkeys(result for _, result in failed))
+        detail = f"原因：{reasons}"
+    return f"{head}；{detail}"
 
 
 # ==================== OA 审批：查询 / 处理 / 发起请假 ====================
@@ -2491,11 +2578,17 @@ TOOL_REGISTRY = ToolRegistry({
         "requires_confirmation": False,
     },
     "send_dm": {
-        "desc": "给指定同事发私聊消息（仅管理员）",
-        "params": {"name": {"required": True, "type": "str"},
+        "desc": "给指定同事发私聊消息（仅管理员）；单人用 name，多人用 names 批量"
+                f"（一次挂起、一次确认后逐个发送，最多 {SEND_DM_MAX_RECIPIENTS} 人）；"
+                "收件人可写姓名或「群主」；失败会逐项说明，不伪装全部成功",
+        "params": {"name": {"required": False, "type": "str",
+                            "desc": "单个收件人姓名或「群主」"},
+                   "names": {"required": False, "type": "list",
+                             "desc": "多个收件人姓名/「群主」（数组或顿号逗号分隔，批量发送）"},
                    "text": {"required": True, "type": "str"},
                    "basis": {"required": False, "type": "dict"},
                    "dry_run": {"required": False, "type": "int"}},
+        "validate": _validate_send_dm_args,
         "run": TOOL_HANDLERS.inject("send_dm"),
         "cache": None,
         # 消息一旦发出无法收回：先挂起，等用户本人确认再发（app/agent_core/pending_action.py）。

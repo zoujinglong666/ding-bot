@@ -2902,6 +2902,35 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 51：多收件人私聊逐个调用只挂起第一个 / 无法批量发送（2026-12-28）
+
+### 现象
+
+要求私聊多个同事时，模型对多个人循环调用 `send_dm`；第一个写操作挂起后
+`answer_with_tools` 立即返回确认问句，后续调用没有发生；确认后也只发了一个人
+（`pending_action` 单用户只允许一个挂起项）。这不是确认逻辑坏了，而是工具没有
+「一次挂起对应一批收件人」的表达。
+
+### 修法（批量 `send_dm{names:[...],text}`）
+
+- 契约：`send_dm` 新增 `names`（list，数组或顿号/逗号分隔由 `validate_params` 统一归一），
+  `name` 改为可选；`validate` hook 校验 `name`/`names` 至少一个、批量上限
+  `SEND_DM_MAX_RECIPIENTS`（默认 20，防误发全员）；
+- 收件人唯一归一 `pending_action.dm_recipients(args)`：执行器校验、处理器发送、
+  待确认文案共用，合并 `name`+`names` 去重保序；未知/未解析角色（如「群主」查不到）
+  在发送前整体失败，不先发一部分；解析后别名合并同名再发，避免同一人收两遍；
+- 挂起：仍是一个 pending 动作，`describe/confirm_question` 在管理员私聊里展示
+  全部收件人与正文，群聊只展示人数与「一条消息」，不复述姓名/正文；
+- 确认后：有界并发逐个发送（`SEND_DM_CONCURRENCY` 默认 5，`run_dws` 单次 30s），
+  全部成功才返回「已私聊发送成功（共 N 人）」（单人保持原文案）；部分/全部失败返回
+  「私聊发送失败：成功 X 人，失败 Y 人…」，私聊附失败收件人与原因、群聊只给原因，
+  不包含正文；`dry_run` 同样逐个预览，不挂起；
+- 回归：`tests/test_pending_action.py::BatchSendDmTest`、
+  `tests/test_memory_alias.py::test_batch_send_dm_resolves_each_alias_before_dws`、
+  黄金 `pending_write_batch`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

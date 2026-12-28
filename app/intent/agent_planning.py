@@ -50,7 +50,8 @@ PLANNER_SYSTEM = (
     "- 用户问「之前怎么定的/上次结论/我们的约定」：先用 memory_search{query} 查本群长期记忆，"
     "没有查到时如实说没有记录，禁止编造约定\n"
     "- 用户要「找到/查到 某人 然后私聊/私信发给他 某内容」：这是发私聊动作，必须用 "
-    "send_dm{name,text}"
+    "send_dm{name,text}；要私聊多个人同一内容用 send_dm{names:[...],text} 一次挂起一次确认后批量发送，"
+    "不要循环多次调用 send_dm"
     "\n"
     + "- 条件性私聊（如果…就…否则…）：plan 只列查证步骤（search_web/search_chat），不要列 send_dm；"
     "必须先查清事实并比对，再由 ReAct 给出最终一句话后发送\n"
@@ -180,7 +181,7 @@ PLANNER_TOOL_HINTS = {
     "jenkins_log": '读 Jenkins 控制台日志/失败原因；参数 build（构建号或链接，可选；不传=最近一次）',
     "memory_save": '把约定/偏好/决定记为待审核长期记忆；参数 content、topic、kind（Fact/Preference/Decision/Task）、scope；仅管理员',
     "memory_search": '检索本群已审核生效的长期记忆；参数 query、kind（可选）、limit（可选）',
-    "send_dm": '给某同事发私聊消息；参数 name（收件人姓名或「群主」）、text（内容）；仅管理员',
+    "send_dm": '给同事发私聊消息；单人传 name（收件人姓名或「群主」），多人同一内容传 names（收件人数组，一次挂起一次确认后批量发送），text（内容）；仅管理员',
     "create_calendar_event": '建日程/约会议；参数 title、start、end（ISO8601）、attendees（姓名逗号分隔）；仅管理员',
     "send_group_message": '仅用于当前群艾特全群（mention_all=1）或发送本地文件（file）；'
                             '当前群普通文字/图片/链接无需调用（本轮回答会自动发送到当前群）',
