@@ -2800,6 +2800,87 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 48：模型全绿却答不出「全公司姓名笔画」（2026-12-28 t74c6d5ac）
+
+### 现象
+
+- 模型调用全部 `ok=true`（intent/planner/answer 多次成功），但 222 秒后最终答复
+  「这个问题我暂时没想好怎么回」；用户要的「全公司姓名笔画最多/最少」没有数据。
+
+### 根因（四处叠加，都是编排/契约层）
+
+1. **引用解析错**：`dept_tree` 产物在 artifacts 里只有 `data=整棵树 JSON` 和
+   `组织架构` 摘要，没有部门名；`_resolve_value` 对裸 `$1` 默认取 `data`，于是规划器的
+   `contacts{scope:"search", dept:"$1"}` 把整段 JSON 当部门名，查空失败；
+2. **超大部门递归超时**：`contacts{scope:"search", dept:"创通易购"}` 会递归 200+ 子部门，
+   超过 90 秒工具预算被取消（93 秒超时）；
+3. **ReAct 逐部门轮询**：模型拿到这段超时后只能逐个部门调 contacts（秘书处/事业一部/
+   事业二部/…），8 轮上限 + 上下文越来越长，最终 answer 模型 `completion_tokens=2048,
+   chars=0` 返回空内容；
+4. **空回答被吞成兜底话术**：`_call_answer_model` 把空字符串当正常文本返回，最终落到
+   `_stage_plan` 的「没想好怎么回」兜底，既不告诉用户原因也不说明数据缺口。
+
+### 修法
+
+- `tool_evidence`：`dept_tree` 结构化结果解析根节点 label 写入 `部门`/`label`；
+  `_resolve_value` 按目标参数 key 语义解析裸 `$N`（`dept` 取 `部门/label`，不再塞整段
+  JSON；`data` 才取 `data`；没有可读字段时保持未解析由执行层跳过）；
+- `directory_tools._search_dept_members`：先用 `get-info.memberCount` 判规模，
+  超过 `CONTACT_DEPT_MAX_MEMBERS`（默认 150）快速返回「范围内人数 + 子部门列表 +
+  请让用户指定更小子部门（不要逐部门拼全员）」，不再递归跑到 90 秒超时；
+- `reply_bot._call_answer_model`：空模型回复改为显式故障
+  「模型返回空内容（可能输出超长被截断）」，走 I3 故障告知，不再伪装成正常兜底；
+- 规划器 prompt：补充 `dept_tree` 结果引用 `$1.部门` / `$1.data` 的口径；
+- 全公司全员名单/逐人排序不是当前通讯录单次接口能力：全公司人数可答，全员名单需按
+  具体部门查（或后续做本地缓存快照）；不能靠逐部门 ReAct 循环硬凑；
+- 回归：`tests/test_contact_names.py`（裸 `$1` 解析、大部门快速失败）、
+  `tests/test_gender_filter.py`（mock `_dept_info`）、`tests/test_model_resilience.py`
+  （空回复显式故障）。
+
+### 关于「加 bash 工具」
+
+不建议给群聊机器人直接开放主机 bash：可读 `.env`/数据库、绕过 I6 写操作确认执行 DWS
+写命令、受群聊 prompt injection 影响，风险高于收益。缺工具应通过**受控扩展**解决：
+新增/扩展类型化工具（如 contacts 批量部门/全公司缓存快照、扩展 run_calculation 消费
+上一步结构化数据）；如确实需要 shell 类能力，只做**只读沙箱**（管理员私聊、临时目录、
+清空环境变量/密钥、命令白名单、无网络、超时/输出上限、全量审计）并默认关闭。
+
+---
+
+## 坑 49：记了长期记忆「强总=叶智强」，工具却仍查「强总」失败（2026-12-28 t28ab4335）
+
+### 现象
+
+- 用户 12-26 让机器人记住「强总是叶智强，他的专属机器人是美女小秘书」，memory.sqlite 里已有
+  Fact atom；12-28 让机器人「跟群主和强总私聊发条信息」时，规划第一步仍
+  `contacts{scope:"search", name:"强总"}` → 通讯录查无此人 → 工具失败并触发自修复；
+  最终只给群主发了私聊（另一个收件人没执行）。
+
+### 根因
+
+1. `memory_prompt_block` 只在最终回答 `build_messages` 和 `resolve_reference_llm` 里注入，
+   **意图模型 / 规划器 / 初始计划工具参数**完全看不到长期记忆；记忆里的称呼别名没有
+   机会进入槽位和工具参数（回忆事件到 11:11:58 回答阶段才出现，失败已发生）；
+2. 通讯录/私聊等人员工具没有统一的「称呼→真实姓名」解析回退：模型传「强总」就原样查；
+3. `resolve_reference_llm` 的 8s 超时对当前模型偏紧（实测一次别名解析约 12-17s），
+   即使调用也可能返回空；且 answer 阶段多收件人写操作一次只能挂起一个（single pending）。
+
+### 修法
+
+- 长期记忆前移：`classify_intent_llm` 与 `_make_plan` 动态注入
+  `# long_term_memory`（仅 Fact/决定约束，`include_procedures=False` 不塞自我修复噪声），
+  intent memo key 纳入 memory 文本（记忆更新不会命中旧缓存）；记忆块说明写明「称呼别名
+  用于确定工具参数/槽位的真实姓名，事实仍以工具核验为准」；
+- 人员工具统一别名回退（`reply_bot._resolve_alias_name`，只在 `_memory_mentions_alias`
+  命中时调用 `resolve_reference_llm`，避免每次查人加模型调用）：
+  `_tool_contacts` 的 search/profile 查不到时按记忆解析后重查一次；`_tool_send_dm` 发送前
+  同口径解析（「强总」→「叶智强」），不会把别名原样交给 DWS；
+- `resolve_reference_llm` 单次超时放宽到 `REFERENCE_TIMEOUT_SECONDS`（默认 15s）；
+- 回归：`tests/test_memory_alias.py`（contact 查人别名回退、send_dm 别名回退、
+  intent/planner 提示词注入记忆）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

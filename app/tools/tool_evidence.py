@@ -329,6 +329,14 @@ def _structured_obs(name: str, args: dict, text: str, ok: bool = True) -> dict:
     elif name == "contacts" and _contacts_scope(args or {}) == "dept_tree":
         # 组织架构树 JSON 可能较长：保留首行摘要作字段，原文仍完整在 raw 里。
         fields["组织架构"] = "层级 JSON（见原始结果）"
+        try:
+            tree = json.loads(text or "")
+        except (TypeError, ValueError):
+            tree = None
+        label = str(tree.get("label") or "").strip() if isinstance(tree, dict) else ""
+        if label:
+            fields["部门"] = label[:80]
+            fields["label"] = label[:80]
     elif name == "jenkins_log":
         m = re.search(r"Jenkins #(\d+) 控制台日志（状态：([^）]+)）", text or "")
         if m:
@@ -438,7 +446,7 @@ def _extract_artifacts(text: str, structured: dict | None = None) -> dict:
 _REF_RE = re.compile(r"\$(\d+)(?:\[(\d+)\])?(?:\.(\w+))?")
 
 
-def _resolve_value(v, artifacts: dict[int, dict] | list[dict]):
+def _resolve_value(v, artifacts: dict[int, dict] | list[dict], key_hint: str = ""):
     if not isinstance(v, str):
         return v
     m = _REF_RE.fullmatch(v.strip())
@@ -465,6 +473,17 @@ def _resolve_value(v, artifacts: dict[int, dict] | list[dict]):
     if key:
         return art.get(key, v) if isinstance(art, dict) else v
     if isinstance(art, dict):
+        hint = str(key_hint or "").strip().lower()
+        # 裸 $N 要与目标参数语义匹配：dept_tree 产物里既有整棵树 data，也有
+        # 根部门 label/部门；把整段 JSON 当部门名传给 contacts 会查空（t74c6d5ac）。
+        if hint in ("dept", "department", "部门", "name", "target", "target_name"):
+            for k in ("部门", "label", "dept", "name", "target"):
+                if art.get(k):
+                    return art[k]
+            if art.get("data") and not any(k in art for k in ("部门", "label", "dept", "name")):
+                return v  # 没有可读部门名时保持未解析，交给执行层跳过，绝不塞整段 JSON
+        if hint in ("data", "tree", "content", "结构") and art.get("data"):
+            return art["data"]
         for k in ("data", "nodeId", "userId", "id"):
             if art.get(k):
                 return art[k]
@@ -473,7 +492,11 @@ def _resolve_value(v, artifacts: dict[int, dict] | list[dict]):
 
 def _resolve_args(obj, artifacts: dict[int, dict] | list[dict]):
     if isinstance(obj, dict):
-        return {k: _resolve_args(v, artifacts) for k, v in obj.items()}
+        return {
+            k: (_resolve_value(v, artifacts, k) if isinstance(v, str)
+                else _resolve_args(v, artifacts))
+            for k, v in obj.items()
+        }
     if isinstance(obj, list):
         return [_resolve_args(v, artifacts) for v in obj]
     return _resolve_value(obj, artifacts)

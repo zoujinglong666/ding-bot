@@ -98,6 +98,40 @@ class TestContactNames(unittest.TestCase):
         self.assertTrue(ok, err)
         self.assertEqual(normalized["names"], ["赵", "钱", "孙"])
 
+    def test_dept_tree_bare_ref_resolves_department_not_json(self) -> None:
+        """t74c6d5ac：dept_tree 后 dept="$1" 必须解析成部门名，不能塞整段 JSON。"""
+        import json
+        from app.tools.tool_evidence import _extract_artifacts, _resolve_args, _structured_obs
+
+        tree = json.dumps({"label": "创通易购", "children": [{"label": "董办"}]},
+                          ensure_ascii=False)
+        struct = _structured_obs(
+            "contacts", {"scope": "dept_tree", "include_members": 1}, tree)
+        fields = _extract_artifacts(tree, struct)
+        self.assertEqual(fields.get("部门"), "创通易购")
+        grouped = {"kind": "tree", "data": "$1"}
+        self.assertEqual(_resolve_args(grouped, [fields])["data"], tree)
+        search = {"scope": "search", "dept": "$1", "limit": 50}
+        self.assertEqual(_resolve_args(search, [fields])["dept"], "创通易购")
+
+    def test_huge_department_members_fail_fast_with_subdepartments(self) -> None:
+        """一级大部门成员递归会超过工具预算：超限时快速给出子部门而不是跑到超时。"""
+        async def boom(*args, **kwargs):
+            raise AssertionError("超限部门不应递归 _collect_dept_members")
+
+        with patch.object(directory_tools, "_resolve_dept_target",
+                          AsyncMock(return_value=("d1", "创通易购"))), \
+                patch.object(directory_tools, "_dept_info",
+                             AsyncMock(return_value={"count": 535})), \
+                patch.object(directory_tools, "_dept_children",
+                             AsyncMock(return_value=[{"deptId": "d2", "name": "事业一部"}])), \
+                patch.object(directory_tools, "_collect_dept_members", boom):
+            out = asyncio.run(directory_tools._search_dept_members("创通易购"))
+        self.assertIn("535", out)
+        self.assertIn("超过单次部门成员查询上限", out)
+        self.assertIn("不要逐个部门反复调用拼全员", out)
+        self.assertIn("事业一部", out)
+
     def test_contacts_search_requires_filter_in_contract(self) -> None:
         """scope=search 必须带过滤条件：契约层拦截，不让空过滤进入 handler 记成工具失败。"""
         ok, err, _ = TOOL_REGISTRY.validate_params(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,6 +89,26 @@ class ModelResilienceTest(unittest.TestCase):
         ]
         totals = d._model_totals(calls)
         self.assertEqual(totals["model_failures"], 1)
+
+    def test_empty_model_answer_is_reported_not_blank_fallback(self) -> None:
+        from app.runtime import reply_bot
+
+        resp = SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=""))])
+        fake_client = SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=AsyncMock(return_value=resp))))
+        with patch.object(reply_bot, "_langchain_text",
+                          AsyncMock(return_value=None)), \
+                patch.object(reply_bot, "ai_client", fake_client), \
+                patch.object(reply_bot, "_planner_needed", return_value=False), \
+                patch.object(reply_bot, "_plan_from_intent", return_value=None), \
+                patch.object(reply_bot, "fallback_plan_for_intent", return_value=None), \
+                patch.object(reply_bot, "_model_blocked", return_value=False), \
+                patch.object(reply_bot, "_model_answer_failed", return_value=""):
+            text, _used = asyncio.run(reply_bot.answer_with_tools(
+                "cid-empty", "张三", "你好", deadline=time.monotonic() + 60))
+        self.assertIn("模型返回空内容", text)
+        self.assertNotIn("没想好怎么回", text)
 
 
 if __name__ == "__main__":

@@ -139,6 +139,8 @@ class TestDeptMembersGender(unittest.TestCase):
                    for p in PEOPLE]
         with patch.object(dt, "_resolve_dept_target",
                           AsyncMock(return_value=("d1", "运维组"))), \
+                patch.object(dt, "_dept_info",
+                             AsyncMock(return_value={"count": len(members)})), \
                 patch.object(dt, "_collect_dept_members",
                              AsyncMock(return_value={"direct": members,
                                                      "all": members,
@@ -152,6 +154,8 @@ class TestDeptMembersGender(unittest.TestCase):
         male = [dict(PEOPLE[0], gender="男")]
         with patch.object(dt, "_resolve_dept_target",
                           AsyncMock(return_value=("d1", "运维组"))), \
+                patch.object(dt, "_dept_info",
+                             AsyncMock(return_value={"count": len(male)})), \
                 patch.object(dt, "_collect_dept_members",
                              AsyncMock(return_value={"direct": male, "all": male,
                                                      "children": []})):

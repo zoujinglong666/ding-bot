@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -15,6 +16,12 @@ from app.integrations.dws_client import (
 def _norm_dept(s: str) -> str:
     """部门名归一化：去高亮标签、空格、横线、斜杠，便于路径匹配"""
     return re.sub(r"[\s\-_/]+", "", _strip_highlight(str(s or "")))
+
+
+# 单次按部门递归拉成员的成员数上限：全公司/一级大部门含 200+ 子部门时
+# 逐个 list-children/list-members 会超过 90 秒工具预算（t74c6d5ac 卡死 93 秒）。
+# 超限时快速返回“请指定更小子部门 + 候选子部门”，而不是硬跑到超时。
+CONTACT_DEPT_MAX_MEMBERS = int(os.getenv("CONTACT_DEPT_MAX_MEMBERS", "150") or 150)
 
 
 # 钉钉性别字段编码不统一：0 未知 / 1 男 / 2 女，也有直接返回中文或 male/female 的情况。
@@ -450,6 +457,20 @@ async def _search_dept_members(dept: str, gender: str = "") -> str:
     if isinstance(resolved, str):
         return resolved
     dept_id, dept_name = resolved
+    info = await _dept_info(dept_id)
+    total = info.get("count")
+    if total is not None and int(total) > CONTACT_DEPT_MAX_MEMBERS:
+        children = await _dept_children(dept_id)
+        picked = children[:15]
+        lines = [
+            f"查询范围过大：「{dept_name}」含子部门共 {int(total)} 位成员，"
+            f"超过单次部门成员查询上限（{CONTACT_DEPT_MAX_MEMBERS} 人），未展开全量名单。",
+            "请告知用户范围过大并让其指定更小的子部门再查（不要逐个部门反复调用拼全员）：",
+        ]
+        lines.extend(f"- {child['name']}" for child in picked)
+        if len(children) > len(picked):
+            lines.append(f"…还有 {len(children) - len(picked)} 个子部门")
+        return "\n".join(lines)
     result = await _collect_dept_members(dept_id)
     direct = result["direct"]
     members = result["all"]
