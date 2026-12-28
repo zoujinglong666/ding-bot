@@ -724,6 +724,18 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-28）：全量排查 admission 关键词预判（审批/提醒/禅道同类错误）
+           · `maybe_handle_approval_command` 改为整句锚定 `_APPROVAL_CMD_RE`
+             （仅「同意/通过/拒绝/驳回 + 审批[序号|标题]」），无语义子串搜索；
+           · `maybe_handle_reminder_command` 的取消/清空命令正则加 `^...$` 整句锚定，
+             疑问/评论不命中；
+           · `maybe_handle_zentao_task_command` 改为整句锚定 `_ZENTAO_TASK_CMD_RE`
+             （我的/查询某人的禅道任务/bug + 可选列表词），不再用关键词组合三段匹配；
+           · 复核 proxy/session_followup/merge/clock/session_end（content_semantics 整句
+             锚定）、pending_action/请假草稿（状态驱动）、implementation_probe/快路径问法
+             （semantic_labels）、URL 摘要（semantic_labels + URL 协议）；
+           · 回归：`tests/test_approval_notify.py`、`tests/test_reminder_tasks.py`、
+             `tests/test_zentao_tasks.py`；坑 56 见 `docs/PITFALLS.md`。
   已修（2026-12-28 tab97342e）：评价别人请假被 admission 关键词判成发起请假
            · 语义裁决归属模型：删除 admission 中 `leave_flow.is_leave_request` /
              `is_leave_query` / `needs_leave_template` 的关键词分支；admission 仅保留

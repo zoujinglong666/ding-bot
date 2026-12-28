@@ -104,6 +104,10 @@ class ZentaoTaskTest(unittest.TestCase):
         self._run_handler("今天天气怎么样", called=False)
         # 禅道 + 任务 + 我的 → 接
         self._run_handler("我的禅道任务", called=True)
+        self._run_handler("查询张三的禅道任务", called=True)
+        # 评论/知识问法不能被「禅道+bug+哪些」关键词抢答
+        self._run_handler("禅道有哪些 bug 比较严重", called=False)
+        self._run_handler("禅道 bug 管理有什么问题", called=False)
         # 带 bug 链接 → 交给 zentao_flow，不接
         self._run_handler("https://zentao.dev.ctonetech.net/bug-view-55.html 帮我看看",
                           called=False)

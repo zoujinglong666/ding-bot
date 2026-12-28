@@ -240,9 +240,11 @@ class ReminderCommandTest(unittest.TestCase):
 
     def test_loose_cancel_word_not_intercepted(self):
         """「取消提醒」之外的说法（如取消会议）不进本路径。"""
-        out = self._run(rb.maybe_handle_reminder_command(
-            "c", "邹京龙", "u1", "取消明天的会议安排", True))
-        self.assertEqual(out, "")
+        for text in ("取消明天的会议安排", "怎么取消定时提醒", "清空提醒会怎样",
+                     "帮我取消提醒一下下午三点"):
+            out = self._run(rb.maybe_handle_reminder_command(
+                "c", "邹京龙", "u1", text, True))
+            self.assertEqual(out, "", text)
 
 
 if __name__ == "__main__":

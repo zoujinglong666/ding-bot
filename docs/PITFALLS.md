@@ -3062,6 +3062,35 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 56：全量排查 admission 关键词预判——审批/提醒/禅道同样会抢答（2026-12-28）
+
+按坑 55 同类标准检查了意图模型之前的全部确定性入口：
+
+- `maybe_handle_approval_command` 原来是 `"审批" in q` + 任意位置
+  `(同意|通过|拒绝|驳回)` 子串匹配 → 「我不同意请假审批流程这样定，评价下」
+  会被当成审批操作；
+- `maybe_handle_reminder_command` 原来用未锚定的 `取消\s*提醒` / `清空\s*提醒`
+  → 「怎么取消定时提醒」「清空提醒会怎样」被抢答成任务管理；
+- `maybe_handle_zentao_task_command` 原来是「含禅道 + 含任务/bug/缺陷 + 含哪些/有什么」
+  三段子串 → 「禅道有哪些 bug 比较严重」被抢答成查自己的禅道任务。
+
+### 统一修法：固定命令必须整句锚定，语义问题交回模型
+
+- approval：新增整句锚定 `_APPROVAL_CMD_RE`（仅接受「同意/通过/拒绝/驳回 +
+  审批[序号|标题]」），移除 `"审批" in q` 与任意位置动作词搜索；
+- reminder：取消/清空正则加 `^...$` 整句锚定，疑问/评论/带其他内容不命中；
+- zentao：新增整句锚定 `_ZENTAO_TASK_CMD_RE`（仅接受 `我的禅道任务` /
+  `查询张三的禅道任务` / `某人的禅道bug` + 可选列表词），不再用关键词组合判断；
+- 其余 admission 确定性入口复核：proxy / session_followup / merge / clock /
+  session_end 均已在 `content_semantics` 用整句锚定固定命令；pending_action、
+  请假草稿续跑是状态驱动；implementation_probe 与快速路径问法形态走 semantic_labels；
+  URL 摘要走 semantic_labels + URL 协议特征。未再发现新的子串语义预判；
+- 回归：`tests/test_approval_notify.py`（审批评论不命中）、
+  `tests/test_reminder_tasks.py`（怎么取消/清空提醒不命中）、
+  `tests/test_zentao_tasks.py`（禅道评论不命中 + 明确命令仍命中）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

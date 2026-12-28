@@ -7893,16 +7893,34 @@ def _zentao_account_for(target: str, admin: bool) -> tuple[str, str] | None:
     return None
 
 
+_ZENTAO_TASK_CMD_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
+    r"(?:"
+    r"(?P<who>[\u4e00-\u9fa5A-Za-z0-9_\u00b7]{1,10})的\s*禅道\s*"
+    r"(?P<kind>任务|bug|缺陷)s?"
+    r"|(?:查询|查看|查一下|看下|看看|列出)\s*"
+    r"(?:(?P<who2>[\u4e00-\u9fa5A-Za-z0-9_\u00b7]{1,10})的\s*)?禅道\s*"
+    r"(?P<kind2>任务|bug|缺陷)s?"
+    r"|(?:我的|我)?\s*禅道\s*(?P<kind3>任务|bug|缺陷)s?"
+    r")"
+    r"\s*(?:列表|清单|有哪些|有什么|还有哪些)?\s*(?:吧|一下)?\s*[?？!！。.]?\s*$",
+    re.I)
+
+
 async def maybe_handle_zentao_task_command(chat_id: str, sender: str,
                                            sender_id: str, question: str,
                                            admin: bool,
                                            is_dm: bool = False) -> bool:
+    """固定命令：整句必须是「我的/查询某人/某人的 + 禅道任务/bug + 可选列表词」。
+
+    不用「含禅道+bug+哪些」这类子串关键词，否则「禅道有哪些 bug 很严重」
+    会被抢答成查自己的禅道任务。非命令句交回意图模型正常回答。
+    """
     t = str(question or "")
-    if "禅道" not in t or zentao_tools.extract_bug_url(t):
+    if zentao_tools.extract_bug_url(t):
         return False
-    if not re.search(r"(任务|bug|缺陷)", t, re.I):
-        return False
-    if not re.search(r"(我的|查询|查看|哪些|列表|有什么|还有)", t):
+    cmd = _ZENTAO_TASK_CMD_RE.match(t)
+    if not cmd:
         return False
 
     async def _say(text: str, tag: str) -> None:
@@ -7914,9 +7932,9 @@ async def maybe_handle_zentao_task_command(chat_id: str, sender: str,
 
     # 「我的」查自己；「某某的」查他人（仅管理员）
     target, other = sender, ""
-    mo = re.search(r"([\u4e00-\u9fa5A-Za-z0-9_·]{2,10})的禅道", t)
-    if mo and mo.group(1) not in ("我", "自己", "本人"):
-        other = mo.group(1)
+    who = str(cmd.group("who") or cmd.group("who2") or "").strip()
+    if who and who not in ("我", "自己", "本人"):
+        other = who
         target = other
         if not admin:
             await _say("查询他人的禅道任务仅管理员可用。", "ZENTAO-DENY")
@@ -10849,8 +10867,16 @@ async def approval_notify_poller():
 
 # 定时任务管理确定性快路径：取消（按任务号）/清空（二次确认）/列表。
 # 「取消」单独出现时不命中——留给 pending_action 处理挂起动作。
-_REMINDER_CANCEL_RE = re.compile(r"(?:取消|终止|停止)\s*(?:定时任务|定时提醒|提醒任务|提醒)\s*(R-\d+)?", re.I)
-_REMINDER_CLEAR_RE = re.compile(r"清空\s*(?:定时任务|定时提醒|所有提醒|全部提醒|所有定时|全部定时)")
+# 固定命令必须整句锚定：避免「怎么取消提醒」「清空提醒会怎样」被抢答成管理操作。
+_REMINDER_CANCEL_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
+    r"(?:取消|终止|停止)\s*(?:定时任务|定时提醒|提醒任务|提醒)\s*"
+    r"(?P<tid>R-\d+)?\s*(?:吧|一下)?\s*[!！。.]?\s*$", re.I)
+_REMINDER_CLEAR_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
+    r"(?:清空|清除|删除)\s*(?:所有|全部|我的)?\s*"
+    r"(?:定时任务|定时提醒|提醒任务|所有提醒|全部提醒|所有定时|全部定时)"
+    r"\s*(?:吧|一下)?\s*[!！。.]?\s*$", re.I)
 
 
 async def maybe_handle_reminder_command(chat_id: str, sender: str,
@@ -10860,7 +10886,8 @@ async def maybe_handle_reminder_command(chat_id: str, sender: str,
     if not admin:
         # 非管理员命中管理意图时给一句明确拒绝，避免静默落进模型被改写
         if _REMINDER_CLEAR_RE.search(q) or (
-                _REMINDER_CANCEL_RE.search(q) and _REMINDER_CANCEL_RE.search(q).group(1)):
+                _REMINDER_CANCEL_RE.search(q)
+                and _REMINDER_CANCEL_RE.search(q).group("tid")):
             return "定时任务管理（取消/清空）仅管理员可操作。"
         return ""
     clear_m = _REMINDER_CLEAR_RE.search(q)
@@ -10874,7 +10901,7 @@ async def maybe_handle_reminder_command(chat_id: str, sender: str,
             {"chat_id": chat_id, "sender": sender, "sender_id": sender_id,
              "question": question})
         return text
-    tid = (cancel_m.group(1) or "").strip()
+    tid = (cancel_m.group("tid") or "").strip()
     if not tid:
         running = reminder_running()
         if not running:
@@ -10884,12 +10911,20 @@ async def maybe_handle_reminder_command(chat_id: str, sender: str,
     return reminder_cancel(tid, sender)
 
 
-# 一句话审批：「同意/通过/拒绝/驳回 + 审批」确定性快路径。仅管理员；
+# 一句话审批固定命令：必须整句是「同意/通过/拒绝/驳回 + 审批(序号/标题)」，
+# 不再用「含审批 + 任意位置含同意」子串匹配，避免「我不同意请假审批流程这样定」
+# 这类评论被抢答成审批操作（2026-12-28 全量排查）。
 # handle_approval 已声明 requires_confirmation，经 _run_tool_impl 会挂起，
 # 用户回「确认」后由 maybe_handle_pending_action 重放执行（写确认网关闭环）。
-_APPROVAL_ACTION_RE = re.compile(r"(同意|通过|拒绝|驳回)")
-_APPROVAL_INDEX_RE = re.compile(r"审批\s*(?:第\s*(\d+)\s*条|(\d+))")
-_APPROVAL_KW_RE = re.compile(r"(?:同意|通过|拒绝|驳回)\s*([^\s\d,，。]{1,12}?)审批")
+_APPROVAL_CMD_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?"
+    r"(?P<action>同意|通过|拒绝|驳回)\s*"
+    r"(?:"
+    r"审批\s*(?:第\s*)?(?P<idx1>\d+)\s*条?"
+    r"|审批"
+    r"|(?P<kw>[^\s\d,，。]{1,12}?)审批(?:\s*(?:第\s*)?(?P<idx2>\d+)\s*条?)?"
+    r")"
+    r"\s*(?:吧|一下)?\s*[!！。.]?\s*$")
 _APPROVAL_KW_STOPWORDS = {"这个", "该", "那条", "最近", "一下", "下"}
 
 
@@ -10903,23 +10938,21 @@ async def maybe_handle_approval_command(chat_id: str, sender: str,
                                         admin: bool) -> str:
     """命中「同意/拒绝 审批」时返回要回复的文本；不命中返回空串交回管线。"""
     q = (question or "").strip()
-    if not q or "审批" not in q:
-        return ""
-    m = _APPROVAL_ACTION_RE.search(q)
+    m = _APPROVAL_CMD_RE.match(q)
     if not m:
         return ""
     if not admin:
         return "审批的同意/拒绝属于敏感操作，仅管理员可在私聊里办理。"
-    action = "approve" if m.group(1) in ("同意", "通过") else "reject"
+    action = "approve" if m.group("action") in ("同意", "通过") else "reject"
     items = await _approval_pending_items()
     if not items:
         return "当前没有「待我处理」的审批。"
-    idx_m = _APPROVAL_INDEX_RE.search(q)
-    kw_m = _APPROVAL_KW_RE.search(q)
-    keyword = (kw_m.group(1) if kw_m and kw_m.group(1)
-               not in _APPROVAL_KW_STOPWORDS else "")
-    if idx_m:
-        n = int(idx_m.group(1) or idx_m.group(2))
+    idx_raw = m.group("idx1") or m.group("idx2")
+    keyword = (m.group("kw") or "").strip()
+    if keyword in _APPROVAL_KW_STOPWORDS:
+        keyword = ""
+    if idx_raw:
+        n = int(idx_raw)
         if not 1 <= n <= len(items):
             return (f"序号 {n} 超出范围：当前共有 {len(items)} 条待处理审批。\n"
                     f"{_approval_listing(items)}")

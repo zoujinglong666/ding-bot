@@ -73,6 +73,13 @@ class ApprovalCommandTest(unittest.TestCase):
             self.assertEqual(asyncio.run(_run("帮我查一下审批进度到哪了")), "")
             self.assertEqual(asyncio.run(_run("同意这个方案")), "")
 
+    def test_commentary_about_approval_is_not_command(self):
+        """评论审批流程不能被「审批+同意」子串抢答成审批操作。"""
+        out = asyncio.run(reply_bot.maybe_handle_approval_command(
+            "c", "邹京龙", "u1",
+            "我不同意请假审批流程这样定，评价下", True))
+        self.assertEqual(out, "")
+
     def test_non_admin_rejected(self):
         out = asyncio.run(reply_bot.maybe_handle_approval_command(
             "c", "叶智强", "u2", "同意审批", False))
