@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from app.agent_core import conversation_session as cs
+from app.agent_core.content_semantics import analyze_content
 from app.agent_core.gateway.inbound import InboundGateway
 from app.runtime import reply_bot
 
@@ -118,19 +119,34 @@ class SessionTriggerGatewayTest(unittest.TestCase):
                 "sender_open_dingtalk_id": sid, "content": content}
 
     def test_mention_opens_session_and_followup_needs_no_mention(self) -> None:
-        ok, q = self.gw.fast_path_ok(self._evt("@智能小助手 帮我查构建", eid="e1"))
-        self.assertTrue(ok)
-        self.assertEqual(q, "帮我查构建")
-        self.assertTrue(cs.is_active(self.cid, "张三"))
-        ok, q = self.gw.fast_path_ok(self._evt("那失败原因呢", eid="e2"))
-        self.assertTrue(ok)
-        self.assertEqual(q, "那失败原因呢")
-        # 只 @ 别人即使本人有活跃会话也不触发。
-        ok, _ = self.gw.fast_path_ok(self._evt("@李四 你来看下", eid="e3"))
-        self.assertFalse(ok)
-        # 其他人普通消息不入会话。
-        ok, _ = self.gw.fast_path_ok(self._evt("我看看", sender="李四", sid="u2", eid="e4"))
-        self.assertFalse(ok)
+        with patch.object(reply_bot, "SESSION_FOLLOWUP_ENABLED", True):
+            ok, q = self.gw.fast_path_ok(self._evt("@智能小助手 帮我查构建", eid="e1"))
+            self.assertTrue(ok)
+            self.assertEqual(q, "帮我查构建")
+            self.assertTrue(cs.is_active(self.cid, "张三"))
+            ok, q = self.gw.fast_path_ok(self._evt("那失败原因呢", eid="e2"))
+            self.assertTrue(ok)
+            self.assertEqual(q, "那失败原因呢")
+            # 只 @ 别人即使本人有活跃会话也不触发。
+            ok, _ = self.gw.fast_path_ok(self._evt("@李四 你来看下", eid="e3"))
+            self.assertFalse(ok)
+            # 其他人普通消息不入会话。
+            ok, _ = self.gw.fast_path_ok(
+                self._evt("我看看", sender="李四", sid="u2", eid="e4"))
+            self.assertFalse(ok)
+
+    def test_followup_switch_off_requires_mention_again(self) -> None:
+        cs.activate(self.cid, "张三", "u1")
+        with patch.object(reply_bot, "SESSION_FOLLOWUP_ENABLED", False):
+            # 免 @ 关闭后，后续消息即使有活跃会话也必须重新 @。
+            ok, _ = self.gw.fast_path_ok(self._evt("那失败原因呢", eid="e-sf1"))
+            self.assertFalse(ok)
+            # 首次/重新 @ 仍可触发，并继续沿用活跃会话上下文。
+            ok2, q2 = self.gw.fast_path_ok(
+                self._evt("@智能小助手 帮我查构建", eid="e-sf2"))
+            self.assertTrue(ok2)
+            self.assertEqual(q2, "帮我查构建")
+            self.assertTrue(cs.is_active(self.cid, "张三"))
 
     def test_fixed_command_wins_and_end_is_pure_command(self) -> None:
         cs.activate(self.cid, "张三", "u1")
@@ -218,6 +234,45 @@ class SessionIntentAndClarifyTest(unittest.TestCase):
         self.assertEqual(pend["original"], "张三的原问题")
 
 
+class SessionFollowupSwitchTest(unittest.TestCase):
+    def setUp(self) -> None:
+        cs.clear_all()
+        self._saved = reply_bot.SESSION_FOLLOWUP_ENABLED
+
+    def tearDown(self) -> None:
+        reply_bot.SESSION_FOLLOWUP_ENABLED = self._saved
+        cs.clear_all()
+
+    def test_switch_commands_parsed_only_in_content_semantics(self) -> None:
+        self.assertEqual(analyze_content("开启会话免艾特").command, "session_followup:on")
+        self.assertEqual(analyze_content("关闭免艾特").command, "session_followup:off")
+        self.assertEqual(analyze_content("会话续聊状态").command,
+                         "session_followup:status")
+        self.assertEqual(analyze_content("帮我结束会话并总结").command, "")
+
+    def test_admin_can_toggle_and_non_admin_is_denied(self) -> None:
+        reply_bot.SESSION_FOLLOWUP_ENABLED = True
+        semantics = analyze_content("关闭会话免艾特")
+        with patch.object(reply_bot, "_write_runtime_state") as write, \
+                patch.object(reply_bot, "compose_turn",
+                             AsyncMock(return_value=True)) as compose:
+            handled = asyncio.run(reply_bot.maybe_handle_session_followup_command(
+                "cid-switch", "管理员", "u1", "关闭会话免艾特", True, semantics))
+            self.assertTrue(handled)
+            self.assertFalse(reply_bot.SESSION_FOLLOWUP_ENABLED)
+            write.assert_called_with(session_followup_enabled=False)
+            self.assertEqual(compose.await_count, 1)
+
+            # 非管理员不能改状态
+            reply_bot.SESSION_FOLLOWUP_ENABLED = True
+            denied_sem = analyze_content("关闭会话免艾特")
+            handled2 = asyncio.run(reply_bot.maybe_handle_session_followup_command(
+                "cid-switch", "普通成员", "u2", "关闭会话免艾特", False, denied_sem))
+            self.assertTrue(handled2)
+            self.assertTrue(reply_bot.SESSION_FOLLOWUP_ENABLED)
+            self.assertEqual(compose.await_count, 2)
+
+
 class SessionCatchupTest(unittest.TestCase):
     def setUp(self) -> None:
         cs.clear_all()
@@ -233,12 +288,13 @@ class SessionCatchupTest(unittest.TestCase):
             "messageId": f"plain-{time.time_ns()}", "sender": "张三",
             "senderId": "u1", "text": "随便聊聊"}], queue)
         self.assertTrue(queue.empty())
-        # 活跃会话内同人免 @ 续聊可补投。
+        # 活跃会话内同人免 @ 续聊可补投（需打开会话免艾特开关）。
         cs.activate(self.cid, "张三", "u1")
         mid = f"follow-{time.time_ns()}"
-        reply_bot._process_catchup_messages(self.cid, [{
-            "messageId": mid, "sender": "张三",
-            "senderId": "u1", "text": "继续刚才的"}], queue)
+        with patch.object(reply_bot, "SESSION_FOLLOWUP_ENABLED", True):
+            reply_bot._process_catchup_messages(self.cid, [{
+                "messageId": mid, "sender": "张三",
+                "senderId": "u1", "text": "继续刚才的"}], queue)
         enq_evt, question = queue.get_nowait()
         self.assertEqual(enq_evt["message_id"], mid)
         self.assertEqual(question, "继续刚才的")

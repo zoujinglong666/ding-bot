@@ -5746,6 +5746,85 @@ def _session_silent_end() -> str:
         cs.clear_all()
 
 
+def _contacts_search_contract_guard() -> str:
+    """2026-12-26 黄金：contacts scope=search 必须带过滤条件由契约唯一校验。"""
+    import asyncio
+
+    from app.runtime.reply_bot import TOOL_REGISTRY
+    from app.tools import directory_tools as dt
+
+    spec = TOOL_REGISTRY.get("contacts") or {}
+    hook = callable(spec.get("validate"))
+    ok_bad, err, _norm = TOOL_REGISTRY.validate_params(
+        "contacts", {"scope": "search", "limit": 1000})
+    ok_ok, err2, norm = TOOL_REGISTRY.validate_params(
+        "contacts", {"scope": "search", "names": "赵、钱", "limit": 1})
+    direct = asyncio.run(dt._tool_search_contact({}, {}))
+    same_hint = direct == dt.CONTACT_FILTER_HINT
+    ok = (hook and not ok_bad and dt.CONTACT_FILTER_HINT in err
+          and ok_ok and not err2 and norm.get("names") == ["赵", "钱"]
+          and same_hint)
+    return (f"hook={hook} reject={not ok_bad} same_hint={same_hint} "
+            f"accept={ok_ok} ok={str(ok).lower()}")
+
+
+def _session_followup_switch() -> str:
+    """2026-12-28 黄金：会话免艾特开关（首次仍需 @，后续免 @ 可管理员切换并持久化）。"""
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock, patch as _patch
+
+    from app.agent_core import conversation_session as cs
+    from app.agent_core.content_semantics import analyze_content
+    from app.agent_core.gateway.inbound import InboundGateway
+    from app.runtime import reply_bot
+
+    saved = reply_bot.SESSION_FOLLOWUP_ENABLED
+    cs.clear_all()
+    cid = f"cid-sf-switch-{time.time_ns()}"
+    try:
+        cmd_ok = (
+            analyze_content("开启会话免艾特").command == "session_followup:on"
+            and analyze_content("关闭会话免艾特").command == "session_followup:off"
+            and analyze_content("会话免艾特状态").command == "session_followup:status")
+        cs.activate(cid, "张三", "u1")
+        gw = InboundGateway(
+            group_ids=[cid], robot_name="智能小助手",
+            same_group=lambda a, b: a == b, mark_seen=lambda eid: True,
+            quoted_question=lambda q, e: q,
+            extract_question=reply_bot.extract_question, clean_text=reply_bot.clean_text,
+            is_redpacket_msg=lambda e: False, fixed_command=reply_bot.fixed_group_command,
+            accepts_reply=reply_bot._accepts_pending_reply, is_bot_evt=lambda e: False,
+            session_activate=reply_bot._session_activate_cb,
+            session_followup=reply_bot._session_followup_cb,
+            mentions_others_only=reply_bot.mentions_others_only)
+        base = {"event_id": "sf1", "conversation_id": cid, "sender": "张三",
+                "sender_open_dingtalk_id": "u1", "content": "那失败原因呢"}
+        reply_bot.SESSION_FOLLOWUP_ENABLED = True
+        on_ok, _ = gw.fast_path_ok(dict(base))
+        reply_bot.SESSION_FOLLOWUP_ENABLED = False
+        off_ok, _ = gw.fast_path_ok(dict(base, event_id="sf2"))
+        mention_ok, q = gw.fast_path_ok(dict(base, event_id="sf3",
+                                            content="@智能小助手 帮我查构建"))
+        reply_bot.SESSION_FOLLOWUP_ENABLED = False
+        with _patch.object(reply_bot, "_write_runtime_state") as write, \
+                _patch.object(reply_bot, "compose_turn", AsyncMock(return_value=True)):
+            handled = asyncio.run(reply_bot.maybe_handle_session_followup_command(
+                cid, "管理员", "u9", "开启会话免艾特", True,
+                analyze_content("开启会话免艾特")))
+            persist = (write.called
+                       and write.call_args.kwargs.get("session_followup_enabled") is True)
+        toggled = handled and reply_bot.SESSION_FOLLOWUP_ENABLED
+        ok = (cmd_ok and on_ok and not off_ok and mention_ok
+              and q == "帮我查构建" and toggled and persist)
+        return (f"cmd={cmd_ok} on={on_ok} off_blocked={not off_ok} "
+                f"mention={mention_ok} toggle={toggled}/{persist} "
+                f"ok={str(ok).lower()}")
+    finally:
+        reply_bot.SESSION_FOLLOWUP_ENABLED = saved
+        cs.clear_all()
+
+
 def build_cases() -> list[Case]:
     C = Case
     mr_skip = "" if MR_IID else "未配置 VERIFY_GITLAB_MR_ID"
@@ -6326,6 +6405,17 @@ def build_cases() -> list[Case]:
           _smart_session_end, match="eq",
           repro="自然收尾（好的没别的事了谢谢/先这样吧）不结束会话；"
                 "模型误判 end 时还会在无会话/有新任务/需澄清时错误吞掉任务"),
+        C("session_followup_switch",
+          "2026-12-28 黄金：会话免艾特开关（首次仍需 @，后续免 @ 管理员可切换并持久化）",
+          "cmd=True on=True off_blocked=True mention=True toggle=True/True ok=true",
+          _session_followup_switch, match="eq",
+          repro="用户要求首次会话需 @、后续免 @ 可开关：管理员发「开启/关闭会话免艾特」「会话免艾特状态」"),
+        C("contacts_search_contract_guard",
+          "2026-12-26 黄金：contacts scope=search 空过滤由契约校验拦截（与 handler 同源提示）",
+          "hook=True reject=True same_hint=True accept=True ok=true",
+          _contacts_search_contract_guard, match="eq",
+          repro="t180e151c 规划器用 contacts{scope:search,limit:1000} 企图拉全公司名单，"
+                "只有 handler 兜底校验，执行后记成工具失败并触发自修复"),
         C("session_silent_end",
           "2026-12-26 黄金：智能静默结束会话（模型语义判定转去跟群友说 → 会话结束且不回复）",
           "probe=True/same=True deferred=defer/session_followup_requires_model "

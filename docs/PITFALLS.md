@@ -2737,6 +2737,41 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 46：规划器用 `contacts{scope:search,limit:1000}` 拉全公司名单，只有 handler 兜底导致工具失败（2026-12-26 t180e151c）
+
+### 现象
+
+用户问「全公司所有人姓名笔画最多/最少」，规划器第一步调
+`contacts{scope:"search", limit:"1000"}`（无 name/names/dept/role），执行后报
+`invalid_args：请提供 name/dept/names/role`，被记为工具调用失败并触发自我修复；
+后续递归 `dept_tree` 又因全公司 200+ 部门超预算截断，答不出全公司名单。
+
+### 根因
+
+- `contacts scope=search` 的「必须带过滤条件」只写在 handler (`_tool_search_contact`) 里，
+  工具契约 `TOOL_REGISTRY["contacts"]` 没有校验钩子，规划器产出非法参数会直接进入执行层；
+- 规划器/工具描述没有说清 `limit` 只是展示上限、不能拉全员；钉钉通讯录没有一次拉取全公司
+  成员的接口（实测按部门枚举 200+ 部门需 100s+，超出工具预算），全公司名单只能按具体部门查；
+- 规划器产出未经过契约校验就落盘执行，非法步骤没有修正机会。
+
+### 修法
+
+- 契约级校验唯一入口：`directory_tools.validate_contacts_args`（`scope=search` 且无
+  name/names/dept/role 时返回与 handler 共用的 `CONTACT_FILTER_HINT`）；
+  `ToolRegistry.validate_params` 支持工具 `validate` hook，contacts 注册该 hook，
+  非法参数在 `_run_tool_impl` 执行 handler 之前被拦截（executor / plan 校验读同一份）；
+- 规划器落盘前 `_validate_planner_steps` 按 `TOOL_REGISTRY.validate_params` 校验每一步；
+  参数不合契约时给规划器一次修正机会（把契约错误回灌重规划），仍不合法则不执行，
+  不再把「模型写错参数」变成 handler 里的工具失败（`t180e151c` 路径消除）；
+- `PLANNER_SYSTEM` / `PLANNER_TOOL_HINTS` / `TOOL_REGISTRY["contacts"].desc` 与执行 prompt
+  统一口径：scope=search 必须带过滤条件、limit 是展示上限不是拉全员开关；全公司名单/逐人
+  计算不支持一次拉取，应说明接口限制并引导按具体部门查询；
+- 黄金：`run_verified.py::contacts_search_contract_guard`；单测
+  `tests/test_contact_names.py`（契约拒绝空过滤 / 正常过滤放行 / 规划器非法步骤重规划后
+  不执行非法调用）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

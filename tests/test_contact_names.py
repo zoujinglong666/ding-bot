@@ -98,6 +98,56 @@ class TestContactNames(unittest.TestCase):
         self.assertTrue(ok, err)
         self.assertEqual(normalized["names"], ["赵", "钱", "孙"])
 
+    def test_contacts_search_requires_filter_in_contract(self) -> None:
+        """scope=search 必须带过滤条件：契约层拦截，不让空过滤进入 handler 记成工具失败。"""
+        ok, err, _ = TOOL_REGISTRY.validate_params(
+            "contacts", {"scope": "search", "limit": 1000})
+        self.assertFalse(ok)
+        self.assertIn("请提供", err)
+        self.assertIn("name", err)
+        for args in (
+            {"scope": "search", "name": "张"},
+            {"scope": "search", "dept": "研发中心"},
+            {"scope": "search", "names": "赵、钱"},
+            {"scope": "profile"},
+            {"scope": "group"},
+            {"scope": "dept_tree"},
+        ):
+            ok, err, _ = TOOL_REGISTRY.validate_params("contacts", args)
+            self.assertTrue(ok, (args, err))
+        out = asyncio.run(directory_tools._tool_search_contact({}, {}))
+        self.assertIn("请提供 name", out)
+
+    def test_planner_invalid_contacts_step_is_replanned_before_execution(self) -> None:
+        """规划器产出空过滤 contacts 时，合同校验直接重规划，不执行工具也不记失败。"""
+        import time
+        from app.runtime import reply_bot
+
+        calls: list[str] = []
+
+        async def fake_text(purpose, **kwargs):
+            calls.append(str(kwargs.get("user") or ""))
+            if len(calls) == 1:
+                return ('{"need_tools":true,"goal":"查全公司名单","steps":['
+                        '{"tool":"contacts","args":{"scope":"search","limit":1000},'
+                        '"purpose":"拉全员"}]}')
+            return ('{"need_tools":false,"goal":"说明通讯录接口限制并建议按部门查",'
+                    '"steps":[]}')
+
+        with patch.object(reply_bot, "_langchain_text", AsyncMock(side_effect=fake_text)), \
+                patch.object(reply_bot, "decide_planner_tools",
+                             AsyncMock(return_value=None)):
+            plan = asyncio.run(reply_bot._make_plan(
+                "cid-contact-contract", "张三", "全公司所有人姓名笔画最多的人是谁",
+                deadline=time.monotonic() + 60, is_admin_user=True,
+                intent_hint="", intent_decision={}))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("不符合工具契约", calls[1])
+        self.assertEqual(calls[1].count("请提供 name"), 1)
+        self.assertIsNotNone(plan)
+        self.assertFalse(plan.get("need_tools"))
+        self.assertEqual(plan.get("steps"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -83,6 +83,10 @@ PLANNER_SYSTEM = (
     "再用 contacts{scope:search,names:[姓氏1,姓氏2,...],limit:M} 一次批量查（不要逐个姓氏反复调用），"
     "并从每组结果取前 M 个；姓氏是明确约束，不得解释成性别，也不得因为「不知道姓氏」就反问用户\n"
     "- 查人/主管优先 contacts{scope:profile}；查文档/表格先 search_drive；查纪要先用 minutes（传 id 读摘要/行动项）；查群消息用 search_chat\n"
+    "- contacts{scope:search} 必须带 name/names/dept/role 至少一个过滤条件（limit 只是展示条数上限默认 8 最大 50，不能当过滤条件）；"
+    "全公司/全集团全员名单无法一次拉取（部门层级多会超时），不要用空过滤 contacts{scope:search,limit:...} 企图拉全员，"
+    "也不要用 dept_tree include_members 递归拉全公司成员；问全公司人数可直接回答人数统计，问全公司名单/逐人排序/笔画等"
+    "需如实说明通讯录接口只能按具体部门查成员并引导用户指定部门\n"
     "- 问 example_repo 公共组件/指令/hook 用法（PlusTable、PlusPage、DataSelect、v-hasPermi、组件 props 等）："
     "必须用 gitlab_search_code 搜组件名/关键字定位文件，必要时 gitlab_tree 列目录，再用 gitlab_read_file "
     "读取 index.vue/index.ts 等源码；index.vue 很长时务必传 keyword（如 pageNo、pagination、columns）只抽命中片段，"
@@ -141,12 +145,14 @@ PLANNER_TOOL_HINTS = {
     "search_drive": '查钉盘/文档空间文件；参数 query（文件名关键词）',
     "read_doc": '读在线文档或表格；参数 node（nodeId），表格可传 range',
     "search_chat": '群消息统一入口；参数 keyword、days、message_id。画像/性格/评价类问题传 keyword=人名、days=30 拉该人发言；统计/谁发言最多/谁没发言时不要传 keyword，工具会自动按今天拉全量并给出计数结论；读单条消息/引用链传 message_id',
-    "contacts": '通讯录统一入口：scope=search 查人/部门成员/某职位（name 姓名或单个姓氏、'
-                'names=[多个姓名/姓氏] 一次批量并发查询并按词分组、dept、role、gender、limit 每组条数）；'
+    "contacts": '通讯录统一入口：scope=search 查人/部门成员/某职位，必须提供 name（姓名/单个姓氏）、'
+                'names=[多个姓名/姓氏]（一次批量并发按词分组）、dept、role 至少一个过滤条件；'
+                'limit 只是单次/每组展示上限（默认 8 最大 50），不能代替过滤条件或用来拉全员；'
                 'scope=profile 查档案/部门/职位/直属主管（name 或 user_id；不传=提问者本人）；'
                 'scope=group 查本群是什么群 + 全量成员（人类/机器人分开）；'
-                'scope=dept_tree 查部门组织架构树（dept 可选；include_members=1 含直属成员），'
+                'scope=dept_tree 查部门组织架构树（dept 可选；include_members=1 含直属成员，不是全量递归），'
                 '返回带负责人/人数的层级 JSON，可交给 render_diagram 画组织架构图。'
+                '不支持一次列出全公司/全集团全员名单（只能按具体部门查成员）；'
                 '只用于身份/组织信息，不用于性格/画像/群聊行为分析',
     "render_diagram": '通用绘图：把结构化数据画成中文图片（返回 markdown 图片，随答复发送）。'
                       'kind=tree 树形图/组织架构图（data=嵌套 JSON 如 {"label":"...","children":[...]} 或缩进大纲）；'

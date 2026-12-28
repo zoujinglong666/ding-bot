@@ -24,6 +24,17 @@ _PROXY_CMD_RE = re.compile(
     r"|代聊(?:模式)?\s*(?P<act2>开启|打开|启用|关闭|关掉|禁用)"
     r"|代聊(?:模式)?\s*(?P<ask>状态|开没开|开了吗)"
     r")\s*[!！。.]?\s*$", re.I)
+# 会话免艾特开关：控制「首次 @ 开启会话后，后续同人同群免 @ 续聊」。
+# 固定命令（协议解析）只在这里解释一次；状态与执行落点在 reply_bot。
+_SESSION_FOLLOWUP_CMD_RE = re.compile(
+    r"^\s*(?:(?:请|麻烦|帮我|帮忙)\s*)?(?:"
+    r"(?P<act>开启|打开|启用|关闭|关掉|禁用)\s*(?:一下)?\s*"
+    r"(?:(?:会话|后续)\s*)?(?:免艾特|免@|续聊)"
+    r"|(?:(?:会话|后续)\s*)?(?:免艾特|免@|续聊)\s*"
+    r"(?P<act2>开启|打开|启用|关闭|关掉|禁用)"
+    r"|(?:(?:会话|后续)\s*)?(?:免艾特|免@|续聊)\s*"
+    r"(?P<ask>状态|开没开|开了吗)"
+    r")(?:模式)?\s*[!！。.]?\s*$", re.I)
 
 # 时间措辞与角色词的词表都在 app.agent_core.common.words / app.agent_core.time_range
 # 一处维护（2026-12-23 收敛）：这里不再自带第二份时间词表与角色词表。
@@ -107,6 +118,13 @@ def _detect_command(ask: str, raw_intent: str = "") -> str:
             return "proxy:status"
         act = m.group("act") or m.group("act2") or ""
         return "proxy:on" if act in ("开启", "打开", "启用") else "proxy:off"
+    m = _SESSION_FOLLOWUP_CMD_RE.match(ask)
+    if m:
+        if m.group("ask"):
+            return "session_followup:status"
+        act = m.group("act") or m.group("act2") or ""
+        return ("session_followup:on"
+                if act in ("开启", "打开", "启用") else "session_followup:off")
     m = _MERGE_CMD_RE.match(ask)
     if m:
         return f"gitlab:mr:{m.group('source')}:{m.group('target')}"

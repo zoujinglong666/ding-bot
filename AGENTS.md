@@ -153,7 +153,7 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
 | 子问题合法性（唯一归属点） | `app/agent_core/intent_contract.py`：`invents_filter`（子问题凭空多出原文没有的强筛选词 → 编造）/ `quotes_only`（子问题只出现在引用块里 → 不是本轮诉求）。multi_task 升级与覆盖缺口读的是同一份校验后清单，意图层不得再自带副本 |
 | 宿槽归一 | `app/agent_core/query_fragments.py` |
 | 时间范围归一（唯一归属点） | `app/agent_core/time_range.py`：`resolve`（时间措辞→具体区间，「最近」= 今天起 7 天）/ `day_offset`（单日锚点：前天/昨天/今天）/ `SLOT_TIME_WORDS`（宿槽归一抽 slots.time 用的措辞词表）/ `TIME_WORDS` + `match_word`（内容语义层观测字段 time_ref）。日程、群发言统计、谁没发言、红包统计都读这一份，不再各写词表 |
-| 会话式触发（唯一归属点） | `app/agent_core/conversation_session.py`：`(chat_id, sender)` 维度的活跃会话持久化在 `StateDict("conversation_session")`（默认空闲 `CONVERSATION_SESSION_TTL=600s`）；首次 @ 由网关注入 `session_activate` 回调开启/续期，活跃会话内同人同群免 @ 由 `session_followup` 预检（`probe_followup` 只查不续期），意图阶段模型给出受控槽位 `slots.session_control`（`end` 收尾回执 / `silent_end` 静默结束，唯一归一 `normalize_session_control`）后由 `evaluate_end` 唯一裁决：无会话/无问答 ignore，有任务/计划/澄清 reject，活跃且已问答→`end` 回执或 `silent_end` 静默结束（不回复、清挂起、不续期）；活跃会话追问强制 `intent_admission.check(..., session_followup=True)` defer 给模型；只 @ 别人先由 `mentions_others_only` 排除；固定命令「结束会话」在 `content_semantics`（`session:end`）与 `session_control=end` 汇聚到 `end()`；`SESSION_SMART_END_ENABLED=0` 回退；上下文按会话隔离（`_recent_context`/`build_messages`/`record_history`），挂起澄清按提问者隔离；`SESSION_TRIGGER_ENABLED=0` 可回退旧行为 |
+| 会话式触发（唯一归属点） | `app/agent_core/conversation_session.py`：`(chat_id, sender)` 维度的活跃会话持久化在 `StateDict("conversation_session")`（默认空闲 `CONVERSATION_SESSION_TTL=600s`）；首次 @ 由网关注入 `session_activate` 回调开启/续期，活跃会话内同人同群免 @ 由 `session_followup` 预检（`probe_followup` 只查不续期；开关 `SESSION_FOLLOWUP_ENABLED` 默认 0=关闭 / `runtime_state.json` 持久化，管理员命令「开启/关闭会话免艾特」「会话免艾特状态」在 `content_semantics` + `maybe_handle_session_followup_command` 切换，关闭后后续也需 @），意图阶段模型给出受控槽位 `slots.session_control`（`end` 收尾回执 / `silent_end` 静默结束，唯一归一 `normalize_session_control`）后由 `evaluate_end` 唯一裁决：无会话/无问答 ignore，有任务/计划/澄清 reject，活跃且已问答→`end` 回执或 `silent_end` 静默结束（不回复、清挂起、不续期）；活跃会话追问强制 `intent_admission.check(..., session_followup=True)` defer 给模型；只 @ 别人先由 `mentions_others_only` 排除；固定命令「结束会话」在 `content_semantics`（`session:end`）与 `session_control=end` 汇聚到 `end()`；`SESSION_SMART_END_ENABLED=0` 回退；上下文按会话隔离（`_recent_context`/`build_messages`/`record_history`），挂起澄清按提问者隔离；`SESSION_TRIGGER_ENABLED=0` 可回退旧行为 |
 | 词表/正则的归属口径 | 协议与格式解析（表单、固定命令、字段行）**必须留**；领域受控词表**允许存在但要有唯一定义处**；规则层拍板语义的（猜题型/枚举性别/范围词/泛词）**属遗留，要迁到模型**——清单见 §6「待清理」 |
 | 词表唯一出处 | `app/agent_core/common/words.py`：泛词（`GENERIC_STOPWORDS`/`ORGANIZATION_WORDS`/`NAME_STOPWORDS`）、人名排除（`PERSON_GENERIC_WORDS`/`PRONOUN_WORDS`/`BAD_NAME_CHARS`）、角色与高管判据（`ROLE_WORD_PATTERN`/`EXECUTIVE_*`/`BOSS_ALIAS_PATTERN`/`MID_LEVEL_TITLE_WORDS`）、高管口径词表（`EXEC_TITLE_INCLUDE`/`EXEC_TITLE_EXCLUDE`/`EXEC_SEARCH_TITLES`）、规则降级路径受控词表（`GENDER_WORDS`/`ASK_COUNT_WORDS`/`ASK_LIST_WORDS`/`ORG_SCOPE_WORDS`）。**只放词，不放编译好的正则**；调用方自行 `re.compile`。`LEADER_TITLE_PATTERN`/`ASSISTANT_TITLE_PATTERN` 已删除（一把手/副职问法迁到语义示例） |
 | 字段断言行解析（唯一实现） | `app/agent_core/common/text.py::iter_claims`（+`DEFAULT_CLAIM_FIELDS`/`MEMORY_CLAIM_FIELDS`/`CLAIM_VALUE_STOP`）：「字段名: 值」抽断言，记忆门禁与证据门禁共用，差异由参数表达 |
@@ -691,6 +691,26 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              「谢谢，再帮我查下张三」→ 新任务不结束；
            · 黄金 `tests/test_session_smart_end.py`、`tests/test_session_trigger_feature.py`
              + `run_verified.py::session_silent_end`；坑 45 见 `docs/PITFALLS.md`。
+  已收敛（2026-12-26）：规划器空过滤 contacts 工具失败（t180e151c）
+           · 根因：contacts scope=search「必须带过滤条件」只有 handler 兜底，契约未校验；
+             规划器 `{scope:search,limit:1000}` 企图拉全公司名单，执行后才失败记工具失败；
+           · 归属点上移：`directory_tools.validate_contacts_args` + `ToolRegistry.validate_params`
+             支持 `validate` hook，TOOL_REGISTRY["contacts"] 注册；handler 共用同一提示
+             `CONTACT_FILTER_HINT`；规划器 `_validate_planner_steps` 在执行前用同一契约校验，
+             失败带错误回灌重规划一次，仍不合法不执行（不再落成 handler 工具失败）；
+           · 契约/prompt 统一口径：scope=search 必须有 name/names/dept/role 之一；limit 只是
+             展示上限（默认 8 最大 50），不是拉全员开关；全公司 200+ 部门无法一次召全员，
+             全公司名单/逐人计算引导按具体部门查或如实说明限制；
+           · 黄金 `run_verified.py::contacts_search_contract_guard` + `tests/test_contact_names.py`；
+             坑 46 见 `docs/PITFALLS.md`。
+  已新增（2026-12-28）：会话免艾特开关（首次仍需 @，后续免 @ 可切换）
+           · `SESSION_FOLLOWUP_ENABLED`（env 默认 0=关闭，`runtime_state.json.session_followup_enabled`
+             持久化覆盖；`SESSION_TRIGGER_ENABLED` 仍为总开关）；关闭时 `_session_followup_cb`
+             返回 False，活跃会话内后续消息也需 @，@ 仍续期并保留会话上下文；
+           · 命令协议解析唯一在 `content_semantics`（`开启/关闭/状态 会话免艾特|免@|续聊` →
+             `session_followup:on/off/status`），管理员 handler
+             `maybe_handle_session_followup_command` 切换并持久化，非管理员拒绝；
+           · 黄金 `run_verified.py::session_followup_switch` + `tests/test_session_trigger_feature.py`。
   已升级（2026-12-25）：执行日志面板实时化与交互升级
           · 实时推送：`evals/answer_dashboard.py` 新增 `/api/logs/stream`（SSE，0.6s 轮询
             `request_traces`/`journal_events`/`console_logs` 最大 id，有新行立即推送

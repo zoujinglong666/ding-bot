@@ -191,6 +191,17 @@ class ToolRegistry(Mapping):
         if unknown:
             print(f"[TOOL] {name} 丢弃未声明参数（模型幻觉）: {unknown}")
             args = {k: v for k, v in args.items() if k in declared}
+        # 契约级业务校验（如 contacts scope=search 必须带过滤条件）：
+        # 与 handler 内部兜底同源但更早执行，plan 校验/执行器/模型修复都读这一份，
+        # 避免非法调用进入 handler 后才报错并记成工具失败。
+        hook = spec.get("validate")
+        if callable(hook):
+            try:
+                error = str(hook(args) or "")
+            except Exception as exc:  # noqa: BLE001 契约校验失败按不可执行处理
+                error = f"参数校验失败：{type(exc).__name__}: {exc}"
+            if error:
+                return False, error, args
         return True, "", args
 
     def fill_slot_params(self, name: str, raw_args: object,

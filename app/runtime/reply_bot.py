@@ -299,6 +299,7 @@ from app.tools.directory_tools import (
     _dept_children,
     _dept_member_count, _find_role_members_in_dept, _format_contact_lines, _lookup_profile_by_name, _norm_dept, _parse_people_from_text, _person_in_names, _resolve_dept_target, _search_people_by_title, _tool_dept_tree, _tool_search_contact, _tool_user_detail,
     contact_scope, describe_dept_candidates, get_dept_leaders,
+    validate_contacts_args,
 )
 from app.tools.diagram_tools import tool_render_diagram
 from app.tools.document_tools import (
@@ -509,7 +510,7 @@ def _session_activate_cb(evt: dict):
 
 
 def _session_followup_cb(evt: dict) -> bool:
-    if not SESSION_TRIGGER_ENABLED:
+    if not SESSION_TRIGGER_ENABLED or not SESSION_FOLLOWUP_ENABLED:
         return False
     # 网关只做免 @ 预检，不续期；等意图阶段确认是「对机器人说的追问」再续期，
     # 避免用户跟群友闲聊时被免 @ 放行且把会话 TTL 一直续着。
@@ -521,7 +522,8 @@ def _session_followup_cb(evt: dict) -> bool:
 def _inbound_gateway() -> InboundGateway:
     global _gateway_cache, _gateway_key
     skip_raw = os.getenv("BOT_SENDER_SKIP", "")
-    key = (tuple(GROUP_IDS), _bound_group, skip_raw, PROXY_CHAT, SESSION_TRIGGER_ENABLED)
+    key = (tuple(GROUP_IDS), _bound_group, skip_raw, PROXY_CHAT,
+           SESSION_TRIGGER_ENABLED, SESSION_FOLLOWUP_ENABLED)
     if _gateway_cache is not None and _gateway_key == key:
         return _gateway_cache
     skip_senders = [s.strip() for s in skip_raw.split(",") if s.strip()]
@@ -569,6 +571,9 @@ RECALL_SHOW_CONTENT = os.getenv("RECALL_SHOW_CONTENT", "1") != "0"
 PROXY_CHAT = os.getenv("PROXY_CHAT", "0") == "1"
 # 会话式触发开关：1=首次 @ 开启活跃会话，同群同人普通消息免 @ 续聊；0=回退旧行为。
 SESSION_TRIGGER_ENABLED = os.getenv("SESSION_TRIGGER_ENABLED", "1") != "0"
+# 会话免艾特开关：控制活跃会话内后续消息是否免 @（首次仍需 @）；默认关闭，
+# 管理员可在运行时用「开启会话免艾特」切换并持久化（SESSION_FOLLOWUP_ENABLED=1 可改默认）。
+SESSION_FOLLOWUP_ENABLED = os.getenv("SESSION_FOLLOWUP_ENABLED", "0") != "0"
 # 运行时开关持久化：管理员可用「开启代聊 / 关闭代聊」切换，重启后保持
 RUNTIME_STATE_FILE = os.path.join(
     _PROJECT_ROOT, "runtime_state.json")
@@ -601,9 +606,20 @@ def set_proxy_mode(enabled: bool) -> None:
     print(f"[PROXY] 代聊模式 -> {'开启' if PROXY_CHAT else '关闭'}")
 
 
+def set_session_followup(enabled: bool) -> None:
+    """切换会话免艾特开关并持久化，重启后保持（首次 @ 开启会话保持不变）。"""
+    global SESSION_FOLLOWUP_ENABLED
+    SESSION_FOLLOWUP_ENABLED = bool(enabled)
+    _write_runtime_state(session_followup_enabled=SESSION_FOLLOWUP_ENABLED)
+    print(f"[SESSION] 后续免艾特 -> {'开启' if SESSION_FOLLOWUP_ENABLED else '关闭'}")
+
+
 _proxy_saved = _read_runtime_state().get("proxy_chat")
 if isinstance(_proxy_saved, bool):
     PROXY_CHAT = _proxy_saved
+_sf_saved = _read_runtime_state().get("session_followup_enabled")
+if isinstance(_sf_saved, bool):
+    SESSION_FOLLOWUP_ENABLED = _sf_saved
 # 同群已有任务在处理时，新 @ 转入群队列并给出排队位置提示（见 worker）
 
 # 澄清挂起超时（卡片/纯文本共用）：pending_clarifies 15 分钟失效
@@ -1525,7 +1541,8 @@ def build_messages(chat_id: str, sender: str, question: str,
         "不要复述消息原文；只有用户明确要「原文/原话/哪条/逐条」时，才按"
         "「时间｜发言人｜原文（可截断）」列出并附 messageId。禁止补全工具结果里没有的人或消息；"
         "查不到就直接说「没有查到相关消息」。\n"
-        '- contacts {"scope":"search","name":"姓名"} 或 {"scope":"search","dept":"部门名","role":"岗位"} 查人/部门成员（仅公开字段）；'
+        '- contacts {"scope":"search","name":"姓名"} 或 {"scope":"search","dept":"部门名","role":"岗位"} 查人/部门成员（仅公开字段；'
+        'scope=search 必须带 name/names/dept/role 至少一个过滤条件，limit 只是单次展示上限，不能空条件拉全公司）；'
         '{"scope":"profile","name":"姓名"} 或 {"scope":"profile","user_id":"userId"} 查档案（部门/职位/直属主管/角色），'
         '不传参数=查提问者本人；{"scope":"group"} 查本群群名/群主/全量成员；'
         '{"scope":"dept_tree","dept":"部门名","include_members":1} 查部门层级树（含负责人/人数/直属成员，返回 JSON）。'
@@ -2214,16 +2231,18 @@ TOOL_REGISTRY = ToolRegistry({
         "requires_confirmation": False,
     },
     "contacts": {
-        "desc": "通讯录统一入口：scope=search 按 name/names/dept/role/gender 查人（默认，仅公开字段，"
-                "中文姓名优先，limit 控制条数默认 8，names 为多个姓名/姓氏数组时一次调用并发查询并按词分组返回）；"
+        "desc": "通讯录统一入口：scope=search 按条件查人（必须带 name/names/dept/role 至少一个过滤条件，"
+                "仅公开字段，中文姓名优先，limit 只是单次展示上限默认 8 最大 50，"
+                "names 为多个姓名/姓氏数组时一次调用并发查询并按词分组返回）；"
                 "scope=profile 查档案（部门/职位/直属主管/角色；"
                 "传 name 或 user_id，不传=提问者本人）；scope=group 查本群群名/群主/全量成员"
                 "（member_kind=all|human|bot 只看真人或机器人子集，默认 all）；"
-                "scope=dept_tree 查部门层级树（dept 可选，include_members=1 含直属成员，depth 默认 3），"
-                "返回带负责人/人数的 JSON，可交给 render_diagram 画组织架构图",
+                "scope=dept_tree 查部门层级树（dept 可选，include_members=1 含直属成员不是全量递归，depth 默认 3），"
+                "返回带负责人/人数的 JSON，可交给 render_diagram 画组织架构图；"
+                "不支持一次列出全公司/全集团全员名单（需按具体部门查成员）",
         "params": {"scope": {"required": False, "type": "str",
                              "enum": ("search", "profile", "group", "dept_tree"),
-                             "desc": "查询范围，默认 search"},
+                             "desc": "查询范围，默认 search；search 必须带过滤条件"},
                    "name": {"required": False, "type": "str", "desc": "按姓名查人/查档案"},
                    "names": {"required": False, "type": "list",
                              "desc": "多个姓名或姓氏一次批量查（按词分组返回）"},
@@ -2237,7 +2256,9 @@ TOOL_REGISTRY = ToolRegistry({
                    "include_members": {"required": False, "type": "int",
                                        "desc": "dept_tree 时 1=含直属成员"},
                    "depth": {"required": False, "type": "int", "desc": "dept_tree 层级，默认 3"},
-                   "limit": {"required": False, "type": "int", "desc": "返回条数上限，默认 8"}},
+                   "limit": {"required": False, "type": "int",
+                             "desc": "单次查询/每组展示上限，默认 8，最大 50（不是拉全员开关）"}},
+        "validate": validate_contacts_args,
         "run": _tool_contacts,
         "cache": None,  # 含个人信息，不缓存（PRD §5.9）
         "requires_confirmation": False,
@@ -4181,13 +4202,39 @@ def _self_history_plan(question: str) -> dict:
                        "purpose": "召回小助手自己的历史回答"}]}
 
 
+def _validate_planner_steps(clean: list[dict]) -> tuple[list[dict], list[str]]:
+    """规划器步骤参数的契约校验（唯一用 ToolRegistry.validate_params）。
+
+    含 `$N` 引用的参数要等前序结果才能校验，留给执行层；其余单步参数不合法
+    就不进入执行层，既不会记成工具失败，也不会让下游拿到空结果硬算。
+    """
+    reg = ToolRegistry(TOOL_REGISTRY)
+    valid: list[dict] = []
+    errors: list[str] = []
+    for st in clean:
+        tool = str(st.get("tool") or "")
+        args = st.get("args") if isinstance(st.get("args"), dict) else {}
+        if _has_unresolved(args):
+            valid.append(st)
+            continue
+        ok, err, normalized = reg.validate_params(tool, args)
+        if not ok:
+            errors.append(f"{tool}: {err}")
+            continue
+        item = dict(st)
+        item["args"] = normalized
+        valid.append(item)
+    return valid, errors
+
+
 @_model_purpose("planner")
 async def _make_plan(chat_id: str, sender: str, question: str,
                      deadline: float | None = None,
                      is_admin_user: bool = False,
                      allowed_tools: set[str] | None = None,
                      intent_hint: str = "",
-                     intent_decision: dict | None = None) -> dict | None:
+                     intent_decision: dict | None = None,
+                     _contract_retry: bool = True) -> dict | None:
     """规划器：把问题拆成工具步骤（失败/超时返回 None，走原 ReAct 兜底）"""
     if _model_blocked(chat_id):
         print("[MODEL] 限流冷却中，跳过规划")
@@ -4288,6 +4335,27 @@ async def _make_plan(chat_id: str, sender: str, question: str,
             args = st.get("args") if isinstance(st.get("args"), dict) else {}
             clean.append({"tool": tool, "args": args,
                           "purpose": str(st.get("purpose") or "")[:80]})
+    # 契约校验在规划落盘前做：参数不合契约的步骤一次修正机会，仍不合法就不执行，
+    # 不把「模型写错参数」变成 handler 里的工具调用失败。
+    clean, contract_errors = _validate_planner_steps(clean)
+    if contract_errors:
+        _log("[PLAN] 计划步骤参数不符合契约: " + "；".join(contract_errors[:3]))
+        if _contract_retry:
+            retry_hint = ((intent_hint + "\n") if intent_hint else "") + (
+                "上次计划未执行（参数不符合工具契约）：" + "；".join(contract_errors[:3])
+                + "。请严格按 <tools> 参数契约重新规划；contacts{scope:\"search\"} 必须带 "
+                "name/names/dept/role 至少一个过滤条件，limit 只是展示上限不能拉全员；"
+                "全公司/全集团全员名单不能一次拉取，请如实说明限制并引导按具体部门查询。")
+            retry_plan = await _make_plan(
+                chat_id, sender, question, deadline,
+                is_admin_user=is_admin_user, allowed_tools=allowed_tools,
+                intent_hint=retry_hint, intent_decision=intent_decision,
+                _contract_retry=False)
+            if retry_plan is not None:
+                return retry_plan
+        if not clean:
+            _log("[PLAN] 所有计划步骤均不符合工具契约，放弃计划交回答模型如实说明")
+            return None
     if _asks_about_self(question) and not any(s["tool"] == "search_chat" for s in clean):
         fallback_plan = _self_history_plan(question)
         clean.extend(fallback_plan["steps"])
@@ -7490,6 +7558,55 @@ async def maybe_handle_proxy_command(chat_id: str, sender: str, sender_id: str,
     return True
 
 
+async def maybe_handle_session_followup_command(chat_id: str, sender: str,
+                                                sender_id: str, question: str,
+                                                admin: bool,
+                                                semantics: ContentSemantics | None = None) -> bool:
+    """会话免艾特开关（管理员）：首次 @ 开启会话保持不变，只控制后续是否免 @。"""
+    command = semantics.command if semantics else ""
+    if not command.startswith("session_followup:"):
+        return False
+
+    async def _say(text: str, tag: str) -> None:
+        await compose_turn(
+            Turn(chat_id, sender, sender_id, question, text, tag),
+            send=send_reply, record=None, notice=lambda x: x,
+            safe_log=_safe_log_text, display_name=display_name)
+
+    state = "开启" if SESSION_FOLLOWUP_ENABLED else "关闭"
+    if not admin:
+        await _say(f"会话免艾特开关仅管理员可用。当前状态：{state}。",
+                   "SESSION-FOLLOWUP-DENY")
+        print(f"[SESSION] 非管理员尝试切换免艾特: {sender}")
+        return True
+    if command == "session_followup:status":
+        detail = ("首次需 @ 开启会话，后续同一群同一人的消息免 @ 续聊"
+                  if SESSION_FOLLOWUP_ENABLED else
+                  "每条消息都需要 @ 我（活跃会话上下文仍保留）")
+        await _say(f"会话免艾特当前：{state}（{detail}）。\n"
+                   "管理员发送「开启会话免艾特」/「关闭会话免艾特」可切换。",
+                   "SESSION-FOLLOWUP-STATUS")
+        return True
+    turn_on = command == "session_followup:on"
+    act = "开启" if turn_on else "关闭"
+    if turn_on == SESSION_FOLLOWUP_ENABLED:
+        await _say(f"会话免艾特当前已经是「{state}」，无需重复操作。",
+                   "SESSION-FOLLOWUP-NOOP")
+        return True
+    set_session_followup(turn_on)
+    if turn_on:
+        msg = ("✅ 会话免艾特已开启：首次 @ 我开启会话，后续同一群同一人的消息"
+               "无需 @ 即可续聊（收尾/静默结束规则照常生效）。\n"
+               "发送「关闭会话免艾特」可随时关闭。")
+    else:
+        msg = ("🔕 会话免艾特已关闭：后续每条消息都需要 @ 我；"
+               "活跃会话上下文仍保留，@ 我时继续使用。\n"
+               "发送「开启会话免艾特」可重新打开。")
+    await _say(msg, "SESSION-FOLLOWUP")
+    print(f"[SESSION] 管理员 {sender} {act}会话免艾特")
+    return True
+
+
 async def maybe_handle_merge_command(chat_id: str, sender: str, sender_id: str,
                                      question: str, admin: bool,
                                      semantics: ContentSemantics | None = None) -> bool:
@@ -8635,6 +8752,9 @@ async def _stage_admission(ctx: _TurnState) -> Decision:
         return _reply(IMPL_REFUSAL, "PRIVACY")
     # 确定性控制命令由内容语义层识别，在模型之前执行。
     if await maybe_handle_proxy_command(
+            ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin, ctx.semantics):
+        return _stop()
+    if await maybe_handle_session_followup_command(
             ctx.chat_id, ctx.sender, ctx.sender_id, ctx.question, ctx.admin, ctx.semantics):
         return _stop()
     if await maybe_handle_merge_command(

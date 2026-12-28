@@ -545,12 +545,38 @@ def normalize_contact_names(raw) -> list[str]:
     return list(dict.fromkeys(x for x in items if x))[:_BATCH_NAMES_MAX]
 
 
+CONTACT_FILTER_HINT = (
+    "请提供 name（姓名）、dept（部门名）、names（多个姓名/姓氏批次）或 role（职位/岗位）")
+
+
 def contact_filter_present(args: dict) -> bool:
     """contacts 是否带了查询条件（name/names/dept/role/gender 的统一口径）。"""
     a = args or {}
     return bool(normalize_contact_names(a.get("names"))
                 or any(str(a.get(k) or "").strip()
                        for k in ("name", "dept", "role", "gender")))
+
+
+def contact_search_filter_present(args: dict) -> bool:
+    """scope=search 实际可执行所需的过滤条件（钉钉 user search 必须有查询词）。"""
+    a = args or {}
+    return bool(normalize_contact_names(a.get("names"))
+                or any(str(a.get(k) or "").strip()
+                       for k in ("name", "dept", "role")))
+
+
+def validate_contacts_args(args: dict) -> str:
+    """contacts 契约级前置校验（ToolRegistry validate hook 唯一调用）。
+
+    显式 scope=search 必须带可检索的过滤条件；`limit` 只是展示条数上限，
+    不能代替过滤条件，也不能用来“拉全公司名单”（钉钉通讯录无一次拉全员接口）。
+    scope=profile / group / dept_tree 不受此限制。
+    """
+    a = args or {}
+    scope = str(a.get("scope") or "").strip().lower()
+    if scope == "search" and not contact_search_filter_present(a):
+        return CONTACT_FILTER_HINT
+    return ""
 
 
 def contact_scope(args: dict) -> str:
@@ -601,7 +627,7 @@ async def _tool_search_contact(args: dict, ctx: dict) -> str:
     gender = (args.get("gender") or "").strip()
     names = normalize_contact_names(args.get("names"))
     if not dept and not name and not role and not names:
-        return "请提供 name（姓名）、dept（部门名）、names（多个姓名/姓氏批次）或 role（职位/岗位）"
+        return CONTACT_FILTER_HINT
     if dept:
         return await _search_dept_members(dept, gender)
     if len(names) > 1 and not role:
