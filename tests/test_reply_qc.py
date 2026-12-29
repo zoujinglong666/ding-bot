@@ -53,6 +53,25 @@ class TestReplyQC(unittest.TestCase):
         self.assertNotIn("E9", res.answer)
         self.assertIn("citation", {i["category"] for i in res.issues})
 
+    def test_url_ids_are_not_treated_as_commit_hashes(self) -> None:
+        """2026-12-29 tbad2a689：图片/蓝湖 URL 里的十六进制 ID 不得被脱敏改坏。"""
+        obs = [{"tool": "search_drive", "result": "文档：仓储"}]
+        text = (
+            "![图片](https://aoss.example.com/image/019f133a-3de9-796d-98fc-10c68658ec1e/a.png)\n"
+            "https://lanhuapp.com/web/#/item/project/product?tid=019f133a-315b-47cf-9b86-10c68658ec1e"
+        )
+        res = reply_qc.check_reply(text, observations=obs)
+        self.assertTrue(res.ok, res.issues)
+        self.assertFalse(res.modified)
+        self.assertEqual(res.answer, text)
+        self.assertNotIn("提交号未核验", res.answer)
+        self.assertNotIn("部分编号未在工具结果", res.answer)
+        # 正文里的无依据提交号仍然要被隐去
+        bad = reply_qc.check_reply("提交 abcdef123456 已合并", observations=obs)
+        self.assertTrue(bad.modified)
+        self.assertIn("提交号未核验", bad.answer)
+        self.assertNotIn("abcdef123456", bad.answer)
+
     def test_person_count_must_match_evidence_or_question(self) -> None:
         obs = [{"tool": "contacts", "result": "查到「人力资源部」含子部门共 34 位成员"}]
         good = reply_qc.check_reply("人力资源部共 34 人。", observations=obs)

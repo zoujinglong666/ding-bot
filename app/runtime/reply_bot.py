@@ -95,7 +95,6 @@ from app.agent_core.triggers import (
     emit_trigger, recent_triggers,
 )
 from app.agent_core.web_fetch import fetch_url
-from app.agent_core.verifier import redact_unsupported, verify_answer_evidence
 from app.agent_core.confidence import calibrate as calibrate_intent
 from app.agent_core import intent_admission
 # 六阶段裁决层：阶段只返回 Decision，发送仍只有 compose_turn 一个出口。
@@ -5074,10 +5073,8 @@ async def answer_with_tools(chat_id: str, sender: str, question: str,
         text = _enforce_chat_evidence(text, success_obs, question)
         text = _enforce_build_fact(text, success_obs)
         text = _enforce_dm_privacy(text, observations + success_obs)
-        id_violations = verify_answer_evidence(text, success_obs)
-        if id_violations:
-            print(f"[VERIFY] 无依据编号: {'; '.join(id_violations)[:120]}")
-            text = redact_unsupported(text, id_violations)
+        # 引用编号核验/脱敏唯一归属 compose 前的 reply_qc（I1 单出口）；
+        # 这里不再二次 redact，否则子回答与最终答案各追加一次免责尾注（tbad2a689）。
         text = await _ensure_full_itinerary(question, text, deadline)
         return text
 

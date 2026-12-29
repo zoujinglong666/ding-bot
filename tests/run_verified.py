@@ -5479,6 +5479,19 @@ def _reply_qc_gate() -> str:
             f"verify_events={len(events)}")
 
 
+def _reply_qc_preserves_urls() -> str:
+    """2026-12-29 tbad2a689：回复质检不得把 URL 里的十六进制 ID 当提交号脱敏。"""
+    from app.agent_core import reply_qc
+
+    obs = [{"tool": "search_drive", "result": "文档：仓储"}]
+    url = ("https://aoss.example.com/image/"
+           "019f133a-3de9-796d-98fc-10c68658ec1e/a.png")
+    text = f"![图片]({url})"
+    res = reply_qc.check_reply(text, observations=obs)
+    ok = res.ok and not res.modified and res.answer == text and "未核验" not in res.answer
+    return f"ok={str(ok).lower()} modified={res.modified}"
+
+
 def _group_delivery_single_exit() -> str:
     """2026-12-25 黄金：当前群「把图片/结果发到群里」不得二次群发或要求确认。"""
     from app.agent_core import pending_action
@@ -6519,6 +6532,11 @@ def build_cases() -> list[Case]:
           _group_delivery_single_exit, match="eq",
           repro="t05474a81：回答里已有图片，子任务「把图片发到群里」仍调 send_group_message "
                 "并挂起确认；实际当前群回复本身就会发送到群，确认没有任何意义"),
+        C("reply_qc_preserves_urls",
+          "2026-12-29 黄金：回复质检不得误把图片/蓝湖 URL 的 ID 当提交号脱敏",
+          "ok=true modified=False",
+          _reply_qc_preserves_urls, match="eq",
+          repro="tbad2a689：URL 十六进制 ID 被替换成（提交号未核验）导致链接损坏"),
         C("reply_qc_gate",
           "2026-12-25 黄金：发送前回复质检（事实/数量/内部标记）并记录校验事件",
           "ok=true blocked=True clean=True marker_blocked=True count_blocked=True "

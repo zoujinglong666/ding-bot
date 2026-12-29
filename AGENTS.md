@@ -724,6 +724,13 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-29 tbad2a689）：回复质检把图片/蓝湖 URL 的 hex ID 当提交号脱敏
+           · `verifier` URL 保护：`verify_answer_evidence` 用等长空格掩掉 URL 再查编号，
+             `redact_unsupported` 只在 URL 外替换，尾注幂等；
+           · 删除 `reply_bot._finalize_text` 的重复引用脱敏（子回答+最终各一次导致双尾注），
+             引用编号校验/脱敏唯一归属 compose 前 `reply_qc`；
+           · 回归：`tests/test_reply_qc.py`、黄金 `reply_qc_preserves_urls`；
+             坑 59 见 `docs/PITFALLS.md`。
   已修（2026-12-29 t789c3d49）：敏感时政输入触发单供应商安全拒答
            · 现象：answer 候选 sensenova-6.9-flash 400 `Inappropriate input/output rejected`，
              fallback deepseek-flash 返回非空拒答「你好，我无法给到相关内容。」被当正常答案；

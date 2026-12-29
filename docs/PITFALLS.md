@@ -3158,6 +3158,40 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 59：回复质检把图片/蓝湖 URL 的十六进制 ID 当提交号脱敏（2026-12-29 tbad2a689）
+
+### 现象
+
+多任务回复「问陈潘中午吃什么 + 生成美女图 + 查仓储文档发群里」：
+
+- 图片 markdown URL 里的 `019f133a`、`10c68658ec1e` 被替换成「（提交号未核验）」，
+  图片链接被改坏；
+- 蓝湖原型链接的 UUID 各段（`168139ce`…）同样被替换，链接完全不可用；
+- 子回答 `_finalize_text` 与最终 `reply_qc` 各追加一次「（部分编号未在工具结果中
+  核验，已隐去。）」，用户看到双份免责尾注。
+
+### 根因
+
+1. `verifier.verify_answer_evidence` 对整段文本直接跑 `_COMMIT_RE`，没有排除 URL；
+   URL 里随机 hex 段天然命中“7–12 位含 a–f 的十六进制串”；
+2. 同一条引用编号校验/脱敏有两个调用点：`reply_bot._finalize_text`（子回答）与
+   `reply_qc.check_reply`（compose 前），违反“质检唯一归属 reply_qc”。
+
+### 修法
+
+- `verifier` 的 URL 统一保护：`verify_answer_evidence` 校验前用等长空格掩掉
+  `https?://...`；`redact_unsupported` 只在 URL 之外的正文替换编号；免责尾注
+  幂等（已存在不重复追加）；
+- 删除 `reply_bot._finalize_text` 里的编号脱敏副本，引用编号校验/脱敏只在
+  compose 前 `reply_qc` 做一次；
+- 回归：`tests/test_reply_qc.py::test_url_ids_are_not_treated_as_commit_hashes`、
+  黄金 `reply_qc_preserves_urls`。
+- 同条回复其他观察：1/3 对“陈潘中午吃什么”诚实说查不到，但额外列举三条无关群聊
+  （含敏感时政转述）显得啰嗦且跑题，建议只回答“群里没提过，可直接 @ 他问”；
+  该部分是回答模型的组织问题，不属于 URL 质检故障。
+
+---
+
 # 附：验证命令速查
 
 ```powershell
