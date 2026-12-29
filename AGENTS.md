@@ -724,6 +724,14 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-29 t53aef9d1）：沙箱纯计算模块/语法按性质统一收口
+           · ALLOWED_MODULES 新增 random/re/json/hashlib/base64/bisect/heapq/operator/
+             copy/dataclasses（全无 IO/网络，仍禁 time/os/sys/subprocess）；唯一常量
+             `ALLOWED_MODULES_TEXT` 供工具契约/planner/错误提示/建议共用；
+           · AST 补 f-string（JoinedStr/FormattedValue）、Global/Nonlocal/Starred/
+             ClassDef（class 仅编译器用 __build_class__；dfunder/format 逃逸仍拦截）；
+           · 回归：tests/test_code_sandbox.py、黄金 sandbox_general_python_features；
+             坑 63 见 docs/PITFALLS.md。
   已修（2026-12-29）：reply_qc 分级——数量/链接改为提示级，避免收窄回答范围
            · 硬拦截仅保留：空答复、拒答、内部标记泄漏、人员字段事实无证据；
              人数一致性、链接来源核验改为 warn（记录 warning_count/unverified_link_count，

@@ -24,8 +24,10 @@ DEFAULT_TIMEOUT = 8
 ALLOWED_MODULES = frozenset({
     "itertools", "math", "collections", "functools",
     "statistics", "decimal", "fractions", "datetime", "string",
-    "unicodedata",
+    "unicodedata", "random", "re", "json", "hashlib", "base64",
+    "bisect", "heapq", "operator", "copy", "dataclasses",
 })
+ALLOWED_MODULES_TEXT = ", ".join(sorted(ALLOWED_MODULES))
 
 # 白名单模块在运行时内部会惰性 import 的 stdlib 依赖（由 C/Python 标准库自身发起，
 # 不是用户代码写的 import）。用户代码的 `import time` 等仍被 `_validate` 的 AST 白名单
@@ -59,6 +61,9 @@ SAFE_BUILTINS: dict[str, Any] = {
     "oct": oct, "ord": ord, "pow": pow, "range": range, "repr": repr,
     "reversed": reversed, "round": round, "set": set, "slice": slice,
     "sorted": sorted, "str": str, "sum": sum, "tuple": tuple, "zip": zip,
+    # 仅供 class 语句编译期查找（用户代码不能直接写 __build_class__，
+    # _validate 仍禁止访问特殊变量）；不增加任何文件/网络能力。
+    "__build_class__": builtins.__build_class__,
 }
 
 _ALLOWED_NODES = (
@@ -73,6 +78,8 @@ _ALLOWED_NODES = (
     ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Subscript, ast.Slice,
     ast.Assert, ast.Try, ast.ExceptHandler, ast.Raise,
     ast.Import, ast.ImportFrom, ast.alias, ast.NamedExpr,
+    ast.JoinedStr, ast.FormattedValue, ast.Global, ast.Nonlocal,
+    ast.Starred, ast.ClassDef,
     ast.operator, ast.boolop, ast.unaryop, ast.cmpop, ast.expr_context,
 )
 
@@ -117,7 +124,7 @@ def _validate(tree: ast.AST) -> None:
                 if root not in ALLOWED_MODULES:
                     raise CalculationError(
                         f"不允许导入 {root or '空模块'}；"
-                        f"仅允许：{', '.join(sorted(ALLOWED_MODULES))}")
+                        f"仅允许：{ALLOWED_MODULES_TEXT}")
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                 and node.func.attr in _FORMAT_ATTRS:
             for template in _format_templates(node):
@@ -140,7 +147,7 @@ def _safe_import(name: str, globals=None, locals=None, fromlist=(), level=0):
     root = (name or "").split(".")[0]
     if root not in ALLOWED_MODULES and root not in _INTERNAL_IMPORT_ALLOW:
         raise CalculationError(
-            f"不允许导入模块 {name}；仅允许：{', '.join(sorted(ALLOWED_MODULES))}")
+            f"不允许导入模块 {name}；仅允许：{ALLOWED_MODULES_TEXT}")
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 

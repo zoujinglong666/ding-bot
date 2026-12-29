@@ -258,6 +258,32 @@ def _leave_commentary_not_preempted() -> str:
     return f"chat={a is None} general={b is None} leave_stop={dec is not None} ok={str(ok).lower()}"
 
 
+def _sandbox_general_python_features() -> str:
+    """2026-12-29 t53aef9d1：沙箱支持随机/ f-string / 类 / global 等通用纯计算写法。"""
+    from app.agent_core import code_sandbox
+
+    out = code_sandbox.run(
+        'import random, json\n'
+        'random.seed(1)\n'
+        'class Box:\n'
+        '    def __init__(self):\n'
+        '        self.n = 0\n'
+        '    def add(self):\n'
+        '        self.n += 1\n'
+        '        return self.n\n'
+        'b = Box()\n'
+        'vals = sorted(random.sample(range(1, 36), 5))\n'
+        'print(f"{len(vals)}:{b.add()}:{len(json.loads(\'[1,2]\'))}")'
+    )
+    blocked_os = False
+    try:
+        code_sandbox.run("import os")
+    except code_sandbox.CalculationError:
+        blocked_os = True
+    ok = out.startswith("5:1:2") and blocked_os
+    return f"out={out.split(':')[0] if out else '-'} blocked_os={blocked_os} ok={str(ok).lower()}"
+
+
 def _whole_org_guard_not_per_person_metric() -> str:
     """2026-12-28 t8491f9f5：全公司姓名笔画不是 whole_org 人数快路径。"""
     from app.agent_core.fast_path import model_allows_fast_path
@@ -6042,6 +6068,11 @@ def build_cases() -> list[Case]:
           "chat=True general=True leave_stop=True ok=true",
           _leave_commentary_not_preempted, match="eq",
           repro="tab97342e：admission 关键词正则曾把评论请假抢成请假模板"),
+        C("sandbox_general_python_features",
+          "2026-12-29 黄金：沙箱支持 random/f-string/类/global 等通用纯计算写法且仍阻断 os",
+          "out=5 blocked_os=True ok=true",
+          _sandbox_general_python_features, match="eq",
+          repro="t53aef9d1：random/Global/ClassDef/JoinedStr 连续被拒，计算工具反复失败"),
         C("sandbox_pure_import_unicodedata",
           "2026-12-28 黄金：受限计算只放行纯计算模块（含 unicodedata），不含专用数据补丁",
           "name=CJK UNIFIED IDEOGRAPH-9648 ok=true",

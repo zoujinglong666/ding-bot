@@ -3281,6 +3281,37 @@ tbad2a689 / t789c3d49 之后补上的 reply_qc 能力：
 
 ---
 
+## 坑 63：计算沙箱按单项救火拒绝 common Python（random/类/global/f-string）（2026-12-29 t53aef9d1）
+
+### 现象
+
+用户让 run_calculation 生成随机号码/组合时，模型写：
+
+- `import random` → 被拒（只允许纯计算白名单）；
+- 改写 `math/datetime + global state` → 报「不支持的语法：Global」；
+- 改写 `class Gen:` → 报「不支持的语法：ClassDef」；
+- 改写 f-string → 报「不支持的语法：JoinedStr」；
+- 连续 4 次 `code_error`，工具链失败。
+
+### 根因
+
+沙箱把“纯计算能力”收得过窄且语法白名单缺常用 Python 构造；每来一个题目就补一个
+模块/语法属于打补丁，模型一旦换个写法又撞墙。
+
+### 修法
+
+- 纯计算模块白名单一次性按性质收口，新增：`random, re, json, hashlib, base64,
+  bisect, heapq, operator, copy, dataclasses`（全部无文件/网络/进程能力，严禁
+  `time/os/sys/subprocess` 等）；维护单一常量 `ALLOWED_MODULES_TEXT`，工具契约 /
+  planner / 错误提示 / 失败建议全部引用同一份，不再各写列表；
+- AST 白名单补通用安全语法：f-string（`JoinedStr/FormattedValue`）、`Global/Nonlocal`、
+  星号解包 `Starred`、普通 `ClassDef`（补 `__build_class__` 仅编译器可用；
+  `ast.Name` 仍禁止 `__xxx__` 特殊变量、`ast.Attribute` 仍禁 dunder、format 逃逸仍拦截）；
+- 安全边界回归：`import os/subprocess`、`(1).__class__`、跨 format 属性访问仍被拒绝；
+- 回归：`tests/test_code_sandbox.py`、黄金 `sandbox_general_python_features`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

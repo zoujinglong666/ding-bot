@@ -183,9 +183,9 @@ def classify_tool_failure(obs: str) -> dict:
             reason_text = f"计算代码无法执行：{detail or short}"
             guide = suggestion
             if "不允许导入" in detail or "没有输出" in detail:
-                guide = ("只允许导入纯计算模块（itertools/math/collections/functools/"
-                         "statistics/decimal/fractions/datetime/string/unicodedata）；"
-                         "日期计算用 datetime，不要 import time/random/os/sys 等；"
+                from app.agent_core.code_sandbox import ALLOWED_MODULES_TEXT
+                guide = (f"只允许导入纯计算模块（{ALLOWED_MODULES_TEXT}）；"
+                         "日期计算用 datetime，不要 import time/os/sys 等；"
                          "缺少可用数据源时如实说明查不到；用 print(...) 或 result 变量输出结果")
             elif "语法错误" in detail:
                 guide = ("检查代码语法与参数引用（如 $N 引用需作为完整参数值且前序步骤成功），"

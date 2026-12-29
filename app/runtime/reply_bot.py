@@ -44,7 +44,9 @@ from app.agent_core import feedback as feedback_mod
 from app.agent_core import relevance as relevance_mod
 from app.agent_core import session as session_mod
 from app.agent_core import speak_gate as speak_gate_mod
-from app.agent_core.code_sandbox import CalculationError, run as run_calculation
+from app.agent_core.code_sandbox import (
+    ALLOWED_MODULES_TEXT, CalculationError, run as run_calculation,
+)
 from app.agent_core.clock_reminder import (
     ReminderLedger, due_slots, is_reminder_day, parse_slots, slot_is_morning,
 )
@@ -2722,9 +2724,9 @@ TOOL_REGISTRY = ToolRegistry({
     },
     "run_calculation": {
         "desc": "运行受限 Python 代码做精确计算/穷举/逻辑验证（无网络无文件，超时自动终止）；"
-                "仅允许导入 itertools/math/collections/functools/statistics/decimal/fractions/"
-                "datetime/string/unicodedata，不要 import time/random/os/sys；"
-                "用 print(...) 或 result 输出结果；无可用数据源时如实说明，禁止编造；"
+                f"仅允许导入 {ALLOWED_MODULES_TEXT}，不要 import time/os/sys；"
+                "支持 f-string、普通函数/类、global 包装，用 print(...) 或 result 输出结果；"
+                "无可用数据源时如实说明，禁止编造；"
                 "可选 data=\"$N\" 接收上一步工具 JSON 数据，代码中通过变量 data 读取（如 data['names']）",
         "params": {"code": {"required": True, "type": "str"},
                    "data": {"required": False, "type": "str",
