@@ -724,11 +724,18 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-29 t789c3d49）：敏感时政输入触发单供应商安全拒答
+           · 现象：answer 候选 sensenova-6.9-flash 400 `Inappropriate input/output rejected`，
+             fallback deepseek-flash 返回非空拒答「你好，我无法给到相关内容。」被当正常答案；
+           · 模型链扩展为跨供应商候选（magpie 内）：SenseNova 快速主候选，失败切
+             `codearts/deepseek-v4.1-flash-1017` / `deveco/DeepSeek-V4.1-Flash-1214`，
+             最后 deepseek-flash；意图链同样补跨供应商兜底；
+           · 实测新候选能纠正「美国攻打古巴」前提并基于 search_web 摘要给出事实边界；
+           · 坑 58 见 `docs/PITFALLS.md`。
   已优化（2026-12-28）：magpie 主模型延迟/429 与生图模型下线
            · 实测 deepseek-flash 经 magpie 有 429 tpm exhausted/超时，intent p50 11.6s、
-             intent_warm 20/89 失败；生产 `.env` 主模型链与意图链均改为
-             `token-sensenova/sensenova-6.9-flash,token-sensenova/deepseek-flash`，
-             `INTENT_ATTEMPT_TIMEOUT` 20→12s；
+             intent_warm 20/89 失败；生产 `.env` 主模型链与意图链均切换为 SenseNova 主候选
+             （后续跨供应商兜底见 t789c3d49 条目），`INTENT_ATTEMPT_TIMEOUT` 20→12s；
            · `model_gateway.DEFAULT_IMAGE_MODEL` 由下线的 `sensenova-u1.5-lite`
              改为实际可用的 `sensenova-u1.6-lite`（t0e8204d2 生图失败根因）；
            · `rag_lite` 重排 TOP_N 20→15、超时 3→5s（此前 13 次全超时取消），

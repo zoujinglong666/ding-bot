@@ -3122,6 +3122,42 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 58：回答「你好，我无法给到相关内容」——敏感时政输入触发单供应商安全拒绝（2026-12-29 t789c3d49）
+
+### 现象
+
+问「美国攻打古巴这件事 你怎么评价」：
+
+- `search_web` 两次成功拿到摘要（摘要显示美古紧张、美国“考虑”军事行动，并非已发生攻击）；
+- answer 模型 `token-sensenova/sensenova-6.9-flash` 返回
+  `400 BadRequest: 商汤: Inappropriate input/output rejected`；
+- failover 到 `token-sensenova/deepseek-flash` 后返回 13 字
+  「你好，我无法给到相关内容。」（非空、200），reply_qc 视为正常答案发出；
+- 用户看到的是“不敢回答/答不对”，不是模型故障提示。
+
+### 根因
+
+1. 安全拒绝按输入/输出内容触发，同一供应商（SenseNova 系）多个模型都可能拒绝；
+2. 旧模型链只有 `sensenova-6.9-flash + deepseek-flash`，DeepSeek 经 magpie 还会
+   TPM 429/超时或返回固定拒答；没有跨供应商候选可绕过单供应商的内容策略差异；
+3. 模型链 failover 只在异常时触发；fallback 返回 200 拒答文本不会触发告警，
+   于是拒答被当作普通答案（I3/I4 的用户观感都变差）。
+
+### 修法
+
+- 生产 `.env` 模型链改为跨供应商候选（仍全部走本机 magpie 网关）：
+  - `LLM_MODELS=token-sensenova/sensenova-6.9-flash,codearts/deepseek-v4.1-flash-1017,deveco/DeepSeek-V4.1-Flash-1214,token-sensenova/deepseek-flash`
+  - `INTENT_MODELS=token-sensenova/sensenova-6.9-flash,codearts/deepseek-v4.1-flash-1017,deveco/DeepSeek-V4.1-Flash-1214`
+  - SenseNova 作为快速主候选；遇到内容策略 400 时立即切到不同供应商候选重试，
+    避免停留在同供应商/高延迟 DeepSeek 上；
+- 实测 `codearts/deepseek-v4.1-flash-1017` 与 `deveco/DeepSeek-V4.1-Flash-1214`
+  对同一输入可正常给出“前提纠正（尚未发生攻击）+ 已证实态势”的回答；
+- 离线回放同问题：不再出现「无法给到相关内容」硬拒答（模型正常给出事实边界）；
+- 注意：政治/时政内容的安全策略最终由上游供应商决定；跨供应商链减少单点拒答，
+  若所有候选都拒绝，仍必须走模型异常如实告知（不回退到规则答案或编造）。
+
+---
+
 # 附：验证命令速查
 
 ```powershell
