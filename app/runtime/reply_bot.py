@@ -5590,6 +5590,7 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
         budget = min(MULTI_TASK_SUBTASK_BUDGET, remaining / (total - idx + 1))
         sub_deadline = time.monotonic() + budget
         prior = "\n".join(results[-3:]) if results else ""
+        obs_start = len(reply_qc.get_turn_observations())
         answer = ""
         try:
             # 子问题 = 一条独立问题：先走确定性路由（与顶层完全同一入口），
@@ -5618,6 +5619,8 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
                 try:
                     url = await generate_image(
                         img_prompt, timeout=min(60.0, _remaining(deadline) - 8))
+                    if url:
+                        reply_qc.record_media_url(str(url))
                 except Exception as e:
                     print(f"[MULTI-TASK] 子图生成失败: {type(e).__name__}: {e}")
             blocks = [text_before,
@@ -5626,6 +5629,14 @@ async def maybe_answer_multi_task(chat_id: str, sender: str, sender_id: str,
             answer = "\n\n".join(x for x in blocks if x)
         if results:
             answer = _dedupe_multi_task_delivery(answer, "\n".join(results))
+        # 子任务级质检：问题先在局部拦截/修正，再合并进最终答复并汇总级复检。
+        sub_obs = reply_qc.get_turn_observations()[obs_start:]
+        sub_qc = reply_qc.verify_subtask(
+            answer, index=idx, total=total, question=task,
+            sender=sender, sender_id=sender_id, tag="MULTI-TASK",
+            observations=sub_obs, display_name=display_name(sender, sender_id))
+        if sub_qc.blocked or sub_qc.modified:
+            answer = sub_qc.answer
         one = f"**{idx}/{total} {task}**\n{answer or '（没有生成答案）'}"
         results.append(one)
     # 分组发送：<5 个一次发完；≥5 个按 1,2 / 3,4 / 5… 分组，防止单条超长。
@@ -8395,6 +8406,7 @@ async def maybe_answer_image_intent(chat_id: str, sender: str, question: str,
             url = None
         if url:
             urls.append(str(url))
+            reply_qc.record_media_url(str(url))
         else:
             fail_reasons.append(reason)
     if not urls:
@@ -8488,6 +8500,7 @@ async def handle_batch_image_answer(chat_id: str, sender: str, question: str,
             continue
         if url:
             urls.append(str(url))
+            reply_qc.record_media_url(str(url))
     if urls:
         lines = [f"- 成员{i + 1}：![头像]({url})" for i, url in enumerate(urls)]
         final = "画好啦（按成员顺序）：\n" + "\n".join(lines)
@@ -9604,6 +9617,7 @@ async def _stage_compose(ctx: _TurnState) -> Decision:
         else:
             url = await generate_image(img_prompt, timeout=budget)
             if url:
+                reply_qc.record_media_url(str(url))
                 img_answer = "\n\n".join(x for x in (
                     text_before, f"🎨 画好啦：\n\n![图片]({url})", after) if x)
                 sent = await _say(ctx.chat_id, img_answer)

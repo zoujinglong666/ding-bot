@@ -724,6 +724,19 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已升级（2026-12-29）：reply_qc 统一质量门禁（证据来源/拒答/链接/子任务/指标）
+           · 链接来源校验唯一口径 `verifier.extract_urls`：有工具观察时答案 URL 必须来自
+             工具结果、产品链接配置（`product_links.configured_urls`）或本轮生成媒体
+             （`reply_qc.record_media_url`，图片/批量头像/多任务子图/compose 图均登记）；
+           · 拒答识别 `semantic_labels.answer_refusal` + `is_refusal_answer`：非空但只是
+             「你好，我无法给到相关内容」的拒答按 refusal 拦截并明确告知，不再正常放行；
+           · 多任务子回答逐个 `reply_qc.verify_subtask`（本子任务观察切片）并写
+             `reply.subtask.verified` 事件；最终 compose 再做汇总级校验；
+           · `ReplyQCResult.metrics`（answer_len/refusal/link_count/unverified_link_count/
+             citation_violation_count/observation_count/checks_passed/blocked/modified）
+             随 verify 事件落日志，面板摘要展示链接/拒答指标；
+           · 回归：`tests/test_reply_qc.py`、黄金 `reply_qc_preserves_urls`/`reply_qc_gate`；
+             坑 60 见 `docs/PITFALLS.md`。
   已修（2026-12-29 tbad2a689）：回复质检把图片/蓝湖 URL 的 hex ID 当提交号脱敏
            · `verifier` URL 保护：`verify_answer_evidence` 用等长空格掩掉 URL 再查编号，
              `redact_unsupported` 只在 URL 外替换，尾注幂等；

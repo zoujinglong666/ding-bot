@@ -5487,7 +5487,12 @@ def _reply_qc_preserves_urls() -> str:
     url = ("https://aoss.example.com/image/"
            "019f133a-3de9-796d-98fc-10c68658ec1e/a.png")
     text = f"![图片]({url})"
-    res = reply_qc.check_reply(text, observations=obs)
+    token = reply_qc.begin_turn_observations()
+    try:
+        reply_qc.record_media_url(url)
+        res = reply_qc.check_reply(text, observations=obs)
+    finally:
+        reply_qc.end_turn_observations(token)
     ok = res.ok and not res.modified and res.answer == text and "未核验" not in res.answer
     return f"ok={str(ok).lower()} modified={res.modified}"
 

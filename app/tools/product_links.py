@@ -134,6 +134,18 @@ async def maybe_answer_product_link(chat_id: str, sender: str, question: str,
     return f"已配置产品链接的产品有：{names}\n可以问「XX 的蓝湖链接」或「产品链接 XX」。"
 
 
+def configured_urls() -> set[str]:
+    """已配置产品链接 URL 集合（reply_qc 链接来源校验的合法来源之一）。"""
+    out: set[str] = set()
+    for info in _load_product_links().values():
+        if not isinstance(info, dict):
+            continue
+        for key, value in info.items():
+            if key != "aliases" and isinstance(value, str) and value.startswith("http"):
+                out.add(value.strip())
+    return out
+
+
 def product_links_prompt_block() -> str:
     """把已配置的产品链接注入提示词，保证换种问法也能答对"""
     data = _load_product_links()

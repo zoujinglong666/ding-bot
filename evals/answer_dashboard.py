@@ -403,6 +403,7 @@ _EVENT_TITLES = {
     "coverage.gap": "覆盖缺口",
     "reply.verify.started": "回复事实校验开始",
     "reply.verify.completed": "回复事实校验完成",
+    "reply.subtask.verified": "子任务回复校验",
     "reply.auto_delivery": "回复自动投递",
     "turn.budget_exhausted": "处理预算耗尽",
     "self_repair.completed": "自我修复",
@@ -547,7 +548,20 @@ def _event_summary(event: str, data: dict) -> str:
             if isinstance(item, dict) and item.get("message"):
                 msgs.append(str(item["message"])[:80])
         extra = (" · " + "；".join(msgs)) if msgs else ""
-        return f"结论：{summary} · 用时 {_fmt_dur(data.get('latency_ms'))}{extra}"
+        m = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
+        quality = ""
+        if m:
+            quality = (f" · 链接 {m.get('link_count', 0)}"
+                       f"（无来源 {m.get('unverified_link_count', 0)}）"
+                       f" · 拒答 {'是' if m.get('refusal') else '否'}")
+        return (f"结论：{summary} · 用时 {_fmt_dur(data.get('latency_ms'))}"
+                f"{quality}{extra}")
+    if event == "reply.subtask.verified":
+        summary = str(data.get("summary") or "")
+        m = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
+        return (f"子任务 {data.get('index', '-')}/{data.get('total', '-')}："
+                f"{summary} · 链接 {m.get('link_count', 0)}"
+                f"（无来源 {m.get('unverified_link_count', 0)}）")
     if event == "self_repair.completed":
         kind = _cn(_SELF_REPAIR_KIND_CN, data.get("primary_kind"))
         actions = data.get("actions") if isinstance(data.get("actions"), list) else []

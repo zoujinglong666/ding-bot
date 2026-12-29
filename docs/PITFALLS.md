@@ -3192,6 +3192,38 @@ SiliconFlow 账户余额耗尽（账户级硬故障），与代码无关；但�
 
 ---
 
+## 坑 60：reply_qc 从「编号/标记检查」升级为统一质量门禁（2026-12-29）
+
+tbad2a689 / t789c3d49 之后补上的 reply_qc 能力：
+
+- **证据来源校验（链接）**：
+  - `verifier.extract_urls` 作为唯一 URL 解析口径；
+  - 有工具观察时，答案里的每个 URL 必须来自本轮工具结果、已配置产品链接
+    （`product_links.configured_urls`）或本轮生成媒体（`reply_qc.record_media_url`），
+    否则以 `link` 错误拦截；
+  - 图片生成/批量头像/compose 图片/多任务子图生成成功处都登记媒体 URL；
+  - URL 内十六进制 ID 仍不参与提交号校验/脱敏（坑 59）。
+- **拒答识别**：
+  - `semantic_labels.answer_refusal` 示例语义集 + `is_refusal_answer`（非空但只是
+    「你好，我无法给到相关内容」这类拒答不算有效答案）；
+  - reply_qc 检出后按 `refusal` 拦截，返回明确说明（模型拒答/可能被内容策略拒绝，
+    不是查不到），不再把拒答当正常答案发送（I3 观感修复）。
+- **子任务级校验**：
+  - 多任务每个子回答独立 `reply_qc.verify_subtask(..., observations=本子任务新增观察)`，
+    先局部拦截/修正再汇合；写 `reply.subtask.verified` 事件（日志面板显示「子任务回复校验」）；
+  - 最终 compose 前再做汇总级 `reply.verify.completed`。
+- **质量指标**：
+  - `ReplyQCResult.metrics` 记录 answer_len / refusal / link_count /
+    unverified_link_count / citation_violation_count / observation_count /
+    checks_passed / checks_skipped / blocked / modified；
+  - `reply.verify.completed` 与 `reply.subtask.verified` 均携带 metrics；
+    日志面板摘要显示链接数/无来源链接数/拒答标记。
+- 回归：`tests/test_reply_qc.py`（拒答拦截、无来源链接拦截、配置产品链接放行、
+  生成媒体放行、子任务校验事件与指标、URL 保护）、黄金 `reply_qc_preserves_urls` /
+  `reply_qc_gate`。
+
+---
+
 # 附：验证命令速查
 
 ```powershell

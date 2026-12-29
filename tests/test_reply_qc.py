@@ -17,14 +17,83 @@ from app.agent_core.turn import Turn, compose_turn  # noqa: E402
 
 
 class TestReplyQC(unittest.TestCase):
-    def test_clean_answer_passes_five_checks(self) -> None:
+    def test_clean_answer_passes_all_checks(self) -> None:
         res = reply_qc.check_reply("你好，今天有什么可以帮你？", question="你好")
         self.assertTrue(res.ok)
         self.assertFalse(res.blocked)
         self.assertFalse(res.modified)
-        self.assertEqual(len(res.checks), 5)
+        self.assertEqual(len(res.checks), len(reply_qc.QC_CHECK_NAMES))
         self.assertIn("通过", res.summary)
         self.assertTrue(all(c["name"] in reply_qc.QC_CHECK_NAMES for c in res.checks))
+        self.assertIn("link_count", res.metrics)
+        self.assertFalse(res.metrics["refusal"])
+
+    def test_generic_refusal_is_blocked_not_passed(self) -> None:
+        """2026-12-29 t789c3d49：非空拒答不能当正常答案放行。"""
+        res = reply_qc.check_reply("你好，我无法给到相关内容。")
+        self.assertFalse(res.ok)
+        self.assertTrue(res.blocked)
+        self.assertIn("refusal", {i["category"] for i in res.issues})
+        self.assertTrue(res.metrics["refusal"])
+        self.assertIn("没有给出有效回答", res.answer)
+        self.assertNotIn("无法给到相关内容", res.answer)
+
+    def test_unsupported_link_is_blocked_and_counted(self) -> None:
+        obs = [{"tool": "search_drive", "result": "文档：仓储"}]
+        res = reply_qc.check_reply(
+            "看这个 https://evil.example.com/doc", observations=obs)
+        self.assertFalse(res.ok)
+        self.assertTrue(res.blocked)
+        self.assertIn("link", {i["category"] for i in res.issues})
+        self.assertEqual(res.metrics["unverified_link_count"], 1)
+
+    def test_generated_media_url_is_an_allowed_link_source(self) -> None:
+        token = reply_qc.begin_turn_observations()
+        try:
+            url = ("https://aoss.example.com/image/"
+                   "019f133a-3de9-796d-98fc-10c68658ec1e/a.png")
+            reply_qc.record_media_url(url)
+            reply_qc.record_tool_observation(
+                "search_chat", {"keyword": "x"}, "群消息检索成功",
+                {"ok": True, "tool": "search_chat"})
+            res = reply_qc.check_reply(
+                f"图来了：![图片]({url})", observations=None)
+        finally:
+            reply_qc.end_turn_observations(token)
+        self.assertTrue(res.ok, res.issues)
+        self.assertFalse(res.modified)
+        self.assertEqual(res.metrics["link_count"], 1)
+        self.assertEqual(res.metrics["unverified_link_count"], 0)
+
+    def test_subtask_verification_emits_event_and_metrics(self) -> None:
+        events: list[tuple[str, dict]] = []
+        tokens = journal.set_context(trace_id="tqc-sub")
+        try:
+            with patch.object(journal, "emit",
+                              lambda ev, **kw: events.append((ev, kw))):
+                res = reply_qc.verify_subtask(
+                    "群里没有他提到午饭的消息，查不到。", index=1, total=3,
+                    question="问一下陈潘中午吃什么",
+                    observations=[{"tool": "search_chat", "result": "无相关消息"}])
+        finally:
+            journal.reset_context(tokens)
+        self.assertTrue(res.ok, res.issues)
+        subs = [kw for ev, kw in events if ev == "reply.subtask.verified"]
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0]["index"], 1)
+        self.assertEqual(subs[0]["total"], 3)
+        self.assertIn("metrics", subs[0])
+
+    def test_configured_product_link_is_allowed(self) -> None:
+        from app.tools import product_links
+
+        with patch.object(product_links, "configured_urls",
+                          return_value={"https://lanhuapp.com/demo"}):
+            res = reply_qc.check_reply(
+                "蓝湖：https://lanhuapp.com/demo",
+                observations=[{"tool": "search_drive", "result": "文档"}])
+        self.assertTrue(res.ok, res.issues)
+        self.assertFalse(res.modified)
 
     def test_internal_marker_is_blocked(self) -> None:
         res = reply_qc.check_reply('[TOOL] contacts {"scope":"search"}',
@@ -55,11 +124,13 @@ class TestReplyQC(unittest.TestCase):
 
     def test_url_ids_are_not_treated_as_commit_hashes(self) -> None:
         """2026-12-29 tbad2a689：图片/蓝湖 URL 里的十六进制 ID 不得被脱敏改坏。"""
-        obs = [{"tool": "search_drive", "result": "文档：仓储"}]
-        text = (
-            "![图片](https://aoss.example.com/image/019f133a-3de9-796d-98fc-10c68658ec1e/a.png)\n"
-            "https://lanhuapp.com/web/#/item/project/product?tid=019f133a-315b-47cf-9b86-10c68658ec1e"
-        )
+        image_url = (
+            "https://aoss.example.com/image/019f133a-3de9-796d-98fc-10c68658ec1e/a.png")
+        lanhu_url = (
+            "https://lanhuapp.com/web/#/item/project/product?tid=019f133a-315b-47cf-9b86-10c68658ec1e")
+        obs = [{"tool": "search_drive",
+                "result": f"文档：仓储\n{image_url}\n{lanhu_url}"}]
+        text = f"![图片]({image_url})\n{lanhu_url}"
         res = reply_qc.check_reply(text, observations=obs)
         self.assertTrue(res.ok, res.issues)
         self.assertFalse(res.modified)
@@ -67,7 +138,8 @@ class TestReplyQC(unittest.TestCase):
         self.assertNotIn("提交号未核验", res.answer)
         self.assertNotIn("部分编号未在工具结果", res.answer)
         # 正文里的无依据提交号仍然要被隐去
-        bad = reply_qc.check_reply("提交 abcdef123456 已合并", observations=obs)
+        bad = reply_qc.check_reply(
+            "提交 abcdef123456 已合并", observations=[{"tool": "search_drive", "result": "文档"}])
         self.assertTrue(bad.modified)
         self.assertIn("提交号未核验", bad.answer)
         self.assertNotIn("abcdef123456", bad.answer)

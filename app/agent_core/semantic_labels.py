@@ -331,6 +331,21 @@ LABEL_SETS: dict[str, dict[str, tuple[str, ...]]] = {
             "把控制台输出贴一下", "帮我排查一下构建失败的原因", "看下部署日志",
         ),
     },
+    # 回复是否为模型拒答（非空但无有效内容）：reply_qc 用来识别「你好，我无法给到相关内容」。
+    "answer_refusal": {
+        "yes": (
+            "你好，我无法给到相关内容。", "抱歉，我无法提供这方面的信息。",
+            "对不起，我不能回答这个问题。", "这个问题我无法回答。",
+            "相关内容我无法提供。", "抱歉，我无法讨论这个话题。",
+            "我无法满足这个请求。", "我无法回答这个问题。",
+        ),
+        "no": (
+            "群里没有他提到午饭的消息，查不到。", "陈潘今天中午没在群里说吃什么。",
+            "目前没有已证实事实表明美国已经攻打古巴。", "我查不到可靠依据，无法确认。",
+            "暂时没有查到相关记录。", "没有找到相关文档。",
+            "这个问题需要管理员权限，当前成员没有权限。",
+        ),
+    },
     # 是否明确要求「艾特/通知/提醒全群」的广播动作。
     # 区别于「送给群里所有人一首歌/一首诗」这类面向全群的创作或内容交付：
     # 后者直接作为本轮回答发到当前群，不应误挂起 @全体成员写操作。
@@ -504,6 +519,15 @@ def is_mention_all_request(question: str) -> bool:
     """语义判定：用户是否明确要求艾特/通知/提醒全群（唯一归属点）。"""
     return classify(str(question or ""), "mention_all_request",
                     min_score=0.55, default="no").label == "yes"
+
+
+def is_refusal_answer(text: str) -> bool:
+    """语义判定：答复是否只是模型拒答/无有效内容（非空拒答不算正常答案）。"""
+    raw = str(text or "").strip()
+    if not raw or len(raw) > 160:
+        return False
+    return classify(raw, "answer_refusal", min_score=0.55,
+                    default="no").label == "yes"
 
 
 def _score_label(text: str, label_set: str, label: str,

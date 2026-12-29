@@ -17,6 +17,19 @@ _URL_RE = re.compile(r"https?://[^\s<>\"'）】]+", re.I)
 _REDACT_NOTE = "\n\n（部分编号未在工具结果中核验，已隐去。）"
 
 
+_URL_TRAILING = ").,;，。；）】>\"'"
+
+
+def extract_urls(text: str) -> list[str]:
+    """从文本中提取 http(s) 链接，去掉 Markdown/句末标点；唯一 URL 解析口径。"""
+    out: list[str] = []
+    for match in _URL_RE.finditer(str(text or "")):
+        url = match.group(0).rstrip(_URL_TRAILING)
+        if url and url not in out:
+            out.append(url)
+    return out
+
+
 def _mask_urls(text: str) -> str:
     return _URL_RE.sub(lambda m: " " * len(m.group(0)), str(text or ""))
 
