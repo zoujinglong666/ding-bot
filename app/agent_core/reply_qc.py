@@ -241,13 +241,13 @@ def check_reply(answer: str, *, question: str = "", sender: str = "",
             for v in violations:
                 add_issue("error", "fact", f"事实断言无证据：{v}")
 
-        # 5) 数量一致性校验
+        # 5) 数量一致性校验（提示级，不阻断：人数可能来自合理推导/子集筛选）
         obs_text = "\n".join(str(o.get("result") or "") for o in obs)
         count_bad = _count_issues(text, obs_text, question)
         _add_check(checks, "数量一致性校验", not count_bad,
                    "显式人数均可在证据中找到" if not count_bad else "；".join(count_bad[:4]))
         for msg in count_bad:
-            add_issue("error", "count", msg)
+            add_issue("warn", "count", msg)
 
         # 6) 引用编号校验（无依据编号自动脱敏，不算阻断；URL 内部不做编号匹配）
         try:
@@ -265,7 +265,7 @@ def check_reply(answer: str, *, question: str = "", sender: str = "",
         else:
             _add_check(checks, "引用编号校验", True, "构建号/提交号/证据编号均有依据")
 
-        # 7) 链接来源校验
+        # 7) 链接来源校验（提示级，不阻断：历史/记忆/用户提问里也可能出现合法链接）
         link_bad, urls = _link_issues(text, obs)
         link_count = len(urls)
         link_violation_count = len(link_bad)
@@ -273,7 +273,7 @@ def check_reply(answer: str, *, question: str = "", sender: str = "",
                    "答复链接均来自工具证据/配置/本轮媒体"
                    if not link_bad else "；".join(link_bad[:4]))
         for msg in link_bad:
-            add_issue("error", "link", f"链接无来源：{msg}")
+            add_issue("warn", "link", f"链接未在工具证据中核验：{msg}")
     else:
         _add_check(checks, "事实断言校验", True, "本轮没有工具证据", skipped=True)
         _add_check(checks, "数量一致性校验", True, "本轮没有工具证据", skipped=True)
@@ -303,11 +303,18 @@ def check_reply(answer: str, *, question: str = "", sender: str = "",
     ok = not blocked
     passed_n = sum(1 for c in checks if c.get("ok") and not c.get("skipped"))
     skipped_n = sum(1 for c in checks if c.get("skipped"))
+    fixed_n = sum(1 for i in issues if i.get("level") == "fixed")
+    warn_n = sum(1 for i in issues if i.get("level") == "warn")
     if blocked:
         summary = f"未通过：发现 {len(critical)} 个问题，已拦截改为安全说明"
     elif issues:
-        summary = f"通过（修正 {len(issues)} 处）：{passed_n} 项通过" + (
-            f"，{skipped_n} 项跳过" if skipped_n else "")
+        parts = []
+        if fixed_n:
+            parts.append(f"修正 {fixed_n} 处")
+        if warn_n:
+            parts.append(f"提示 {warn_n} 处")
+        summary = (f"通过（{'，'.join(parts) or f'提示 {len(issues)} 处'}）："
+                   f"{passed_n} 项通过" + (f"，{skipped_n} 项跳过" if skipped_n else ""))
     else:
         summary = f"通过：{passed_n} 项通过" + (
             f"，{skipped_n} 项跳过" if skipped_n else "")
@@ -318,6 +325,7 @@ def check_reply(answer: str, *, question: str = "", sender: str = "",
         "link_count": link_count,
         "unverified_link_count": link_violation_count,
         "citation_violation_count": id_violation_count,
+        "warning_count": warn_n,
         "observation_count": len(obs),
         "checks_passed": passed_n,
         "checks_skipped": skipped_n,

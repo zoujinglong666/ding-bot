@@ -724,6 +724,14 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-29）：reply_qc 分级——数量/链接改为提示级，避免收窄回答范围
+           · 硬拦截仅保留：空答复、拒答、内部标记泄漏、人员字段事实无证据；
+             人数一致性、链接来源核验改为 warn（记录 warning_count/unverified_link_count，
+             记录 issues 但不阻断不改写）；
+           · 写确认问句仍先由 pending_action.strip_confirm_questions 剥离；
+             ok = not blocked；summary 显示「通过（提示 N 处）」，面板按 warn 展示；
+           · 回归：tests/test_reply_qc.py、黄金 reply_qc_gate（count_warned）；
+             坑 62 见 docs/PITFALLS.md。
   已修（2026-12-29 t3199534e）：reply_qc 人数校验误拦批量私聊确认问句
            · 原因：6 人群成员、send_dm 排除自己后 5 人，系统确认问句「共 5 人」被当
              模型事实断言拦截；

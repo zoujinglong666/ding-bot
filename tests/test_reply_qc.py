@@ -38,14 +38,17 @@ class TestReplyQC(unittest.TestCase):
         self.assertIn("没有给出有效回答", res.answer)
         self.assertNotIn("无法给到相关内容", res.answer)
 
-    def test_unsupported_link_is_blocked_and_counted(self) -> None:
+    def test_unsupported_link_is_warned_not_blocked(self) -> None:
         obs = [{"tool": "search_drive", "result": "文档：仓储"}]
         res = reply_qc.check_reply(
             "看这个 https://evil.example.com/doc", observations=obs)
-        self.assertFalse(res.ok)
-        self.assertTrue(res.blocked)
-        self.assertIn("link", {i["category"] for i in res.issues})
+        self.assertTrue(res.ok)
+        self.assertFalse(res.blocked)
+        count_issues = [i for i in res.issues if i["category"] == "link"]
+        self.assertEqual(len(count_issues), 1)
+        self.assertEqual(count_issues[0]["level"], "warn")
         self.assertEqual(res.metrics["unverified_link_count"], 1)
+        self.assertGreaterEqual(res.metrics["warning_count"], 1)
 
     def test_generated_media_url_is_an_allowed_link_source(self) -> None:
         token = reply_qc.begin_turn_observations()
@@ -163,17 +166,19 @@ class TestReplyQC(unittest.TestCase):
         self.assertTrue(res.ok, res.issues)
         self.assertFalse(res.blocked)
         self.assertFalse(res.modified)
-        # 正常正文里的人数断言仍要检查
-        bad = reply_qc.check_reply("本群共 99 人。", observations=obs)
-        self.assertFalse(bad.ok)
-        self.assertIn("count", {i["category"] for i in bad.issues})
+        # 正常正文里的人数异常只提示、不拦截（避免误伤推导人数/子集口径）
+        warn = reply_qc.check_reply("本群共 99 人。", observations=obs)
+        self.assertTrue(warn.ok)
+        self.assertFalse(warn.blocked)
+        self.assertIn("count", {i["category"] for i in warn.issues})
 
     def test_person_count_must_match_evidence_or_question(self) -> None:
         obs = [{"tool": "contacts", "result": "查到「人力资源部」含子部门共 34 位成员"}]
         good = reply_qc.check_reply("人力资源部共 34 人。", observations=obs)
         self.assertTrue(good.ok, good.issues)
         bad = reply_qc.check_reply("人力资源部共 99 人。", observations=obs)
-        self.assertFalse(bad.ok)
+        self.assertTrue(bad.ok)
+        self.assertFalse(bad.blocked)
         self.assertIn("count", {i["category"] for i in bad.issues})
         echo = reply_qc.check_reply("这 2 人分别是张三、李四。", question="这 2 人是谁",
                                     observations=[{"tool": "contacts", "result": "张三、李四"}])
@@ -236,7 +241,9 @@ class TestReplyQC(unittest.TestCase):
             res = reply_qc.check_reply("人力资源部共 34 人。", observations=None)
             self.assertTrue(res.ok, res.issues)
             bad = reply_qc.check_reply("人力资源部共 88 人。", observations=None)
-            self.assertFalse(bad.ok)
+            self.assertTrue(bad.ok)
+            self.assertFalse(bad.blocked)
+            self.assertIn("count", {i["category"] for i in bad.issues})
         finally:
             reply_qc.end_turn_observations(token)
         self.assertEqual(reply_qc.get_turn_observations(), [])

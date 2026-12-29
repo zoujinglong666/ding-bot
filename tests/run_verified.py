@@ -5445,9 +5445,13 @@ def _reply_qc_gate() -> str:
     bad = reply_qc.check_reply("姓名：李四\n职位：工程师", observations=obs)
     good = reply_qc.check_reply("张三的职位是工程师。", observations=obs)
     marker = reply_qc.check_reply("[TOOL] contacts {}", observations=[])
-    count_bad = reply_qc.check_reply(
+    count_warn = reply_qc.check_reply(
         "人力资源部共 99 人。",
         observations=[{"tool": "contacts", "result": "含子部门共 34 位成员"}])
+    count_warned = (count_warn.ok and not count_warn.blocked
+                    and any(i.get("category") == "count"
+                            and i.get("level") == "warn"
+                            for i in count_warn.issues))
     sent: list[str] = []
     events: list[tuple[str, dict]] = []
 
@@ -5470,11 +5474,11 @@ def _reply_qc_gate() -> str:
     _run(run())
     completed = [kw for ev, kw in events if ev == "reply.verify.completed"]
     ok = (not bad.ok and bad.blocked and good.ok and not marker.ok
-          and not count_bad.ok and "[TOOL]" not in (sent[0] if sent else "")
+          and count_warned and "[TOOL]" not in (sent[0] if sent else "")
           and any(ev == "reply.verify.started" for ev, _ in events)
           and bool(completed) and completed[0].get("blocked") is True)
     return (f"ok={str(ok).lower()} blocked={bad.blocked} clean={good.ok} "
-            f"marker_blocked={marker.blocked} count_blocked={count_bad.blocked} "
+            f"marker_blocked={marker.blocked} count_warned={count_warned} "
             f"sent_clean={'[TOOL]' not in (sent[0] if sent else '')} "
             f"verify_events={len(events)}")
 
@@ -6544,7 +6548,7 @@ def build_cases() -> list[Case]:
           repro="tbad2a689：URL 十六进制 ID 被替换成（提交号未核验）导致链接损坏"),
         C("reply_qc_gate",
           "2026-12-25 黄金：发送前回复质检（事实/数量/内部标记）并记录校验事件",
-          "ok=true blocked=True clean=True marker_blocked=True count_blocked=True "
+          "ok=true blocked=True clean=True marker_blocked=True count_warned=True "
           "sent_clean=True verify_events=2",
           _reply_qc_gate, match="eq",
           repro="发给用户的最终答案此前只有 answer_with_tools 的局部校验，"
