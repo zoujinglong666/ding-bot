@@ -123,14 +123,26 @@ def _internal_marker_issues(text: str) -> list[str]:
 
 
 def _count_issues(text: str, obs_text: str, question: str) -> list[str]:
-    """显式人数断言必须能在证据或原问题里找到数字来源。"""
+    """显式人数断言必须能在证据或原问题里找到数字来源。
+
+    系统生成的写确认问句里「共 N 人」来自 pending_action 的收件人参数（例如
+    给群里除自己外的 5 人批量私聊），不是模型对通讯录的人数断言，必须先剥离
+    再检查，否则「6 位群成员 → 私聊 5 位」会被误拦截（t3199534e）。
+    """
     if not obs_text.strip():
         return []
+    try:
+        from app.agent_core.pending_action import strip_confirm_questions
+        body = strip_confirm_questions(text)
+    except Exception:
+        body = str(text or "")
     violations: list[str] = []
-    for num in _PERSON_COUNT_RE.findall(text or ""):
+    for match in _PERSON_COUNT_RE.finditer(body):
+        num = match.group(1)
         if num in obs_text or num in str(question or ""):
             continue
-        violations.append(f"人数断言「{num} 位成员」在工具证据里找不到依据")
+        claim = match.group(0).strip()
+        violations.append(f"人数断言「{claim}」在工具证据里找不到依据")
     return list(dict.fromkeys(violations))
 
 

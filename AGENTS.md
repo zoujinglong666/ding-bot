@@ -724,6 +724,13 @@ gate(入站) → intent(模型→规则兜底) → plan(子问题+工具)
              变量 `data`（无文件/网络能力）；planner/ReAct/契约同步引导「先 org_members 取数，
              再 run_calculation data=$1 计算」，不再逐部门轮询；
            · 回归：`tests/test_org_roster.py`；坑 50 见 `docs/PITFALLS.md`。
+  已修（2026-12-29 t3199534e）：reply_qc 人数校验误拦批量私聊确认问句
+           · 原因：6 人群成员、send_dm 排除自己后 5 人，系统确认问句「共 5 人」被当
+             模型事实断言拦截；
+           · `pending_action` 新增 `is_confirm_question` / `strip_confirm_questions`；
+             reply_qc `_count_issues` 先剥离系统确认问句块再查人数，正常正文仍校验；
+             文案引用实际匹配短语；全面复核拒答/链接/子任务/指标校验未引入其他误伤；
+           · 回归：`tests/test_reply_qc.py`；坑 61 见 `docs/PITFALLS.md`。
   已升级（2026-12-29）：reply_qc 统一质量门禁（证据来源/拒答/链接/子任务/指标）
            · 链接来源校验唯一口径 `verifier.extract_urls`：有工具观察时答案 URL 必须来自
              工具结果、产品链接配置（`product_links.configured_urls`）或本轮生成媒体

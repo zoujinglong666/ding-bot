@@ -49,6 +49,8 @@ CANCEL = (
 # 否则 audit 会退化成另写一套关键词表（与 CONFIRM_STRICT 同一个归属点）。
 CONFIRM_PREFIX = "确认要"
 CONFIRM_REPLY_HINT = "回复「确认」执行"
+_CONFIRM_QUESTION_BLOCK_RE = re.compile(
+    re.escape(CONFIRM_PREFIX) + r".*?仅发起人本人确认生效）。", re.S)
 # 应答落空时的唯一文案：审计靠它识别「用户确认了，却没有动作可执行」——
 # 这正是「模型自问确认句但没挂起」在用户侧留下的最终症状。
 NO_PENDING_ANSWER = "现在没有待确认的操作"
@@ -146,6 +148,18 @@ def describe(rec: dict, detail: bool | None = None) -> str:
     if tool == "trigger_build":
         return "触发一次 Jenkins 构建"
     return f"执行「{tool or '未知操作'}」"
+
+
+def is_confirm_question(text: str) -> bool:
+    """是否是系统生成的确认问句（协议模板匹配；不是模型正文）。"""
+    raw = str(text or "")
+    return (CONFIRM_PREFIX in raw and CONFIRM_REPLY_HINT in raw
+            and "回复「取消」" in raw)
+
+
+def strip_confirm_questions(text: str) -> str:
+    """从答复里去掉系统生成的确认问句块（质检不拿它里面的收件人数做事实计数）。"""
+    return _CONFIRM_QUESTION_BLOCK_RE.sub("", str(text or ""))
 
 
 def confirm_question(rec: dict) -> str:

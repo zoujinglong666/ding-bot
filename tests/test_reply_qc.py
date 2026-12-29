@@ -144,6 +144,30 @@ class TestReplyQC(unittest.TestCase):
         self.assertIn("提交号未核验", bad.answer)
         self.assertNotIn("abcdef123456", bad.answer)
 
+    def test_batch_send_dm_confirmation_count_is_not_blocked(self) -> None:
+        """2026-12-29 t3199534e：批量私聊确认问句里的收件人数不是事实断言。"""
+        from app.agent_core import pending_action
+
+        q = pending_action.confirm_question({
+            "tool": "send_dm", "chat_id": "cid-group", "sender": "邹京龙",
+            "sender_id": "u1",
+            "args": {"names": ["陈潘", "赖福彬", "叶智强", "梁家存", "段鹏"],
+                     "text": "新年快乐"},
+        })
+        self.assertIn("共 5 人", q)
+        self.assertTrue(pending_action.is_confirm_question(q))
+        obs = [{"tool": "contacts",
+                "result": "本群共 6 位成员（不含机器人）：邹京龙、赖福彬、陈潘、叶智强、梁家存、段鹏"}]
+        res = reply_qc.check_reply(q, question="群里的每一个人进行私聊发一个新年快乐",
+                                   observations=obs)
+        self.assertTrue(res.ok, res.issues)
+        self.assertFalse(res.blocked)
+        self.assertFalse(res.modified)
+        # 正常正文里的人数断言仍要检查
+        bad = reply_qc.check_reply("本群共 99 人。", observations=obs)
+        self.assertFalse(bad.ok)
+        self.assertIn("count", {i["category"] for i in bad.issues})
+
     def test_person_count_must_match_evidence_or_question(self) -> None:
         obs = [{"tool": "contacts", "result": "查到「人力资源部」含子部门共 34 位成员"}]
         good = reply_qc.check_reply("人力资源部共 34 人。", observations=obs)
